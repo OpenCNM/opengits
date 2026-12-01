@@ -1,0 +1,87 @@
+'use client';
+
+import React, { useEffect, useRef } from 'react';
+import { Tag, FolderKanban } from 'lucide-react';
+import { useImportWizardStore, wizardSetters } from '@/lib/stores/import-wizard-store';
+import { normalizeCategory } from '@/lib/constants';
+import * as m from '@/paraglide/messages';
+
+function getDomainOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: 'AI', label: m.category_ai_ml() },
+    { value: 'Systems', label: m.category_systems() },
+    { value: 'Cloud', label: m.category_cloud() },
+    { value: 'Web', label: m.category_web() },
+    { value: 'Mobile', label: m.category_mobile() },
+    { value: 'Gaming', label: m.category_gaming() },
+    { value: 'Hardware', label: m.category_hardware() },
+    { value: 'Finance', label: m.category_finance() },
+    { value: 'Science', label: m.category_science() },
+    { value: 'Books', label: m.category_books() },
+    { value: 'Others', label: m.category_others() },
+  ];
+}
+
+export function WorkbenchMetadataBar() {
+  const category = useImportWizardStore((s) => s.category);
+  const selectedTags = useImportWizardStore((s) => s.selectedTags);
+  const draftOutline = useImportWizardStore((s) => s.draftOutline);
+  const { setCategory, setSelectedTags } = wizardSetters;
+
+  const lastDraftRef = useRef<unknown>(null);
+
+  useEffect(() => {
+    if (draftOutline && typeof draftOutline === 'object') {
+      if (lastDraftRef.current === draftOutline) return;
+      lastDraftRef.current = draftOutline;
+
+      const draft = draftOutline as { category?: unknown; tags?: unknown };
+      if (typeof draft.category === 'string' && draft.category.trim() && (!category || category === 'Others')) {
+        const norm = normalizeCategory(draft.category);
+        if (norm && norm !== 'Others') {
+          setCategory(norm);
+        }
+      }
+      if (Array.isArray(draft.tags) && draft.tags.length > 0 && selectedTags.length === 0) {
+        const valid = draft.tags
+          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          .map((t) => t.trim());
+        if (valid.length > 0) {
+          setSelectedTags(valid);
+        }
+      }
+    }
+  }, [draftOutline, category, selectedTags.length, setCategory, setSelectedTags]);
+
+  const currentDomain = normalizeCategory(category) || 'Others';
+  const currentDomainLabel =
+    getDomainOptions().find((opt) => opt.value === currentDomain)?.label || currentDomain;
+
+  return (
+    <div className="space-y-2 pt-1 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-theme-muted font-sans flex items-center gap-1.5 shrink-0">
+          <FolderKanban className="w-3.5 h-3.5 text-theme-muted" />
+          <span>{m.workbench_meta_domain()}</span>
+        </span>
+        <span className="px-2 py-0.5 text-caption font-medium text-theme-foreground bg-theme-bg border border-theme-border/70 rounded-md">
+          {currentDomainLabel}
+        </span>
+      </div>
+
+      {selectedTags.length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <Tag className="w-3 h-3 text-theme-muted shrink-0" />
+          {selectedTags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex items-center px-2 py-0.5 rounded-md bg-theme-bg/80 border border-theme-border/60 text-micro font-mono text-theme-muted"
+            >
+              #{tag}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
