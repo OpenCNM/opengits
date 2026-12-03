@@ -51,12 +51,13 @@ type OutlineSamplerResult struct {
 }
 
 type SampleRequest struct {
-	Skeleton         string
-	Readme           string
-	Prefix           string
-	TeachingDepth    string
-	LearnerArchetype string
-	CustomPrompt     string
+	Skeleton            string
+	Readme              string
+	Prefix              string
+	TeachingDepth       string
+	LearnerArchetype    string
+	TranscriptionPreset string
+	CustomPrompt        string
 }
 
 type OutlineSampler interface {
@@ -64,11 +65,12 @@ type OutlineSampler interface {
 }
 
 type GatewaySampler struct {
-	Client           LlmGateway
-	UserID           *string
-	CustomPrompt     string
-	TeachingDepth    string
-	LearnerArchetype string
+	Client              LlmGateway
+	UserID              *string
+	CustomPrompt        string
+	TeachingDepth       string
+	LearnerArchetype    string
+	TranscriptionPreset string
 }
 
 func (s *GatewaySampler) SampleCoreFiles(ctx context.Context, req SampleRequest) (*OutlineSamplerResult, error) {
@@ -87,6 +89,13 @@ func (s *GatewaySampler) SampleCoreFiles(ctx context.Context, req SampleRequest)
 	}
 	if s.LearnerArchetype != "" {
 		vars["learnerArchetype"] = s.LearnerArchetype
+	}
+	stylePreset := s.TranscriptionPreset
+	if stylePreset == "" {
+		stylePreset = req.TranscriptionPreset
+	}
+	if stylePreset != "" {
+		vars["stylePreset"] = stylePreset
 	}
 	if s.CustomPrompt != "" {
 		vars["customPrompt"] = s.CustomPrompt

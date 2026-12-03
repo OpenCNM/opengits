@@ -412,36 +412,110 @@ func DecompactArchive(ctx context.Context, archiveRoot, owner, repo, sha string)
 	return expandedDir, nil
 }
 
-func ReadSingleFileFromCompactArchive(compactPath, targetRelPath string, startLine, endLine, maxBytes int) (string, error) {
-	if compactPath == "" || targetRelPath == "" {
-		return "", errors.New("compactPath and targetRelPath must not be empty")
+func normalizeCompactTargetPath(targetRelPath string) (string, error) {
+	if targetRelPath == "" {
+		return "", errors.New("targetRelPath must not be empty")
 	}
 	if strings.Contains(targetRelPath, "\x00") || strings.Contains(targetRelPath, "..") {
 		return "", fmt.Errorf("unsafe or invalid targetRelPath: %s", targetRelPath)
 	}
-
 	normTarget := strings.ReplaceAll(targetRelPath, "\\", "/")
 	targetClean := strings.Trim(filepath.ToSlash(filepath.Clean("/"+normTarget)), "/")
 	if targetClean == "" || targetClean == "." || strings.Contains(targetClean, "..") {
 		return "", fmt.Errorf("unsafe or invalid targetRelPath: %s", targetRelPath)
+	}
+	return targetClean, nil
+}
+
+func readTarEntryContent(tr *tar.Reader, cleanHdr string, hdrSize int64, maxBytes int) (string, error) {
+	if maxBytes > 0 && hdrSize > int64(maxBytes) {
+		return "", fmt.Errorf("file %s (%d bytes) exceeds limit of %d bytes: %w", cleanHdr, hdrSize, maxBytes, ErrFileTooLarge)
+	}
+	buf, err := io.ReadAll(io.LimitReader(tr, int64(maxBytes)+1))
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	if maxBytes > 0 && len(buf) > maxBytes {
+		return "", fmt.Errorf("file %s exceeds limit of %d bytes: %w", cleanHdr, maxBytes, ErrFileTooLarge)
+	}
+	return string(buf), nil
+}
+
+func ReadSingleFileFromCompactArchive(compactPath, targetRelPath string, startLine, endLine, maxBytes int) (string, error) {
+	if compactPath == "" || targetRelPath == "" {
+		return "", errors.New("compactPath and targetRelPath must not be empty")
+	}
+	targetClean, err := normalizeCompactTargetPath(targetRelPath)
+	if err != nil {
+		return "", err
 	}
 
 	if maxBytes <= 0 {
 		maxBytes = 2 * 1024 * 1024
 	}
 
-	f, err := os.Open(compactPath)
+	files, err := ReadFilesFromCompactArchive(compactPath, []string{targetClean}, maxBytes)
 	if err != nil {
 		return "", err
+	}
+	content, ok := files[targetClean]
+	if !ok {
+		return "", os.ErrNotExist
+	}
+
+	if startLine > 0 {
+		lines := strings.Split(content, "\n")
+		totalLines := len(lines)
+		if startLine > totalLines {
+			return "", nil
+		}
+		clampedEnd := endLine
+		if clampedEnd <= 0 || clampedEnd > totalLines {
+			clampedEnd = totalLines
+		}
+		if clampedEnd < startLine {
+			return "", nil
+		}
+		return strings.Join(lines[startLine-1:clampedEnd], "\n"), nil
+	}
+
+	return content, nil
+}
+
+// ReadFilesFromCompactArchive extracts multiple paths in a single sequential pass over compactPath.
+func ReadFilesFromCompactArchive(compactPath string, targetRelPaths []string, maxBytesPerFile int) (map[string]string, error) {
+	if compactPath == "" {
+		return nil, errors.New("compactPath must not be empty")
+	}
+	if len(targetRelPaths) == 0 {
+		return map[string]string{}, nil
+	}
+	if maxBytesPerFile <= 0 {
+		maxBytesPerFile = 2 * 1024 * 1024
+	}
+
+	wanted := make(map[string]bool, len(targetRelPaths))
+	for _, raw := range targetRelPaths {
+		clean, err := normalizeCompactTargetPath(raw)
+		if err != nil {
+			return nil, err
+		}
+		wanted[clean] = true
+	}
+
+	f, err := os.Open(compactPath)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 
 	gzr, err := gzip.NewReader(f)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer gzr.Close()
 
+	result := make(map[string]string, len(wanted))
 	tr := tar.NewReader(gzr)
 	for {
 		hdr, err := tr.Next()
@@ -449,48 +523,25 @@ func ReadSingleFileFromCompactArchive(compactPath, targetRelPath string, startLi
 			break
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if hdr.Typeflag == tar.TypeDir {
 			continue
 		}
 
 		cleanHdr := strings.Trim(filepath.ToSlash(filepath.Clean("/"+strings.ReplaceAll(hdr.Name, "\\", "/"))), "/")
-		if cleanHdr != targetClean {
+		if !wanted[cleanHdr] {
 			continue
 		}
-
-		if maxBytes > 0 && hdr.Size > int64(maxBytes) {
-			return "", fmt.Errorf("file %s (%d bytes) exceeds limit of %d bytes: %w", targetClean, hdr.Size, maxBytes, ErrFileTooLarge)
+		content, err := readTarEntryContent(tr, cleanHdr, hdr.Size, maxBytesPerFile)
+		if err != nil {
+			return nil, err
 		}
-
-		buf, err := io.ReadAll(io.LimitReader(tr, int64(maxBytes)+1))
-		if err != nil && err != io.EOF {
-			return "", err
+		result[cleanHdr] = content
+		if len(result) == len(wanted) {
+			break
 		}
-		if maxBytes > 0 && len(buf) > maxBytes {
-			return "", fmt.Errorf("file %s exceeds limit of %d bytes: %w", targetClean, maxBytes, ErrFileTooLarge)
-		}
-		content := string(buf)
-
-		if startLine > 0 {
-			lines := strings.Split(content, "\n")
-			totalLines := len(lines)
-			if startLine > totalLines {
-				return "", nil
-			}
-			clampedEnd := endLine
-			if clampedEnd <= 0 || clampedEnd > totalLines {
-				clampedEnd = totalLines
-			}
-			if clampedEnd < startLine {
-				return "", nil
-			}
-			return strings.Join(lines[startLine-1:clampedEnd], "\n"), nil
-		}
-
-		return content, nil
 	}
 
-	return "", os.ErrNotExist
+	return result, nil
 }

@@ -32,6 +32,10 @@ type teachingContextAware interface {
 	TeachingContext() (teachingDepth, customPrompt string)
 }
 
+type presetContextAware interface {
+	StylePreset() string
+}
+
 // Skip mandatory revision on customPrompt (user focus sovereignty) or overview teachingDepth.
 func evaluateSubsystemCoverage(subsystems []SubsystemSpec, chapters []cognitive.OutlineChapter, prefix, teachingDepth, customPrompt string) *CoverageFeedback {
 	return evaluateSubsystemCoverageFromFiles(subsystems, chapters, nil, prefix, teachingDepth, customPrompt)
@@ -175,6 +179,9 @@ func subsystemCoverageSummary(subsystems []SubsystemSpec, chapters []cognitive.O
 }
 
 func applyCoverageGate(ctx context.Context, m *RepoMap, arch *ArchitecturalModel, model OutlineModel, patterns cognitive.Patterns, nodes []cluster.GitNode, candidates []cognitive.CandidateOutlineFile, targetLanguage string, chapters []cognitive.OutlineChapter) []cognitive.OutlineChapter {
+	if pa, ok := model.(presetContextAware); ok && pa.StylePreset() == StylePresetCheatsheet {
+		return chapters
+	}
 	teachingDepth, customPrompt := "", ""
 	if ca, ok := model.(teachingContextAware); ok {
 		teachingDepth, customPrompt = ca.TeachingContext()

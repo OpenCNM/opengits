@@ -41,7 +41,7 @@ export const TRANSCRIPTION_PRESETS: readonly TranscriptionPreset[] = [
   {
     id: 'cheatsheet',
     name: '速查手册',
-    description: '查表优先：API 表格 + 极简要点，为快速检索优化',
+    description: '项目上手速查手册：安装配置 + 最小可运行示例 + API/CLI/参数速查表，跳过内部源码教学',
     directive: renderPresetDirective('transcription_style_cheatsheet'),
     icon: 'list-checks',
     toneClass: 'text-amber-600 bg-amber-500/10 border-amber-500/30',

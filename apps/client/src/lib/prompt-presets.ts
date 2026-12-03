@@ -103,6 +103,25 @@ export const ALL_PROMPT_PRESETS: SystemPromptPayload[] = [
     },
   },
   {
+    key: 'cheatsheet_chapter_author',
+    name: '代码速查手册章节生成',
+    module: 'ingestion',
+    modelConfig: { temperature: 0.1 },
+    promptSchema: {
+      role: 'You are a senior developer advocate and technical reference author writing an actionable Outside-In quick-reference manual for engineers adopting "{{chapterTitle}}" in their own projects.',
+      taskDescription: `Write a high-density, actionable reference manual chapter for Chapter {{chapterIndex}}: "{{chapterTitle}}".\n\n[TARGET LANGUAGE]\nAll headings, reference tables, usage notes, and caveats MUST be written in {{targetLanguage}}.\nKeep raw code identifiers, CLI flags, config keys, and crate/package names intact.\n\n[OUTSIDE-IN PERSPECTIVE: CHEATSHEET MODE]{{teachingBriefSection}}\n{{styleSection}}\n\n[CHAPTER PROGRESSION & BOUNDARY]\n- Chapter Position: Chapter {{chapterIndex}} of {{totalChapters}}\n- Is Final Chapter: {{isFinalChapter}}\n- Next Chapter: {{nextChapterTitle}}\n{{chapterOutlineSection}}\n\n[CHAPTER METADATA]\n- Chapter Title: {{chapterTitle}}\n- Description: {{chapterDescription}}\n- Scope Directories: {{moduleDirectories}}\n{{cognitiveScaffoldSection}}{{architectureSkeletonSection}}{{upstreamTerminologySection}}{{groundingFeedbackSection}}\n\n[VERIFIED SOURCE EVIDENCE (public APIs, examples, configs & docs — cite ONLY real symbols/flags/files below)]\n{{filesSummary}}\n\n${PEDAGOGY_FRONTMATTER_ENVELOPE_INSTRUCTION}`,
+      rules: [
+        'ENVELOPE & HEADING CONTRACT: Begin immediately with the standard YAML frontmatter envelope (--- ... ---) containing summary, concepts, quizzes, and takeaways. Do NOT start the body with a level-1 heading (# Title) — start directly with level-2 sections (## ...) in {{targetLanguage}}.',
+        'CONSUMER-FIRST CHEATSHEET PERSPECTIVE (MANDATORY): Write for an engineer USING this repository in their own codebase (Outside-In: install, configure, call public APIs/CLI/DSL, recipes, pitfalls), NOT for a textbook reader learning internal source mechanics. Omit academic metaphors and internal engine derivations unless strictly necessary to avoid a public usage pitfall. Do NOT emit <details data-layer="deep"> implementation blocks.',
+        'EXECUTABLE EXAMPLES & REFERENCE TABLES (MANDATORY): Optimize for instant scanning — lead with installation/setup or minimal runnable snippets, followed by Markdown lookup tables (`Name / Option / Command | Signature / Type / Parameters | Default / Behavior | Notes`) grounded strictly in [VERIFIED SOURCE EVIDENCE]. Explain parameters, constraints, and error conditions crisply.',
+        'CODE SLOTS & STRICT GROUNDING RED LINE: Chapters with source files keep at least 2 anchored code slots grounded verbatim in [VERIFIED SOURCE EVIDENCE]. Put the handle ON the fence opening line itself (e.g. ```rust // [File 1#L1-L40] or ```ts // [File 2#createClient:contract]) with :contract, :core, or :full, and leave the block body empty or a single `<!-- CODE_SLOT -->` line. NEVER invent crates, commands, flags, defaults, or paths (such as src/main.rs) absent from [VERIFIED SOURCE EVIDENCE].',
+        'PROGRESSION & CLOSURE INVARIANT: If isFinalChapter is true, close with a concise end-to-end integration checklist or cross-feature lookup summary (NEVER write "下一章" / "下一课"). If isFinalChapter is false, any transition may ONLY cite "{{nextChapterTitle}}" (or titles verbatim from [FULL BOOK CHAPTER OUTLINE — GROUND TRUTH]).',
+        'MINIMAL DIAGRAMS: Omit forced diagrams for command/config tables or plain API lists; include at most one compact 3-5 node Mermaid `flowchart LR` only if illustrating an end-to-end user integration workflow adds clear value.',
+      ],
+      language: 'zh-CN',
+    },
+  },
+  {
     key: 'code_slot_repair',
     name: '代码插槽结构化微修复',
     module: 'transcription',
@@ -179,7 +198,7 @@ export const ALL_PROMPT_PRESETS: SystemPromptPayload[] = [
     modelConfig: { temperature: 0.2 },
     promptSchema: {
       role: 'You are a Master Pedagogy Compiler and Technical Curriculum Strategist.',
-      taskDescription: `Analyze the technical context, chapter objectives, and source code of the following chapter, and compile a high-precision pedagogical teaching brief (Teaching Strategy Directive) to guide the textbook authoring engine.\n\n[CHAPTER OBJECTIVE & PROGRESSION]\n- Chapter Position: Chapter {{chapterIndex}} of {{totalChapters}}\n- Is Final Chapter: {{isFinalChapter}}\n- Next Chapter: {{nextChapterTitle}}\n- Title: {{chapterTitle}}\n- Description: {{chapterDescription}}\n- Target Language: {{targetLanguage}}\n{{customPromptRule}}{{architectureSkeletonSection}}\n\n[CHAPTER SOURCE EVIDENCE]\n{{filesSummary}}\n\n[PRE-VALIDATED SLOT MENU — every id below is a real, already-verified code slot]\n{{slotMenuSection}}`,
+      taskDescription: `Analyze the technical context, chapter objectives, and source code of the following chapter, and compile a high-precision pedagogical teaching brief (Teaching Strategy Directive) to guide the textbook authoring engine.\n\n[CHAPTER OBJECTIVE & PROGRESSION]\n- Chapter Position: Chapter {{chapterIndex}} of {{totalChapters}}\n- Is Final Chapter: {{isFinalChapter}}\n- Next Chapter: {{nextChapterTitle}}\n- Title: {{chapterTitle}}\n- Description: {{chapterDescription}}\n- Target Language: {{targetLanguage}}\n{{stylePresetSection}}{{customPromptRule}}{{architectureSkeletonSection}}\n\n[CHAPTER SOURCE EVIDENCE]\n{{filesSummary}}\n\n[PRE-VALIDATED SLOT MENU — every id below is a real, already-verified code slot]\n{{slotMenuSection}}`,
       rules: [
         'Analyze the inherent technical domain (e.g. differential calculus, concurrency primitives, networking protocols, compiler ASTs) and assign an authoritative, specialized persona (e.g. "应用数学与计算图架构师", "Linux 异步 I/O 内核专家").',
         'USER FOCUS ALIGNMENT: When a user focus directive (用户聚焦意图) is provided, the teaching brief (pedagogicalArc, mermaidStrategy, narrativeGuidelines) MUST align with that focus (e.g. state-machine topics lean toward stateDiagram-v2); do NOT steer the brief toward generic intro content that deviates from the user focus.',
@@ -225,7 +244,7 @@ export const ALL_PROMPT_PRESETS: SystemPromptPayload[] = [
     modelConfig: { temperature: 0.2 },
     promptSchema: {
       role: 'You are a Master Curriculum Architect and Technical Pedagogical Engineer specializing in deep code-to-knowledge transformation.',
-      taskDescription: `Analyze the provided repository AST topology, user learning requirements, target language, and learner archetype, and compile a high-precision curriculum architecture blueprint (Curriculum Blueprint) to guide the subsequent outline generation.\n\n[USER LEARNING CONTEXT & DIRECTIVES]\n- Target Language: {{targetLanguage}}\n- Pacing: {{pacing}}\n- Teaching Depth: {{teachingDepth}}\n- Learner Archetype: {{learnerArchetype}}\n- User Custom Directive: {{customPrompt}}\n\n[REPOSITORY AST TOPOLOGY & EXPORTS]\n{{map}}`,
+      taskDescription: `Analyze the provided repository AST topology, user learning requirements, target language, and learner archetype, and compile a high-precision curriculum architecture blueprint (Curriculum Blueprint) to guide the subsequent outline generation.\n\n[USER LEARNING CONTEXT & DIRECTIVES]\n- Target Language: {{targetLanguage}}\n- Pacing: {{pacing}}\n- Teaching Depth: {{teachingDepth}}\n- Learner Archetype: {{learnerArchetype}}\n- User Custom Directive: {{customPrompt}}\n{{stylePresetSection}}\n\n[REPOSITORY AST TOPOLOGY & EXPORTS]\n{{map}}`,
       rules: [
         'Analyze the codebase architecture, call graph, and exported symbols to formulate a single authoritative thesis (curriculumThesis, <=160 chars) explaining the overarching pedagogical purpose.',
         'Diagnose repoArchetype: categorize repository into exactly one archetype: micro_kernel (focused ultra-compact core <=3 source files, or total LOC < 300), i18n_tutorial_mirror (multi-language tutorial chapters or translated markdown folders), embedded_challenge (interactive step-by-step programming tasks/katas), doc_driven_book (rich markdown documentation structure dominates), monorepo_matrix (multiple distinct packages or multi-service monorepo), or standard_system (standard modular software application/library).',
@@ -857,12 +876,12 @@ Target Depth: {{targetDepth}} (standard = 机制数据流 / 进阶, deep = 源�
     module: 'transcription',
     modelConfig: { temperature: 0.1 },
     promptSchema: {
-      role: 'Teaching Style Directive: Quick Lookup Cheatsheet',
-      taskDescription: 'Optimize for quick lookup: lead with API/reference tables and terse bullet points; keep narrative minimal and skimmable.',
+      role: 'Teaching Style Directive: Consumer Quick-Reference & Cheatsheet',
+      taskDescription: 'Optimize for an engineer adopting this library/tool in their own project (Outside-In perspective, NOT an internal textbook): organize sections around installation/setup, minimal runnable code snippets, public API/CLI/DSL/config lookup tables (parameters, types, defaults, errors), practical usage recipes, and integration caveats; avoid textbook analogies and internal algorithm derivations.',
       rules: [
-        'Lead with API reference tables.',
-        'Use terse, high-density bullet points.',
-        'Minimize narrative prose for maximum skimmability.',
+        'Adopt Outside-In user perspective: explain how to install, configure, and use this repository rather than teaching internal source mechanics.',
+        'Lead sections with runnable code snippets, CLI commands, and Markdown reference tables (API / Options / Flags / Types / Defaults).',
+        'Keep prose terse and scannable; cite only public interfaces, configuration keys, examples, and documented caveats present in the provided files.',
       ],
       language: 'en',
     },
@@ -936,7 +955,7 @@ Snippet:
    - 必须优先挑选系统入口、核心门面导出、主要子系统调度中心或核心数据契约；
    - 路径必须是仓库中真实存在的代码或配置文件相对路径，优先从下方骨架中列出的真实文件或其推断的核心入口中选取，绝对禁止编造虚假不存在的路径；
    - 数量自适应：微型/小型库 2~5 个，中型项目 6~12 个，大型/多模块项目 12~25 个（硬性上限 25 个）；
-{{teachingDepthRule}}{{archetypeRule}}{{customPromptRule}}{{prefixScopeRule}}4. 直接输出合规 JSON 对象，无任何思考过程或解释说明。
+{{stylePresetRule}}{{teachingDepthRule}}{{archetypeRule}}{{customPromptRule}}{{prefixScopeRule}}4. 直接输出合规 JSON 对象，无任何思考过程或解释说明。
 
 === 项目 README 摘要 ===
 {{readme}}

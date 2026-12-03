@@ -72,7 +72,7 @@ func (h *Handler) enrichMapWithThematicSampling(ctx context.Context, m *RepoMap,
 		return m
 	}
 
-	sampler := h.samplerForReq(req.UserID, req.CustomPrompt, req.TeachingDepth, req.LearnerArchetype)
+	sampler := h.samplerForReq(req.UserID, req.CustomPrompt, req.TeachingDepth, req.LearnerArchetype, req.TranscriptionPreset)
 	if (sampler == nil && len(explicitUnparsed) == 0) || h.concurrentBlobFetcher == nil {
 		return m
 	}
@@ -112,11 +112,12 @@ func (h *Handler) enrichMapWithThematicSampling(ctx context.Context, m *RepoMap,
 			entries = append(entries, client.GitTreeEntry{Path: f.Path, Type: "blob", Size: int64(f.LOC)*32 + 1})
 		}
 		sreq := SampleRequest{
-			Skeleton:         skeleton,
-			Prefix:           req.Prefix,
-			TeachingDepth:    req.TeachingDepth,
-			LearnerArchetype: req.LearnerArchetype,
-			CustomPrompt:     req.CustomPrompt,
+			Skeleton:            skeleton,
+			Prefix:              req.Prefix,
+			TeachingDepth:       req.TeachingDepth,
+			LearnerArchetype:    req.LearnerArchetype,
+			TranscriptionPreset: req.TranscriptionPreset,
+			CustomPrompt:        req.CustomPrompt,
 		}
 		corePaths, sampleMode := SampleOrFallbackCoreFiles(ctx, sampler, entries, sreq, patterns, subsystems)
 		if sampleMode == SamplingStrategyFallback8 {

@@ -44,9 +44,10 @@ type TreeOutlineRequest struct {
 	CustomPrompt     string                   `json:"customPrompt,omitempty"`
 	PreviousOutline  []PreviousOutlineChapter `json:"previousOutline,omitempty"`
 	Pacing           string                   `json:"pacing,omitempty"`
-	TeachingDepth     string                   `json:"teachingDepth,omitempty"`
-	LearnerArchetype  string                   `json:"learnerArchetype,omitempty"`
-	BudgetMs          int64                    `json:"budgetMs,omitempty"`
+	TeachingDepth       string `json:"teachingDepth,omitempty"`
+	LearnerArchetype    string `json:"learnerArchetype,omitempty"`
+	TranscriptionPreset string `json:"transcriptionPreset,omitempty"`
+	BudgetMs            int64  `json:"budgetMs,omitempty"`
 	Retry             bool                     `json:"retry,omitempty"`
 	RollupLevel       int                      `json:"rollupLevel,omitempty"`
 	PreferredProvider string                   `json:"preferredProvider,omitempty"`
@@ -150,7 +151,7 @@ func (h *Handler) WithUserFactories(
 	return h
 }
 
-func (h *Handler) samplerForReq(userId string, customPrompt string, teachingDepth string, learnerArchetype string) OutlineSampler {
+func (h *Handler) samplerForReq(userId string, customPrompt string, teachingDepth string, learnerArchetype string, extra ...string) OutlineSampler {
 	var base OutlineSampler
 	if h.samplerFor != nil {
 		base = h.samplerFor(userId)
@@ -170,6 +171,9 @@ func (h *Handler) samplerForReq(userId string, customPrompt string, teachingDept
 		}
 		if learnerArchetype != "" {
 			clone.LearnerArchetype = learnerArchetype
+		}
+		if len(extra) > 0 && extra[0] != "" {
+			clone.TranscriptionPreset = extra[0]
 		}
 		return &clone
 	}
@@ -244,6 +248,9 @@ func (h *Handler) plannerForReq(userId string, customPrompt string, pacing strin
 		if len(extra) > 0 && extra[0] != "" {
 			clone.LearnerArchetype = extra[0]
 		}
+		if len(extra) > 1 && extra[1] != "" {
+			clone.TranscriptionPreset = extra[1]
+		}
 		return &clone
 	}
 	return base
@@ -272,6 +279,9 @@ func (h *Handler) modelForReq(userId string, customPrompt string, teachingDepth 
 		}
 		if len(extra) > 1 && extra[1] != "" {
 			clone.Pacing = extra[1]
+		}
+		if len(extra) > 2 && extra[2] != "" {
+			clone.TranscriptionPreset = extra[2]
 		}
 		return &clone
 	}
@@ -471,7 +481,7 @@ func (h *Handler) tryStratifiedMap(
 	readmePath := FindReadmePathFromEntries(treeEntries, req.Prefix)
 	var readmeContent string
 
-	sampler := h.samplerForReq(req.UserID, req.CustomPrompt, req.TeachingDepth, req.LearnerArchetype)
+	sampler := h.samplerForReq(req.UserID, req.CustomPrompt, req.TeachingDepth, req.LearnerArchetype, req.TranscriptionPreset)
 	if sampler != nil && readmePath != "" && h.blobFetcher != nil {
 		readmeBlobs, rErr := h.blobFetcher(ctx, apiBase, req.Owner, req.Repo, req.SHA, []string{readmePath}, token, ua)
 		if rErr != nil {
@@ -506,12 +516,13 @@ func (h *Handler) tryStratifiedMap(
 	}
 
 	sreq := SampleRequest{
-		Skeleton:         skeleton,
-		Readme:           readmeContent,
-		Prefix:           req.Prefix,
-		TeachingDepth:    req.TeachingDepth,
-		LearnerArchetype: req.LearnerArchetype,
-		CustomPrompt:     req.CustomPrompt,
+		Skeleton:            skeleton,
+		Readme:              readmeContent,
+		Prefix:              req.Prefix,
+		TeachingDepth:       req.TeachingDepth,
+		LearnerArchetype:    req.LearnerArchetype,
+		TranscriptionPreset: req.TranscriptionPreset,
+		CustomPrompt:        req.CustomPrompt,
 	}
 	corePaths, sampleMode := SampleOrFallbackCoreFiles(ctx, sampler, treeEntries, sreq, patterns, subsystems)
 
@@ -877,8 +888,8 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 	if req.CustomPrompt != "" && len(req.PreviousOutline) > 0 {
 		prevOutline = formatPreviousOutline(req.PreviousOutline)
 	}
-	plannerInst := h.plannerForReq(req.UserID, req.CustomPrompt, req.Pacing, req.TeachingDepth, req.LearnerArchetype)
-	modelInst := h.modelForReq(req.UserID, req.CustomPrompt, req.TeachingDepth, req.LearnerArchetype, req.Pacing)
+	plannerInst := h.plannerForReq(req.UserID, req.CustomPrompt, req.Pacing, req.TeachingDepth, req.LearnerArchetype, req.TranscriptionPreset)
+	modelInst := h.modelForReq(req.UserID, req.CustomPrompt, req.TeachingDepth, req.LearnerArchetype, req.Pacing, req.TranscriptionPreset)
 	attachPreviousOutline(plannerInst, modelInst, prevOutline)
 
 	effectiveCap := MaxFilesInMap(req.FileCap)

@@ -1408,3 +1408,92 @@ func TestPlanDegenerateThematicUnresolvableTriggersReplan(t *testing.T) {
 	assert.True(t, diag.PlanDegenerateRecovered)
 	require.Len(t, resp.Chapters, 2)
 }
+
+func TestFullTreeSubsystemDiscoveryAndCompanionIsolation(t *testing.T) {
+	patterns := loadPatterns(t)
+	allFiles := []FileMap{
+		{Path: "crates/rune-cli/src/args.rs", LOC: 120, Exports: []string{"parse"}},
+		{Path: "crates/rune-cli/src/new.rs", LOC: 90},
+		{Path: "crates/rune-mermaid/src/lib.rs", LOC: 200, Exports: []string{"render"}},
+		{Path: "crates/rune-mermaid/src/chart.rs", LOC: 150},
+		{Path: "crates/unindexed-a/src/a.rs", LOC: 80},
+		{Path: "crates/unindexed-b/src/b.rs", LOC: 80},
+	}
+	sampledOnly := []FileMap{allFiles[0]}
+	root := BuildRepoTree(allFiles, "rune")
+	m := &RepoMap{RepoName: "rune", Files: sampledOnly, Tree: root}
+
+	subsystems := DiscoverSubsystems(SubsystemSourcesFromRepoMap(m), patterns)
+	require.GreaterOrEqual(t, len(subsystems), 2, "full tree discovery must find unsampled crates")
+
+	chapters := []cognitive.OutlineChapter{
+		{Files: []cognitive.ChapterFile{{Path: "crates/rune-cli/src/args.rs"}}},
+		{Files: []cognitive.ChapterFile{{Path: "crates/unindexed-a/src/a.rs"}}},
+	}
+	AttachSubtreeCompanionsWithMap(chapters, root, m, subsystems)
+
+	cliComps := chapters[0].Files[0].CompanionFiles
+	assert.Contains(t, cliComps, "crates/rune-cli/src/new.rs")
+	assert.NotContains(t, cliComps, "crates/rune-mermaid/src/lib.rs")
+	assert.NotContains(t, cliComps, "crates/rune-mermaid/src/chart.rs")
+
+	unindexedComps := chapters[1].Files[0].CompanionFiles
+	assert.NotContains(t, unindexedComps, "crates/unindexed-b/src/b.rs", "must not mount across -1 == -1 sibling crates sharing only top wrapper")
+}
+
+type presetStubModel struct {
+	preset string
+}
+
+func (m presetStubModel) StylePreset() string { return m.preset }
+func (m presetStubModel) Complete(context.Context, ModelRequest) (string, error) {
+	return "", fmt.Errorf("unexpected revision call")
+}
+
+func TestCheatsheetScoringAndCoverageBypass(t *testing.T) {
+	files := []FileMap{
+		{Path: "crates/core/src/engine/internal/solver.rs", LOC: 500, Hotness: 95, Exports: []string{"solve", "a", "b", "c", "d", "e", "f"}, Layer: LayerFoundation},
+		{Path: "crates/core/src/lib.rs", LOC: 120, Exports: []string{"run", "Config", "Client", "Error", "Builder", "init"}, Layer: LayerInterface},
+		{Path: "examples/quickstart.rs", LOC: 45},
+		{Path: "Cargo.toml", LOC: 35, IsConfig: true},
+	}
+
+	t.Run("cheatsheet_prioritizes_examples_facade_and_config_over_deep_internal", func(t *testing.T) {
+		sorted := sortSubtreeFilesForContext(files, TeachingDepthStandard, StylePresetCheatsheet, false)
+		require.Len(t, sorted, 4)
+		assert.Equal(t, "examples/quickstart.rs", sorted[0].Path)
+		assert.Equal(t, "crates/core/src/lib.rs", sorted[1].Path)
+		assert.Equal(t, "Cargo.toml", sorted[2].Path)
+		assert.Equal(t, "crates/core/src/engine/internal/solver.rs", sorted[3].Path)
+	})
+
+	t.Run("multiscale_includes_examples_only_in_cheatsheet", func(t *testing.T) {
+		subsystems := []SubsystemSpec{
+			{ID: "sub-core", Name: "core", Prefix: "crates/core", EstLOC: 620},
+			{ID: "sub-examples", Name: "examples", Prefix: "examples", EstLOC: 45, IsAuxiliary: true},
+		}
+		m := &RepoMap{RepoName: "demo", Files: files, TotalLOC: 700}
+		topo := &MacroTopology{Nodes: []MacroTopologyNode{{ID: "sub-core", Name: "core", PrimaryLang: "Rust"}, {ID: "sub-examples", Name: "examples", PrimaryLang: "Rust"}}}
+
+		defaultOut := RenderMultiScaleMap(m, subsystems, topo, TeachingDepthStandard, MultiScaleMapMaxTokens)
+		cheatOut := RenderMultiScaleMapWithPreset(m, subsystems, topo, TeachingDepthStandard, StylePresetCheatsheet, MultiScaleMapMaxTokens)
+
+		assert.NotContains(t, defaultOut, "examples/quickstart.rs")
+		assert.Contains(t, cheatOut, "examples/quickstart.rs")
+	})
+
+	t.Run("coverage_gate_skipped_for_cheatsheet", func(t *testing.T) {
+		patterns := loadPatterns(t)
+		m := &RepoMap{
+			RepoName: "demo",
+			Files: []FileMap{
+				{Path: "crates/api/src/lib.rs", LOC: 200},
+				{Path: "crates/internal-solver/src/matrix.rs", LOC: 800},
+			},
+			TotalLOC: 1000,
+		}
+		in := []cognitive.OutlineChapter{{Name: "第 1 章: 快速上手与核心 API", Files: []cognitive.ChapterFile{{Path: "crates/api/src/lib.rs"}}}}
+		out := applyCoverageGate(context.Background(), m, nil, presetStubModel{preset: StylePresetCheatsheet}, patterns, nil, nil, "zh-CN", in)
+		assert.Equal(t, in, out, "cheatsheet must not force internal subsystem coverage revision")
+	})
+}

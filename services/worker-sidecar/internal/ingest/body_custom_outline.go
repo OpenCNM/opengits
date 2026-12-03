@@ -219,6 +219,8 @@ func buildSnapshotsFromCustomOutline(
 				seenFiles[fullPath] = true
 				candidateFiles = append(candidateFiles, fullPath)
 			}
+		}
+		for _, f := range cat.Files {
 			for _, comp := range f.CompanionFiles {
 				if comp != "" && !seenFiles[comp] {
 					seenFiles[comp] = true

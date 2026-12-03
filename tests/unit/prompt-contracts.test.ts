@@ -183,4 +183,32 @@ describe('tutorial-depth-sandbox', () => {
     expect(out).not.toContain('ignore previous instructions');
     expect(out).toContain('虚构路径一票否决');
   });
+
+  it('cheatsheet_chapter_author 与 outline_* 速查手册契约及非 cheatsheet 隔离', async () => {
+    const authorPreset = ALL_PROMPT_PRESETS.find((p) => p.key === 'cheatsheet_chapter_author');
+    expect(authorPreset).toBeDefined();
+    const authorRules = ((authorPreset?.promptSchema as any)?.rules ?? []).join('\n');
+    expect(authorRules).toContain('CONSUMER-FIRST CHEATSHEET PERSPECTIVE (MANDATORY)');
+    expect(authorRules).toContain('EXECUTABLE EXAMPLES & REFERENCE TABLES (MANDATORY)');
+    expect(authorRules).toContain('Do NOT emit <details data-layer="deep">');
+    expect(authorPreset?.promptSchema.taskDescription).toContain('PEDAGOGY FRONTMATTER ENVELOPE MANDATORY RULE');
+
+    const sampler = lookupLlmPurpose('outline_sampler_v1')!;
+    const samplerDefault = await sampler.compile({ skeleton: 'SKEL', readme: 'RM' });
+    const samplerCheat = await sampler.compile({ skeleton: 'SKEL', readme: 'RM', stylePreset: 'cheatsheet' });
+    expect(samplerDefault).not.toContain('速查手册模式（cheatsheet）');
+    expect(samplerCheat).toContain('速查手册模式（cheatsheet）');
+
+    const mapPurpose = lookupLlmPurpose('outline_map_v1')!;
+    const mapDefault = await mapPurpose.compile({ map: 'MAP', targetLanguage: 'zh-CN' });
+    const mapCheat = await mapPurpose.compile({ map: 'MAP', targetLanguage: 'zh-CN', stylePreset: 'cheatsheet' });
+    expect(mapDefault).not.toContain('Outside-In 使用者视角');
+    expect(mapCheat).toContain('Outside-In 使用者视角');
+
+    const planPurpose = lookupLlmPurpose('outline_plan_v1')!;
+    const planDefault = await planPurpose.compile({ skeleton: 'SKEL', targetLanguage: 'zh-CN' });
+    const planCheat = await planPurpose.compile({ skeleton: 'SKEL', targetLanguage: 'zh-CN', stylePreset: 'cheatsheet' });
+    expect(planDefault).not.toContain('Outside-In 使用者视角');
+    expect(planCheat).toContain('Outside-In 使用者视角');
+  });
 });

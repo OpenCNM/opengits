@@ -491,6 +491,10 @@ const (
 )
 
 func RenderMultiScaleMap(m *RepoMap, subsystems []SubsystemSpec, topo *MacroTopology, depth string, maxTokens int) string {
+	return RenderMultiScaleMapWithPreset(m, subsystems, topo, depth, "", maxTokens)
+}
+
+func RenderMultiScaleMapWithPreset(m *RepoMap, subsystems []SubsystemSpec, topo *MacroTopology, depth, stylePreset string, maxTokens int) string {
 	if m == nil {
 		return ""
 	}
@@ -503,7 +507,7 @@ func RenderMultiScaleMap(m *RepoMap, subsystems []SubsystemSpec, topo *MacroTopo
 	if m.IsMicroRepo {
 		return renderMicroRepoMap(m)
 	}
-	return renderSubsystemMultiScaleMap(m, subsystems, topo, depth, maxTokens)
+	return renderSubsystemMultiScaleMap(m, subsystems, topo, depth, stylePreset, maxTokens)
 }
 
 func renderMicroRepoMap(m *RepoMap) string {
@@ -526,7 +530,7 @@ func renderMicroRepoMap(m *RepoMap) string {
 	return strings.TrimSpace(sb.String())
 }
 
-func renderSubsystemMultiScaleMap(m *RepoMap, subsystems []SubsystemSpec, topo *MacroTopology, depth string, maxTokens int) string {
+func renderSubsystemMultiScaleMap(m *RepoMap, subsystems []SubsystemSpec, topo *MacroTopology, depth, stylePreset string, maxTokens int) string {
 	nodeName := make(map[string]string, len(topo.Nodes))
 	nodeLang := make(map[string]string, len(topo.Nodes))
 	for _, n := range topo.Nodes {
@@ -553,9 +557,11 @@ func renderSubsystemMultiScaleMap(m *RepoMap, subsystems []SubsystemSpec, topo *
 		}
 	}
 
+	isCheatsheet := stylePreset == StylePresetCheatsheet
 	var actives []SubsystemSpec
 	for _, s := range subsystems {
-		if !s.IsAuxiliary && len(grouped[s.ID]) > 0 {
+		include := !s.IsAuxiliary || (isCheatsheet && isExamplePath(s.Prefix+"/"))
+		if include && len(grouped[s.ID]) > 0 {
 			actives = append(actives, s)
 		}
 	}
@@ -563,7 +569,11 @@ func renderSubsystemMultiScaleMap(m *RepoMap, subsystems []SubsystemSpec, topo *
 	score := make(map[string]int, len(m.Files))
 	for id, files := range grouped {
 		for _, f := range files {
-			score[f.Path] = multiScaleFileScore(f, depth)
+			if isCheatsheet {
+				score[f.Path] = scoreSubtreeFileWithPreset(f, depth, stylePreset, false)
+			} else {
+				score[f.Path] = multiScaleFileScore(f, depth)
+			}
 		}
 		sort.Slice(files, func(i, j int) bool {
 			if score[files[i].Path] != score[files[j].Path] {

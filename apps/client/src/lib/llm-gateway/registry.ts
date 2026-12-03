@@ -130,6 +130,21 @@ const STALE_REWRITE_CONTRACT_GUARD = [
   'MAINLINE NARRATIVE CONTRACT (MANDATORY): Write like a teacher, not like an auditor. Explain each core mechanism in plain language FIRST and then prove it with a fenced code slot (` ```lang // [File N#anchor:core] `). Chapters with source files keep at least 2 anchored code slots on the mainline. Name at most ONE representative identifier per concept family per paragraph, never pack 3 or more identifiers into one sentence, and do NOT sprinkle inline `[File N]` handles in prose when code slots already prove the file.',
   'DEEP-DIVE BLOCK CONTRACT (MANDATORY): Secondary implementation detail (sibling helper inventories, internal state types/constants, defensive branches) goes into at most 3 collapsed blocks wrapped in <details data-layer="deep"><summary>…</summary>…</details> right after the mainline section they extend. Keep data-layer="deep" strictly literal (NEVER translate "deep"), write <summary> as a concise topic title ONLY without generic prefixes like "深入：" / "深挖：" / "进阶：" / "Deep Dive:" (the UI renders the badge), and use NO markdown headings and NO Mermaid diagrams inside.',
 ].join('\n');
+const CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE = [
+  '[STYLE PRESET: CHEATSHEET (OUTSIDE-IN CONSUMER REFERENCE)]',
+  '- Audience is an engineer adopting this library/tool in their own project (install, config, runnable examples, public API/CLI/DSL lookup tables, integration pitfalls), NOT a student reading internal source mechanics.',
+  '- Set persona to a practical developer reference author; plan pedagogicalArc strictly around usage tasks (use-case/setup -> minimal runnable example -> public API/CLI/config lookup table -> integration pitfalls).',
+  '- Assign layer: "core" to runnable examples, configs, and public API slots; avoid internal engine derivations and deep-dive blocks.',
+].join('\n');
+const CHEATSHEET_CURRICULUM_DIRECTIVE = [
+  '[STYLE PRESET: CHEATSHEET (OUTSIDE-IN CONSUMER REFERENCE)]',
+  '- Organize curriculumThesis and cognitivePhases strictly around Outside-In user adoption tasks: installation & quickstart -> minimal runnable examples -> CLI/config & public API reference -> integration recipes & troubleshooting.',
+  '- In pruningDirectives: put README, manifests (Cargo.toml/package.json/pyproject.toml/go.mod), examples/demo directories, and public CLI/API facades in spotlightModules; place internal solvers/engines/tests in prunedModules.',
+].join('\n');
+
+function isCheatsheetStyle(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'cheatsheet';
+}
 const SLOT_MENU_HEADER = '[PRE-VALIDATED SLOT MENU — every id below is a real, already-verified code slot]';
 const LESSON_PLAN_SLOTS_PER_STEP = 6;
 const LESSON_PLAN_MAX_STEPS = 5;
@@ -229,6 +244,7 @@ export function renderLessonPlan(
   const byId = new Map<number, SlotMenuItem>();
   for (const item of parseSlotMenu(variables.slotMenu, maxFileIndex)) byId.set(item.id, item);
 
+  const forceMainline = isCheatsheetStyle(variables.stylePreset);
   const lines: string[] = ['- Lesson Plan (pre-validated evidence slots — copy these handles verbatim):'];
   let slotCount = 0;
   steps.forEach((step, idx) => {
@@ -241,7 +257,7 @@ export function renderLessonPlan(
       seen.add(id);
       handles.push(`[File ${item.fileIndex}#${item.anchor}${item.aspect ? `:${item.aspect}` : ''}]`);
     }
-    const layer = step.layer === 'deep' ? 'deep-dive' : 'mainline';
+    const layer = !forceMainline && step.layer === 'deep' ? 'deep-dive' : 'mainline';
     const goalText = step.goal.trim().slice(0, 160);
     lines.push(`  ${idx + 1}. [${layer}] ${goalText}${handles.length > 0 ? ` — evidence: ${handles.join(', ')}` : ''}`);
     slotCount += handles.length;
@@ -385,12 +401,16 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
       const archetypeFocus = learnerArchetypeFocus(archetype);
       const { sanitizePromptText, USER_INTENT_MAX_CHARS } = await import('@/lib/prompt-safety');
       const intent = sanitizePromptText(String(variables.customPrompt ?? ''), { maxChars: USER_INTENT_MAX_CHARS }).trim();
+      const stylePresetRule = isCheatsheetStyle(variables.stylePreset)
+        ? '   - 速查手册模式（cheatsheet）：采用从外到内（Outside-In）使用者视角，优先挑选 README、包配置/构建清单（Cargo.toml/package.json/pyproject.toml/go.mod）、examples/demo 实战示例代码、CLI/公共 API 门面入口，刻意过滤深层内部引擎/求解器实现与内部测试；\n'
+        : '';
       const compiled = await PromptRegistry.getCompiledPrompt('outline_sampler_v1', {
         skeleton: String(variables.skeleton ?? ''),
         readme: String(variables.readme ?? '').slice(0, 3000),
         prefixScopeRule: prefix
           ? `   - 本次导入作用域被限制在子卷目录: "${prefix}"，请仅在 "${prefix}" 作用域内挑选核心文件；\n`
           : '',
+        stylePresetRule,
         teachingDepthRule:
           depth === 'overview'
             ? '   - 教学深度为 overview：优先各模块对外门面 API、程序入口与示例配置文件，过滤深层内部实现；\n'
@@ -404,6 +424,9 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
           ? `   - 用户侧重意图："${intent}"——允许打破跨子系统均匀配额，将抽样名额集中分配给最可能承载用户关注主题（如状态流转、核心模式、关键接口）的源码文件，减少通用胶水/入口/文档文件的配额；\n`
           : '',
       });
+      if (stylePresetRule && !compiled.compiledPrompt.includes(stylePresetRule.trim())) {
+        return `${compiled.compiledPrompt}\n${stylePresetRule}`;
+      }
       return compiled.compiledPrompt;
     },
     source: 'outline-sampler',
@@ -451,6 +474,8 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
       const customPromptRule = intent
         ? `用户聚焦意图："${intent}"——教学大纲、叙事视角与 Mermaid 图表策略必须与该聚焦一致（如状态机专题倾向 stateDiagram-v2），严禁偏离主题铺设通用入门内容\n`
         : '';
+      const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
+      const stylePresetSection = isCheatsheet ? `\n${CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE}\n` : '';
       const slotMenuText = String(variables.slotMenuSection ?? '').trim();
       const compiled = await PromptRegistry.getCompiledPrompt('chapter_pedagogy_compiler', {
         chapterIndex,
@@ -460,6 +485,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         chapterTitle: sanitizePromptText(String(variables.chapterTitle ?? '')),
         chapterDescription: sanitizePromptText(String(variables.chapterDescription ?? '')),
         targetLanguage: String(variables.targetLanguage ?? 'zh'),
+        stylePresetSection,
         architectureSkeletonSection: architectureSkeleton
           ? `\n[ARCHITECTURE TOPOLOGY SKELETON (Ground Truth Call Flow & Dependencies)]\n${architectureSkeleton}\n`
           : '',
@@ -467,8 +493,11 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         slotMenuSection: slotMenuText,
         customPromptRule,
       });
-      // Append slotMenuSection / customPromptRule deterministically when DB-hosted templates omit those placeholders.
+      // Append omitted sections deterministically when DB-hosted templates lack newer placeholders.
       let promptText = compiled.compiledPrompt;
+      if (isCheatsheet && !promptText.includes(CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE)) {
+        promptText += `\n\n${CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE}\n`;
+      }
       if (slotMenuText && !promptText.includes(slotMenuText)) {
         promptText += `\n\n${SLOT_MENU_HEADER}\n${slotMenuText}\n`;
       }
@@ -488,6 +517,8 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
     schema: curriculumBlueprintSchema,
     compile: async (variables) => {
       const { sanitizePromptText, USER_INTENT_MAX_CHARS } = await import('@/lib/prompt-safety');
+      const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
+      const stylePresetSection = isCheatsheet ? `\n${CHEATSHEET_CURRICULUM_DIRECTIVE}\n` : '';
       const compiled = await PromptRegistry.getCompiledPrompt('outline_curriculum_compiler', {
         map: String(variables.map ?? variables.skeleton ?? ''),
         customPrompt: sanitizePromptText(String(variables.customPrompt ?? ''), { maxChars: USER_INTENT_MAX_CHARS }),
@@ -495,7 +526,11 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         pacing: String(variables.pacing ?? 'normal'),
         teachingDepth: String(variables.teachingDepth ?? 'standard'),
         learnerArchetype: String(variables.learnerArchetype ?? 'architecture_overview'),
+        stylePresetSection,
       });
+      if (isCheatsheet && !compiled.compiledPrompt.includes(CHEATSHEET_CURRICULUM_DIRECTIVE)) {
+        return `${compiled.compiledPrompt}\n\n${CHEATSHEET_CURRICULUM_DIRECTIVE}\n`;
+      }
       return compiled.compiledPrompt;
     },
     source: 'indexer',
@@ -534,6 +569,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         filesSummary: variables.filesSummary,
         slotMenuSection: variables.slotMenuText,
         customPrompt: variables.customPrompt,
+        stylePreset: variables.stylePreset,
       }),
       injectBrief: (brief: TeachingBrief | null, variables) => {
         if (!brief) {
@@ -628,7 +664,9 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         ? sanitizePromptText(variables.chapterOutlineSection.trim())
         : '';
 
-      const compiled = await PromptRegistry.getCompiledPrompt('pedagogy_rewrite', {
+      const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
+      const promptKey = isCheatsheet ? 'cheatsheet_chapter_author' : 'pedagogy_rewrite';
+      const compiled = await PromptRegistry.getCompiledPrompt(promptKey, {
         chapterIndex,
         totalChapters,
         isFinalChapter: isFinalChapter ? 'true' : 'false',
@@ -648,7 +686,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         upstreamTerminologySection: upstreamTerminology ? `\n${upstreamTerminology}\n` : '',
         chapterOutlineSection: chapterOutline ? `\n${chapterOutline}\n` : '',
         groundingFeedbackSection: groundingFeedback ? `\n[FACT-GROUNDING CORRECTIONS — MANDATORY]\n${groundingFeedback}\n` : '',
-        filesSummary: String(variables.filesSummary ?? '') || '(no source files excerpted — describe the module from its directory structure)',
+        filesSummary: String(variables.filesSummary ?? ''),
       });
       // Append teachingBriefSection / deep-dive guard deterministically if stale DB templates omit placeholders.
       const briefSection = typeof variables.teachingBriefSection === 'string' ? variables.teachingBriefSection : '';
@@ -656,7 +694,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
       if (briefSection.includes(TEACHING_BRIEF_HEADER) && !promptText.includes(TEACHING_BRIEF_HEADER)) {
         promptText += `\n${briefSection}\n`;
       }
-      if (!promptText.includes('DEEP-DIVE BLOCK CONTRACT') && !promptText.includes('data-layer="deep"')) {
+      if (!isCheatsheet && !promptText.includes('DEEP-DIVE BLOCK CONTRACT') && !promptText.includes('data-layer="deep"')) {
         promptText += `\n${STALE_REWRITE_CONTRACT_GUARD}\n`;
       }
       return promptText;
@@ -976,6 +1014,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         pacing: variables.pacing,
         teachingDepth: variables.teachingDepth,
         learnerArchetype: variables.learnerArchetype,
+        stylePreset: variables.stylePreset,
       }),
       injectBrief: (brief: CurriculumBlueprint | null, variables) => {
         if (!brief) {
@@ -1004,6 +1043,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         ? sanitizePromptText(String(variables.previousOutline ?? ''), { maxChars: 2000 }).trim()
         : '';
       const depth = normalizeTeachingDepth(variables.teachingDepth);
+      const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
       const blueprintSection =
         typeof variables.curriculumBlueprintSection === 'string' && variables.curriculumBlueprintSection.trim()
           ? variables.curriculumBlueprintSection.trim()
@@ -1011,14 +1051,21 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
       const coverageFeedback = String(variables.coverageFeedback ?? '').trim();
       const archetypeFocus = learnerArchetypeFocus(variables.learnerArchetype);
 
-      const chapterBand = depth === 'overview' ? '3-6' : depth === 'deep' ? '10-14' : '5-10';
+      const chapterBand = isCheatsheet
+        ? '4-8'
+        : depth === 'overview'
+        ? '3-6'
+        : depth === 'deep'
+        ? '10-14'
+        : '5-10';
       const fileBand = depth === 'overview' ? '2-3' : depth === 'deep' ? '4-6' : '3-5';
-      const depthStrategy =
-        depth === 'overview'
-          ? `简单模式（overview）：紧凑主干，以全局全貌、主链路与快速上手为主；每章 files 只精选 ${fileBand} 个门面与契约文件（程序入口、公共接口/类型定义、README），过滤深层内部实现与算法细节`
-          : depth === 'deep'
-          ? `困难模式（deep）：垂直深潜；每章 files 放宽至 ${fileBand} 个，允许下潜底层实现——算法细节、锁与并发原语、边界防御与错误处理、spec 规格验证文件`
-          : `默认模式（standard）：循序渐进，设计动机与实现并重；每章 files 精选 ${fileBand} 个高 hotness 的核心业务流文件（管道与调度核心）`;
+      const depthStrategy = isCheatsheet
+        ? `速查手册模式（cheatsheet · Outside-In 使用者视角）：面向“要在自己项目中使用该仓库”的开发者按任务组织大纲（1. 安装配置与最小可运行示例 -> 2. 核心 CLI/环境变量/配置参考 -> 3. 公开 API/组件速查 -> 4. 高频实战配方与排错），每章 files 从地图精选 2-5 个 README、构建/包清单、examples 实战示例与公开 API 门面文件，过滤内部引擎源码`
+        : depth === 'overview'
+        ? `简单模式（overview）：紧凑主干，以全局全貌、主链路与快速上手为主；每章 files 只精选 ${fileBand} 个门面与契约文件（程序入口、公共接口/类型定义、README），过滤深层内部实现与算法细节`
+        : depth === 'deep'
+        ? `困难模式（deep）：垂直深潜；每章 files 放宽至 ${fileBand} 个，允许下潜底层实现——算法细节、锁与并发原语、边界防御与错误处理、spec 规格验证文件`
+        : `默认模式（standard）：循序渐进，设计动机与实现并重；每章 files 精选 ${fileBand} 个高 hotness 的核心业务流文件（管道与调度核心）`;
 
       const partBand = depth === 'overview' ? '1~2' : depth === 'deep' ? '3~5' : '2~4';
 
@@ -1029,8 +1076,13 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         '- 子系统核心锚点：各子系统按教学深度加权挑选的 Top-K 代表文件（path | loc | hot | layer | exports）；微型仓库模式下为完整目录表与细粒度符号锚点清单（path#anchor）。',
         '',
         '任务：依据子系统全景（Subsystem Topology）、跨模块调用依赖与各模块核心文件/导出符号，规划一部面向人类读者的教程大纲（结构清晰，传神精炼）。',
+        ...(isCheatsheet
+          ? [
+              '速查手册定位（Outside-In 使用者视角，MANDATORY）：本章规划服务于“如何在自己项目中安装、配置并调用该仓库”的工程师，严禁以内部引擎/求解器/内部状态机源码章为主线；优先围绕快速上手、CLI/配置清单、公开 API/DSL 语法、examples 用例与集成排错组织章节（建议 4-8 章）。',
+            ]
+          : []),
         ...(archetypeFocus ? [`学习者画像叙事侧重（必须贯穿章节规划与行文视角）：${archetypeFocus}。`] : []),
-        '1. 依据认知规律与技术原理规划章节：整仓通常规划 5-10 章（简单模式 3-6 章，困难模式 10-14 章），循序渐进；' +
+        `1. 依据认知规律与技术原理规划章节：整仓通常规划 ${chapterBand} 章（简单模式 3-6 章，困难模式 10-14 章），循序渐进；` +
           '但章节数量必须与代码物理体量强对齐：若为微内核仓库（micro-repo mode）或架构蓝图明确指定范式时，严格遵循范式章数（single_masterclass 为 1 章，dual_kernel_app 为 2 章），严禁机械套用多章规则！' +
           `分卷聚类同理与体量强对齐：常规仓库聚合为 ${partBand} 个高内聚分卷（相邻同类章节归入同一 partTitle，严禁逐章一切一卷，严禁同名分卷交错断续）；` +
           '微内核范式下 single_masterclass 单章大师课不设分卷（省略 partTitle），dual_kernel_app 至多 2 卷（内核原理 + 应用实战）！',
@@ -1091,6 +1143,9 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         '若沙盒意图含时间预算（如「一天看完」「浓缩为 N 课时」），以该预算压制章节数（极速通关最低可至 1 核心章）',
         '若沙盒意图指定侧重目录，优先将其置于前序核心章节',
         '专题聚焦重构：若围栏意图聚焦特定主题，排除无关子系统的同时把章节配额重新投入目标域的机制拆解；除非用户明确要求极简速通或仓库属于微内核，否则不得简单删减成 2~3 章残缺大纲',
+        ...(isCheatsheet
+          ? ['速查手册模式（cheatsheet）：章节必须按安装上手、CLI/配置参考、核心公开 API、examples 实战配方与常见问题等使用者任务组织，优先采用 README、清单文件、examples 与公开门面文件，严禁强行堆砌内部源码实现章']
+          : []),
       ]);
       if (sandwich) {
         lines.push('');
@@ -1185,6 +1240,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         pacing: variables.pacing,
         teachingDepth: variables.teachingDepth,
         learnerArchetype: variables.learnerArchetype,
+        stylePreset: variables.stylePreset,
       }),
       injectBrief: (brief: CurriculumBlueprint | null, variables) => {
         if (!brief) {
@@ -1209,6 +1265,7 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
       const targetLanguage = String(variables.targetLanguage ?? '') || 'zh-CN';
       const pacing = String(variables.pacing ?? '').trim();
       const depth = normalizeTeachingDepth(variables.teachingDepth);
+      const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
       const customPrompt = String(variables.customPrompt ?? '').trim();
       const hasIntent = customPrompt.length > 0;
       const previousOutline = hasIntent
@@ -1229,6 +1286,8 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
           ? '紧凑主干,通常 5-7 章'
           : pacing === 'detailed'
           ? '详尽展开,通常 11-14 章'
+          : isCheatsheet
+          ? '速查手册（Outside-In 使用者视角）,通常 5-8 章,以安装配置、最小可运行示例、CLI/公开 API/DSL 速查与常见集成排错为主'
           : depth === 'overview'
           ? '紧凑主干,通常 3-6 章,以全局全貌、主链路与快速上手为主'
           : depth === 'deep'
@@ -1236,15 +1295,17 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
           : '循序渐进,通常 7-10 章';
       if (pacing === 'compact') maxChapters = 6;
       else if (pacing === 'detailed') maxChapters = 14;
+      else if (isCheatsheet) maxChapters = Math.min(maxChapters, 8);
       else if (depth === 'overview') maxChapters = Math.min(maxChapters, 6);
       else if (depth === 'deep') maxChapters = Math.max(maxChapters, 12);
 
-      const drillGuidance =
-        depth === 'overview'
-          ? '所有章节 drillDown 一律 false——即使目标模块庞大,也只在总览中概括其职责与入口,不拆子课程'
-          : depth === 'deep'
-          ? '对复杂或高 hot 分区优先设置 drillDown: true 拆出子课程深潜;只在总览中提及的简单分区才设 drillDown: false'
-          : '如果其目标模块过于庞大或复杂，值得深挖出一个独立的子课程，则设置 drillDown: true；如果目标模块简单，只需在总览中提及，则设置 drillDown: false';
+      const drillGuidance = isCheatsheet
+        ? '仅对包含用户可用 CLI、公共 API 或多组核心用法示例的分区设 drillDown: true，对纯内部引擎/求解器/工具实现分区保持 drillDown: false 或直接在速查大纲中略过'
+        : depth === 'overview'
+        ? '所有章节 drillDown 一律 false——即使目标模块庞大,也只在总览中概括其职责与入口,不拆子课程'
+        : depth === 'deep'
+        ? '对复杂或高 hot 分区优先设置 drillDown: true 拆出子课程深潜;只在总览中提及的简单分区才设 drillDown: false'
+        : '如果其目标模块过于庞大或复杂，值得深挖出一个独立的子课程，则设置 drillDown: true；如果目标模块简单，只需在总览中提及，则设置 drillDown: false';
 
       const lines = [
         '你是资深技术教程架构师。下面是一个大代码仓库的目录骨架图:每行一个目录分区,',
@@ -1253,6 +1314,11 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         '任务:依据骨架图为整个仓库规划一部教程大纲。你需要作为课程架构师判断：',
         'A. curriculumMode: 该仓库是适合作为一个统一的单一课程(single)教学，还是适合作为一个多课程矩阵(matrix)教学？对于中型以上项目，通常选择 matrix。',
         `B. chapters: 规划具体章节（只定章节与教学意图,不选具体文件）。对于每个章节，${drillGuidance}。`,
+        ...(isCheatsheet
+          ? [
+              '速查手册定位（Outside-In 使用者视角，MANDATORY）：用户目标是“在自己项目中安装、配置并使用该仓库”，优先把 targetPaths 指向 README、examples/demo、CLI、公开 API 门面与配置清单，刻意弱化或略过内部引擎/算法实现分区（最多 5-8 章）。',
+            ]
+          : []),
         ...(hasIntent
           ? [
               '意图分流（intentMode，CRITICAL）: 先依据下方 <<<USER_INTENT_SANDBOX>>> 围栏内用户意图的语义判定本次作用域模式，并在输出 JSON 顶层给出 intentMode 字段：',
@@ -1341,6 +1407,9 @@ const PURPOSES: Record<string, LlmGatewayPurpose> = {
         '若沙盒意图指定侧重目录，优先将其置于前序核心章节',
         '专题聚焦重构（thematic_slice）必须排除与用户主题无关的目录，同时将释放出的章节配额投入目标主题的垂直拆解——除非用户明确要求极简速通，否则严禁简单删成 2~3 章残缺大纲，必须重新生成结构完整的新大纲',
         'focusFiles 必须逐字来自骨架图中的符号索引与文件清单：虚构路径一票否决，RealPaths 求交装甲会静默剔除任何幻觉路径',
+        ...(isCheatsheet
+          ? ['速查手册模式（cheatsheet）：规划重点为安装上手、核心公开 API/CLI、配置表与常见用法示例（Outside-In），避免纯内部底层源码章']
+          : []),
       ]);
       if (sandwich) {
         lines.push('');

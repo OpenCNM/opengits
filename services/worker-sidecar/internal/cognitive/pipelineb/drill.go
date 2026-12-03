@@ -105,6 +105,8 @@ const (
 	TeachingDepthOverview = "overview"
 	TeachingDepthStandard = "standard"
 	TeachingDepthDeep     = "deep"
+
+	StylePresetCheatsheet = "cheatsheet"
 )
 
 const (
@@ -165,6 +167,13 @@ func runDrillLevel(
 		return nil, ctx.Err()
 	}
 	root := skipRootWrapper(m.Tree)
+
+	stylePreset := ""
+	if pa, ok := model.(presetContextAware); ok {
+		stylePreset = pa.StylePreset()
+	} else if pa, ok := planner.(presetContextAware); ok {
+		stylePreset = pa.StylePreset()
+	}
 
 	quota, rollupDepth := RollupBudgetForLevel(rollupLevel)
 	planResp, replanned, planDiag, err := obtainPlan(ctx, planner, root, targetLanguage, quota, rollupDepth)
@@ -386,7 +395,7 @@ func runDrillLevel(
 				continue
 			}
 			// Thematic mode skips doc/config entry biases so selection follows AST symbol signal instead of README dominance.
-			sortedLeaves := sortSubtreeFilesByRelevance(allSubLeaves, teachingDepth, thematic)
+			sortedLeaves := sortSubtreeFilesForContext(allSubLeaves, teachingDepth, stylePreset, thematic)
 			claims := claimingChapters[tp]
 			if len(claims) > 1 {
 				byPath[tp] = partitionSubtreeForChapters(sortedLeaves, claims, drillChapterFileCap)
@@ -463,10 +472,12 @@ func runDrillLevel(
 	} else if ca, ok := planner.(teachingContextAware); ok {
 		_, observabilityCustomPrompt = ca.TeachingContext()
 	}
-	if fb := evaluateSubsystemCoverage(subsystems, chapters, "", teachingDepth, observabilityCustomPrompt); fb != nil {
-		planDiag.UncoveredSubsystemCount = len(fb.MissingSubsystems)
-		log.Printf("[pipelineb] CoverageGate depth2 warning: uncovered core subsystems %v (summary: %s) — observability only, no replan\n",
-			fb.MissingSubsystems, subsystemCoverageSummary(subsystems, chapters, ""))
+	if stylePreset != StylePresetCheatsheet {
+		if fb := evaluateSubsystemCoverage(subsystems, chapters, "", teachingDepth, observabilityCustomPrompt); fb != nil {
+			planDiag.UncoveredSubsystemCount = len(fb.MissingSubsystems)
+			log.Printf("[pipelineb] CoverageGate depth2 warning: uncovered core subsystems %v (summary: %s) — observability only, no replan\n",
+				fb.MissingSubsystems, subsystemCoverageSummary(subsystems, chapters, ""))
+		}
 	}
 
 	if cb != nil {
@@ -1362,10 +1373,38 @@ const (
 	overviewDeepInternalPen = 120
 	deepHotBonusHigh        = 120
 	deepHotBonusMid         = 60
-	deepLocBonus            = 60
-	deepSpecBonus           = 150
-	facadeExportThreshold   = 6
+	deepLocBonus              = 60
+	deepSpecBonus             = 150
+	facadeExportThreshold       = 6
+	cheatsheetExampleBonus      = 500
+	cheatsheetPublicFacadeBonus = 380
+	cheatsheetConfigBonus       = 100
+	cheatsheetDeepInternalPen   = 200
+	cheatsheetTestPenalty       = 250
 )
+
+func scoreSubtreeFileWithPreset(f FileMap, teachingDepth string, stylePreset string, thematic bool) int {
+	score := scoreSubtreeFile(f, teachingDepth, thematic)
+	if stylePreset != StylePresetCheatsheet {
+		return score
+	}
+	if isExamplePath(f.Path) {
+		score += cheatsheetExampleBonus
+	}
+	if isPublicFacadeEntry(f.Path) || (len(f.Exports) >= facadeExportThreshold && !isDeepInternalPath(f.Path)) {
+		score += cheatsheetPublicFacadeBonus
+	}
+	if f.IsConfig && !thematic {
+		score += cheatsheetConfigBonus
+	}
+	if isDeepInternalPath(f.Path) && !isExamplePath(f.Path) {
+		score -= cheatsheetDeepInternalPen
+	}
+	if f.IsTest {
+		score -= cheatsheetTestPenalty
+	}
+	return score
+}
 
 func scoreSubtreeFile(f FileMap, teachingDepth string, thematic bool) int {
 	score := 0
@@ -1439,8 +1478,42 @@ func isEntrypointPath(p string) bool {
 	base := path.Base(p)
 	return strings.HasPrefix(base, "index.") ||
 		strings.HasPrefix(base, "main.") ||
+		base == "lib.rs" ||
 		base == "mod.rs" ||
 		base == "__init__.py"
+}
+
+func hasNamedPathSegment(p string, names ...string) bool {
+	parts := strings.Split(strings.ToLower(path.Clean(strings.ReplaceAll(p, "\\", "/"))), "/")
+	for _, seg := range parts {
+		for _, want := range names {
+			if seg == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isExamplePath(p string) bool {
+	return hasNamedPathSegment(p, "examples", "example", "demo", "demos", "quickstart", "samples")
+}
+
+func isPublicFacadeEntry(p string) bool {
+	if isEntrypointPath(p) {
+		return true
+	}
+	if isDeepInternalPath(p) {
+		return false
+	}
+	base := strings.ToLower(path.Base(p))
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	switch stem {
+	case "api", "client", "sdk", "cli", "app", "server", "router", "routes", "exports", "public", "types", "schema", "config":
+		return true
+	default:
+		return false
+	}
 }
 
 func isDeepInternalPath(p string) bool {
@@ -1466,18 +1539,22 @@ func isSpecInvariantPath(p string) bool {
 	return false
 }
 
-func sortSubtreeFilesByRelevance(files []FileMap, teachingDepth string, thematic bool) []FileMap {
+func sortSubtreeFilesForContext(files []FileMap, teachingDepth string, stylePreset string, thematic bool) []FileMap {
 	sorted := make([]FileMap, len(files))
 	copy(sorted, files)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		si := scoreSubtreeFile(sorted[i], teachingDepth, thematic)
-		sj := scoreSubtreeFile(sorted[j], teachingDepth, thematic)
+		si := scoreSubtreeFileWithPreset(sorted[i], teachingDepth, stylePreset, thematic)
+		sj := scoreSubtreeFileWithPreset(sorted[j], teachingDepth, stylePreset, thematic)
 		if si != sj {
 			return si > sj
 		}
 		return sorted[i].Path < sorted[j].Path
 	})
 	return sorted
+}
+
+func sortSubtreeFilesByRelevance(files []FileMap, teachingDepth string, thematic bool) []FileMap {
+	return sortSubtreeFilesForContext(files, teachingDepth, "", thematic)
 }
 
 // Limit mixed subtrees to 1 doc per chapter via FIFO deferral so doc clusters never crowd out source files.
@@ -1859,8 +1936,13 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 						}
 						score = astEdgeCompanionPriority + depth*100 - len(pFile.CompanionFiles)
 					} else {
-						if subsystemExists && uSub != pSub {
-							continue
+						if subsystemExists {
+							if uSub != pSub {
+								continue
+							}
+							if uSub < 0 && commonDirDepth(u.Path, pFile.Path) < 2 {
+								continue
+							}
 						}
 						score = depth*100 - len(pFile.CompanionFiles)
 					}

@@ -132,13 +132,19 @@ func SubsystemSourcesFromRepoMap(m *RepoMap) []SubsystemSource {
 	if m == nil {
 		return nil
 	}
-	out := make([]SubsystemSource, 0, len(m.Files))
-	for i := range m.Files {
-		p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(m.Files[i].Path)), "/")
+	srcFiles := m.Files
+	if m.Tree != nil {
+		if leaves := m.Tree.LeafFiles(); len(leaves) > len(srcFiles) {
+			srcFiles = leaves
+		}
+	}
+	out := make([]SubsystemSource, 0, len(srcFiles))
+	for i := range srcFiles {
+		p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(srcFiles[i].Path)), "/")
 		if p == "" {
 			continue
 		}
-		out = append(out, SubsystemSource{Path: p, LOC: m.Files[i].LOC})
+		out = append(out, SubsystemSource{Path: p, LOC: srcFiles[i].LOC})
 	}
 	return out
 }

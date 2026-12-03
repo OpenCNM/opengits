@@ -2689,3 +2689,30 @@ func TestDraftOutlineAndEnvelopeProfileExtras(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildSnapshotsFromCustomOutline_PrimaryFilesBeforeCompanions(t *testing.T) {
+	cats := []CustomOutlineCategory{
+		{
+			Name: "第 1 章：CLI 与入口",
+			Files: []CustomOutlineFile{
+				{
+					Path:           "crates/rune-cli/src/args.rs",
+					Anchor:         "parse",
+					CompanionFiles: []string{"crates/rune-cli/src/helper1.rs", "crates/rune-cli/src/helper2.rs"},
+				},
+				{
+					Path:           "crates/rune-cli/README.md",
+					CompanionFiles: []string{"crates/rune-cli/src/helper2.rs"},
+				},
+			},
+		},
+	}
+	snaps := buildSnapshotsFromCustomOutline(cats, nil, nil)
+	require.Len(t, snaps, 1)
+	assert.Equal(t, []string{
+		"crates/rune-cli/src/args.rs#parse",
+		"crates/rune-cli/README.md",
+		"crates/rune-cli/src/helper1.rs",
+		"crates/rune-cli/src/helper2.rs",
+	}, snaps[0].Files)
+}

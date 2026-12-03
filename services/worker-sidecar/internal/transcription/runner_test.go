@@ -128,6 +128,16 @@ func transcriptionCfg() Config {
 	return cfg
 }
 
+func virtualArchiveCfg(t *testing.T) Config {
+	t.Helper()
+	cfg := transcriptionCfg()
+	tmpDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "o", "r", "main", "docs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "o", "r", "main", "docs", "a.md"), []byte("# raw\n"), 0o644))
+	cfg.ArchiveRoot = tmpDir
+	return cfg
+}
+
 func TestTranscriptionCycleRunsClaimedSerially(t *testing.T) {
 	policy.DefaultGatewayPolicy.Reset()
 	f := &fakeTranscriptionQueue{claims: [][]TranscriptionClaim{{
@@ -358,7 +368,7 @@ func TestRunnerGoBodyVirtualChapterExecutesInGo(t *testing.T) {
 	f := &fakeTranscriptionQueue{claims: [][]TranscriptionClaim{{
 		{ID: "j1", DocumentID: "d1", RequestedBy: "u1"},
 	}}}
-	cfg := transcriptionCfg()
+	cfg := virtualArchiveCfg(t)
 	cfg.TranscriptionExecutor = "go"
 	r := NewTranscriptionRunner(cfg, f)
 	deps := goBodyDepsFor(t, true)
@@ -463,7 +473,7 @@ func TestTranscriptionCycleRateLimitDeferred(t *testing.T) {
 	f := &fakeTranscriptionQueue{claims: [][]TranscriptionClaim{{
 		{ID: "j1", DocumentID: "d1", RequestedBy: "u1"},
 	}}}
-	r := NewTranscriptionRunner(transcriptionCfg(), f)
+	r := NewTranscriptionRunner(virtualArchiveCfg(t), f)
 
 	deps := BodyDeps{
 		PrepareFunc: func(_ context.Context, docId, _ string, _ doc.PrepareOptions) (*PrepareResult, error) {
@@ -490,7 +500,7 @@ func TestTranscriptionCycleRateLimitChineseDeferred(t *testing.T) {
 	f := &fakeTranscriptionQueue{claims: [][]TranscriptionClaim{{
 		{ID: "j2", DocumentID: "d2", RequestedBy: "u2"},
 	}}}
-	r := NewTranscriptionRunner(transcriptionCfg(), f)
+	r := NewTranscriptionRunner(virtualArchiveCfg(t), f)
 
 	deps := BodyDeps{
 		PrepareFunc: func(_ context.Context, docId, _ string, _ doc.PrepareOptions) (*PrepareResult, error) {
@@ -699,7 +709,7 @@ func TestRunnerPermanentUpstreamErrorPassesStructuredLastError(t *testing.T) {
 			f := &fakeTranscriptionQueue{claims: [][]TranscriptionClaim{{
 				{ID: "j1", DocumentID: "d1", RequestedBy: "u1"},
 			}}}
-			cfg := transcriptionCfg()
+			cfg := virtualArchiveCfg(t)
 			r := NewTranscriptionRunner(cfg, f)
 			deps := goBodyDepsFor(t, true)
 			deps.Llm = &fakeLlm{err: tt.err}

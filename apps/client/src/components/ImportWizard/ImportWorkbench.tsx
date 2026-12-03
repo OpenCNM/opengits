@@ -29,6 +29,13 @@ import { type LearnerArchetype, type ReorganizeOptions } from './workbench/workb
 import { WorkbenchStep3Executing } from './workbench/WorkbenchStep3Executing';
 import { WorkbenchTranscriptionSettings } from './workbench/WorkbenchTranscriptionSettings';
 import { OutlineErrorCard } from './common/OutlineErrorCard';
+
+type OutlinePresetId = 'standard' | 'deep' | 'cheatsheet' | 'faithful';
+const OUTLINE_PRESET_IDS = new Set<string>(['standard', 'deep', 'cheatsheet', 'faithful']);
+
+function toOutlinePreset(preset?: string): OutlinePresetId | undefined {
+  return preset && OUTLINE_PRESET_IDS.has(preset) ? (preset as OutlinePresetId) : undefined;
+}
 import { useWorkbenchDraft } from './hooks/useWorkbenchDraft';
 import * as m from '@/paraglide/messages';
 
@@ -59,6 +66,7 @@ export function ImportWorkbench() {
   const excludedPaths = useImportWizardStore((s) => s.excludedPaths);
   const customPrompt = useImportWizardStore((s) => s.customPrompt);
   const teachingDepth = useImportWizardStore((s) => s.teachingDepth);
+  const transcriptionPreset = useImportWizardStore((s) => s.transcriptionPreset);
 
   const { setStep, setSubStep } = wizardSetters;
 
@@ -256,6 +264,7 @@ export function ImportWorkbench() {
     customPrompt?: string;
     pacing?: 'compact' | 'normal' | 'detailed';
     learnerArchetype?: LearnerArchetype;
+    transcriptionPreset?: OutlinePresetId;
     retryCount?: number;
     prepPoll?: number;
     retry?: boolean;
@@ -335,6 +344,11 @@ export function ImportWorkbench() {
             .filter((item): item is NonNullable<typeof item> => item !== null)
         : undefined;
 
+    const latestStoreState = useImportWizardStore.getState();
+    const effectiveTeachingDepth = latestStoreState.teachingDepth || teachingDepth;
+    const effectiveTranscriptionPreset =
+      options?.transcriptionPreset ?? toOutlinePreset(latestStoreState.transcriptionPreset || transcriptionPreset);
+
     let willRetry = false;
     let isAborted = false;
     try {
@@ -358,8 +372,9 @@ export function ImportWorkbench() {
               ? previousOutlinePayload
               : undefined,
           pacing: options?.pacing || undefined,
-          teachingDepth: teachingDepth || undefined,
+          teachingDepth: effectiveTeachingDepth || undefined,
           learnerArchetype: options?.learnerArchetype || undefined,
+          transcriptionPreset: effectiveTranscriptionPreset || undefined,
           retry: options?.retry || undefined,
         }),
       });
@@ -664,7 +679,7 @@ export function ImportWorkbench() {
         }
       }
     }
-  }, [scoutData, targetLanguage, generativeLanguage, selectedPrefix, excludedPaths, customPrompt, teachingDepth, parseOutlineError, fetchRepoMetadata]);
+  }, [scoutData, targetLanguage, generativeLanguage, selectedPrefix, excludedPaths, customPrompt, teachingDepth, transcriptionPreset, parseOutlineError, fetchRepoMetadata]);
 
   const [previousSnapshot, setPreviousSnapshot] = useState<{
     outline: typeof customOutline;
@@ -926,7 +941,24 @@ export function ImportWorkbench() {
                   }}
                 />
 
-                <WorkbenchTranscriptionSettings />
+                <WorkbenchTranscriptionSettings
+                  onPresetSelect={(nextPreset, prevPreset) => {
+                    if (nextPreset === prevPreset || isExecuting || !scoutData?.owner || !scoutData?.repo) {
+                      return;
+                    }
+                    if (nextPreset !== 'cheatsheet' && prevPreset !== 'cheatsheet') {
+                      return;
+                    }
+                    if (customOutline.length > 0) {
+                      setPreviousSnapshot({
+                        outline: customOutline,
+                        prompt: useImportWizardStore.getState().customPrompt,
+                      });
+                    }
+                    const nextId = toOutlinePreset(nextPreset);
+                    void generateTreeOutline(nextId ? { transcriptionPreset: nextId } : undefined);
+                  }}
+                />
 
                 <WorkbenchMetadataBar />
               </div>

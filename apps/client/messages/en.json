@@ -1829,7 +1829,7 @@
   "free_queue_dir_deep": "Deep Dive",
   "free_queue_dir_deep_tip": "Core internals, edge cases, and trade-offs",
   "free_queue_dir_cheatsheet": "Cheatsheet",
-  "free_queue_dir_cheatsheet_tip": "Concise API reference and key takeaways",
+  "free_queue_dir_cheatsheet_tip": "Setup, runnable examples, and public API/CLI lookup",
   "free_queue_dir_custom": "Custom Angle",
   "free_queue_dir_custom_tip": "Specify a focus area, subsystem, or learning lens",
   "free_queue_custom_placeholder": "e.g. Focus on the scheduler and state machine internals with real edge-case walkthroughs...",

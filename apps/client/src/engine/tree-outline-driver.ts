@@ -132,6 +132,7 @@ interface TreeOutlineRequest {
   pacing?: 'compact' | 'normal' | 'detailed';
   teachingDepth?: 'overview' | 'standard' | 'deep';
   learnerArchetype?: 'architecture_overview' | 'deep_dive_internals' | 'cross_language_migrant' | 'pedagogical_beginner';
+  transcriptionPreset?: 'standard' | 'deep' | 'cheatsheet' | 'faithful';
   rollupLevel?: number;
   /** Propagates caller timeout budget so sidecar clamps downstream LLM slices to remaining time. */
   budgetMs?: number;
@@ -290,6 +291,7 @@ export async function executeSidecarTreeOutline(
     pacing: req.pacing || undefined,
     teachingDepth: req.teachingDepth || undefined,
     learnerArchetype: req.learnerArchetype || undefined,
+    transcriptionPreset: req.transcriptionPreset || undefined,
     // Keep ?? so rollupLevel=0 is forwarded instead of coerced to undefined.
     rollupLevel: req.rollupLevel ?? undefined,
     budgetMs: req.budgetMs || undefined,

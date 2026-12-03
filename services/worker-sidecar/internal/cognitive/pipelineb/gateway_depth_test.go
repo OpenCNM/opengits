@@ -218,3 +218,46 @@ func TestHandlerSamplerForReqThreading(t *testing.T) {
 	assert.Equal(t, "deep", gw.variables["teachingDepth"], "挂载条件必须注入网关 vars")
 	assert.NotNil(t, h.samplerForReq("user-2", "", "", ""), "条件全空且基础采样器存在时仍返回采样器")
 }
+
+func TestGatewayStylePresetThreading(t *testing.T) {
+	tests := []struct {
+		name      string
+		preset    string
+		wantValue any
+	}{
+		{name: "cheatsheet 透传", preset: StylePresetCheatsheet, wantValue: StylePresetCheatsheet},
+		{name: "空值省略 stylePreset", preset: "", wantValue: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run("sampler_"+tt.name, func(t *testing.T) {
+			sgw := &samplerCaptureGateway{}
+			h := &Handler{samplerFor: func(string) OutlineSampler { return &GatewaySampler{Client: sgw} }}
+			s := h.samplerForReq("u", "", "standard", "", tt.preset)
+			_, err := s.SampleCoreFiles(context.Background(), SampleRequest{Skeleton: "sk", Readme: "rm", TranscriptionPreset: tt.preset})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantValue, sgw.variables["stylePreset"])
+		})
+
+		t.Run("planner_"+tt.name, func(t *testing.T) {
+			gw := &captureGateway{}
+			h := &Handler{plannerFor: func(string) PlannerModel { return &GatewayPlanner{Client: gw} }}
+			p := h.plannerForReq("u", "", "normal", "standard", "", tt.preset)
+			_, err := p.Plan(context.Background(), "sk", nil, "", "zh-CN")
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantValue, gw.variables["stylePreset"])
+		})
+
+		t.Run("model_"+tt.name, func(t *testing.T) {
+			gw := &captureGateway{}
+			h := &Handler{modelFor: func(string) OutlineModel { return &GatewayModel{Client: gw} }}
+			m := h.modelForReq("u", "", "standard", "", "normal", tt.preset)
+			_, err := m.Complete(context.Background(), ModelRequest{
+				RepoMap:        &RepoMap{RepoName: "r"},
+				TargetLanguage: "zh-CN",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantValue, gw.variables["stylePreset"])
+		})
+	}
+}

@@ -741,6 +741,11 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 	if len(snippets) == 0 && prep.Doc.Repository.Branch != "" && prep.Doc.Repository.Branch != ref {
 		snippets = chapter.PackModuleFilesFromArchive(cfg.ArchiveRoot, prep.Doc.Repository.Owner, prep.Doc.Repository.Repo, prep.Doc.Repository.Branch, filePaths)
 	}
+	if len(filePaths) > 0 && len(snippets) == 0 {
+		return BodyFailed,
+			fmt.Sprintf("code-chapter archive files unreadable for %s (expected %d files, got 0)", prep.Doc.Path, len(filePaths)),
+			fmt.Errorf("code-chapter archive files unreadable for %s (expected %d files, got 0)", prep.Doc.Path, len(filePaths))
+	}
 	groundingSha := ""
 	if prep.Doc.Repository.GitSha != nil {
 		groundingSha = *prep.Doc.Repository.GitSha
@@ -851,6 +856,12 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 	}
 	if v := prep.Effective.TranscriptionPreset; v != nil && *v != "" {
 		vars["stylePreset"] = *v
+	} else if prep.Doc.RepoProfile != nil {
+		if tp, ok := prep.Doc.RepoProfile["transcriptionPreset"].(string); ok && strings.TrimSpace(tp) != "" {
+			vars["stylePreset"] = strings.TrimSpace(tp)
+		} else if ep, ok := prep.Doc.RepoProfile["editionPreset"].(string); ok && strings.TrimSpace(ep) != "" {
+			vars["stylePreset"] = strings.TrimSpace(ep)
+		}
 	}
 
 	var uid *string

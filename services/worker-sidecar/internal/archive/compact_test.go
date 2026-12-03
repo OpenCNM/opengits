@@ -457,3 +457,64 @@ func TestSweepArchiveCache_ReconcileGhostDualState(t *testing.T) {
 	assert.NoDirExists(t, dir, "ghost directory should be removed by sweep reconciliation")
 	assert.FileExists(t, compactFile, "canonical compact archive should be preserved")
 }
+
+func TestReadFilesFromCompactArchive(t *testing.T) {
+	tests := []struct {
+		name      string
+		targets   []string
+		maxBytes  int
+		wantKeys  []string
+		wantErrIs error
+		wantErr   bool
+	}{
+		{
+			name:     "extracts multiple existing files in one pass and skips missing",
+			targets:  []string{"README.md", "pkg/sub/util.go", "does/not/exist.go"},
+			maxBytes: 2 * 1024 * 1024,
+			wantKeys: []string{"README.md", "pkg/sub/util.go"},
+		},
+		{
+			name:     "empty target list returns empty map",
+			targets:  nil,
+			maxBytes: 2 * 1024 * 1024,
+			wantKeys: nil,
+		},
+		{
+			name:    "rejects path traversal target",
+			targets: []string{"README.md", "../outside.txt"},
+			wantErr: true,
+		},
+		{
+			name:      "enforces per-file size limit",
+			targets:   []string{"pkg/sub/util.go"},
+			maxBytes:  3,
+			wantErrIs: ErrFileTooLarge,
+			wantErr:   true,
+		},
+	}
+
+	root := t.TempDir()
+	owner, repo, sha := "testorg", "batchrepo", "dddddddddddddddddddddddddddddddddddddddd"
+	createTestRepoDir(t, root, owner, repo, sha)
+	_, err := CompactArchive(context.Background(), root, owner, repo, sha)
+	require.NoError(t, err)
+	compactPath := CompactArchivePathFor(root, owner, repo, sha)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ReadFilesFromCompactArchive(compactPath, tt.targets, tt.maxBytes)
+			if tt.wantErr {
+				require.Error(t, err)
+				if tt.wantErrIs != nil {
+					assert.ErrorIs(t, err, tt.wantErrIs)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, got, len(tt.wantKeys))
+			for _, k := range tt.wantKeys {
+				assert.NotEmpty(t, got[k])
+			}
+		})
+	}
+}

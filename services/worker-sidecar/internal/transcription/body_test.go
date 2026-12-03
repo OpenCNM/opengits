@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opengits/worker-sidecar/internal/archive"
 	"github.com/opengits/worker-sidecar/internal/chunker"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/doc"
@@ -345,8 +346,15 @@ func TestBodyRepairLoopAndFallback(t *testing.T) {
 }
 
 func TestBodyVirtualChapterFailClosedWithoutFinalizeStore(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "owner1", "repo1", "main", "docs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "owner1", "repo1", "main", "docs", "a.md"), []byte("# Raw\n"), 0o644))
+
 	p := readyPrep("", nil, false)
 	p.Doc.VirtualChapter = true
+	p.Doc.Repository.Owner = "owner1"
+	p.Doc.Repository.Repo = "repo1"
+	p.Doc.Repository.Branch = "main"
 	web := &fakeWeb{prepare: p}
 	llm := &fakeLlm{
 		text: `---
@@ -363,6 +371,7 @@ Overview text.
 	}
 	st := &fakeBodyStore{cas: true}
 	cfg := loadConfigFromEnv()
+	cfg.ArchiveRoot = tmpDir
 	out, errMsg := runTranscriptionBody(context.Background(), cfg, TranscriptionBodyDeps{
 		Web:         web,
 		PrepareFunc: web.Prepare,
@@ -375,10 +384,17 @@ Overview text.
 }
 
 func TestBodyVirtualChapterExecutesInGo(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "owner1", "repo1", "main", "src"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "owner1", "repo1", "main", "src", "main.ts"), []byte("console.log(1);\n"), 0o644))
+
 	p := readyPrep("", nil, false)
 	p.Doc.VirtualChapter = true
 	p.Doc.Path = "chapters/01.mdx"
 	p.Doc.Title = "Architecture Overview"
+	p.Doc.Repository.Owner = "owner1"
+	p.Doc.Repository.Repo = "repo1"
+	p.Doc.Repository.Branch = "main"
 	p.Doc.RepoProfile = map[string]any{
 		"codeClusters": []map[string]any{
 			{
@@ -407,6 +423,7 @@ Overview text.
 	st := &fakeBodyStore{cas: true}
 	finalizeSt := &fakeDocStore{repoId: "repo-1", docPath: "chapters/01.mdx", branch: "main"}
 	cfg := loadConfigFromEnv()
+	cfg.ArchiveRoot = tmpDir
 
 	out, errMsg := runTranscriptionBody(context.Background(), cfg, TranscriptionBodyDeps{
 		Web:           web,
@@ -1034,9 +1051,16 @@ func TestRunCodeChapterTranscription_RepairAndFallback(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "owner1", "repo1", "main", "src"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "owner1", "repo1", "main", "src", "dummy.ts"), []byte("export const dummy = 1;\n"), 0o644))
+
 			prep := readyPrep("", nil, false)
 			prep.Doc.Path = "chapters/01.mdx"
 			prep.Doc.Title = "Fallback Test Chapter"
+			prep.Doc.Repository.Owner = "owner1"
+			prep.Doc.Repository.Repo = "repo1"
+			prep.Doc.Repository.Branch = "main"
 			prep.Doc.RepoProfile = map[string]any{
 				"codeClusters": []map[string]any{
 					{
@@ -1050,6 +1074,7 @@ func TestRunCodeChapterTranscription_RepairAndFallback(t *testing.T) {
 			}
 
 			cfg := loadConfigFromEnv()
+			cfg.ArchiveRoot = tmpDir
 			deps := TranscriptionBodyDeps{
 				Llm: tt.llmSetup(),
 			}
@@ -1701,6 +1726,87 @@ func TestBodyNonMarkdownCodeAssetFencedAndZeroLlmModelOmitted(t *testing.T) {
 			assert.Empty(t, finalizeSt.recordedModel, "zero-LLM pass-through must not pollute Repository.transcriptionModels")
 			assert.Contains(t, finalizeSt.stampedContent, "```typescript\n"+rawTS+"```")
 			assert.Contains(t, finalizeSt.stampedContent, "<!-- path: packages/shared/src/index.ts -->")
+		})
+	}
+}
+
+func TestRunCodeChapterTranscription_CompactArchiveAndFailClosed(t *testing.T) {
+	tests := []struct {
+		name        string
+		compactRepo bool
+		wantOutcome bodyOutcome
+		wantErrSub  string
+	}{
+		{
+			name:        "hydrates real source from compacted tar.gz after expanded dir removal",
+			compactRepo: true,
+			wantOutcome: bodyDone,
+		},
+		{
+			name:        "fails closed when chapter files cannot be read from archive",
+			compactRepo: false,
+			wantOutcome: bodyFailed,
+			wantErrSub:  "archive files unreadable",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			owner, repo, sha := "anomalyco", "rune", "6d505a129b04ad34dec653dd24f906e82f42532a"
+			if tt.compactRepo {
+				dir := archive.ArchiveDirFor(tmpDir, owner, repo, sha)
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, "src"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "src", "main.rs"), []byte("pub fn init() -> bool { true }\n"), 0o644))
+				_, err := archive.CompactArchive(context.Background(), tmpDir, owner, repo, sha)
+				require.NoError(t, err)
+				require.NoDirExists(t, dir)
+			}
+
+			prep := readyPrep("", nil, false)
+			prep.Doc.Path = "chapters/01.mdx"
+			prep.Doc.Title = "Quickstart"
+			prep.Doc.Repository.Owner = owner
+			prep.Doc.Repository.Repo = repo
+			prep.Doc.Repository.Branch = "dev"
+			prep.Doc.Repository.GitSha = &sha
+			prep.Doc.RepoProfile = map[string]any{
+				"transcriptionPreset": "cheatsheet",
+				"codeClusters": []map[string]any{
+					{
+						"teachingOrder": 1,
+						"chapterNo":     1,
+						"title":         "Quickstart",
+						"summary":       "Install and run",
+						"files":         []string{"src/main.rs"},
+					},
+				},
+			}
+
+			mockLlm := &codeChapterMockLlm{
+				fn: func(_ string, vars map[string]any) (LlmTextResult, error) {
+					assert.Equal(t, "cheatsheet", vars["stylePreset"])
+					assert.Contains(t, vars["filesSummary"], "pub fn init()")
+					return LlmTextResult{
+						Text: "---\nsummary: Quickstart\nconcepts:\n  - name: Init\n    category: workflow\n---\n## Setup\n\n```rust // [File 1#L1-L1]\n<!-- CODE_SLOT -->\n```\n",
+						FinishReason: "stop",
+					}, nil
+				},
+			}
+
+			cfg := loadConfigFromEnv()
+			cfg.ArchiveRoot = tmpDir
+			outcome, content, err := runCodeChapterTranscription(context.Background(), cfg, TranscriptionBodyDeps{Llm: mockLlm}, prep, "user-1")
+			assert.Equal(t, tt.wantOutcome, outcome)
+			if tt.wantErrSub != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErrSub)
+				assert.Empty(t, mockLlm.calls, "must fail closed without invoking LLM on empty evidence")
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, content, "pub fn init() -> bool { true }")
+			assert.Contains(t, content, "src/main.rs (L1-L1)")
 		})
 	}
 }

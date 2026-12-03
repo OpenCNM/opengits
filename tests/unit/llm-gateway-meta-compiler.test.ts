@@ -790,6 +790,79 @@ describe('LLM 网关两阶段元提示词编译器底座 (Meta-Compiler Gateway 
     expect(compiledInterLesson).toContain('Next Chapter: 从神经元到 MLP 的分层组合');
     expect(compiledInterLesson).toContain('preview the confirmed next chapter title: "从神经元到 MLP 的分层组合"');
   });
+
+  it('🧪 [TC-CHEATSHEET-AUTHOR-PIPELINE] cheatsheet 双阶段编译：Stage 1 注入速查定位，Stage 2 切换至 cheatsheet_chapter_author 且剥离 deep-dive 契约', async () => {
+    const baselineSpy = vi.spyOn(PromptRegistry, 'getCompiledPrompt').mockImplementation(async (key, vars = {}) => ({
+      key,
+      version: 1,
+      compiledPrompt: PromptRegistry.compilePresetSync(key, vars),
+      language: 'zh-CN',
+    }));
+
+    const generateCalls: Array<Record<string, unknown>> = [];
+    const completeCalls: Array<Record<string, unknown>> = [];
+    const briefWithDeepStep: TeachingBrief = {
+      ...validTeachingBrief,
+      steps: [
+        { goal: '展示最小可运行配置', layer: 'core', slotIds: [1] },
+        { goal: '列出常用 CLI 参数与配置项', layer: 'deep', slotIds: [1] },
+      ],
+    };
+
+    try {
+      const result = await runLlmGatewayGenerate(
+        {
+          purpose: 'code_chapter_lesson',
+          variables: {
+            chapterIndex: 1,
+            totalChapters: 3,
+            chapterTitle: '安装配置与 CLI 快速上手',
+            chapterDescription: '使用指南与命令参数速查',
+            targetLanguage: 'zh-CN',
+            teachingDepth: 'standard',
+            stylePreset: 'cheatsheet',
+            filesSummary: '[File 1] examples/quickstart.rs\n```rust\nfn main() {}\n```',
+            slotMenu: [{ id: 1, fileIndex: 1, anchor: 'main', aspect: 'core' }],
+          },
+          userId: 'user-cheatsheet-test',
+        },
+        {
+          cascadeCandidates: [{ provider: 'test-provider', modelId: 'test-model', apiKey: 'test-key' }],
+          generateFn: (async (opts: Record<string, unknown>) => {
+            generateCalls.push(opts);
+            return {
+              object: briefWithDeepStep,
+              usage: { promptTokens: 50, completionTokens: 25, totalTokens: 75 },
+              mode: 'json_schema' as const,
+              finishReason: 'stop',
+            };
+          }) as never,
+          completeFn: (async (opts: Record<string, unknown>) => {
+            completeCalls.push(opts);
+            return {
+              text: '## 快速安装\n\n示例速查内容',
+              usage: { promptTokens: 200, completionTokens: 100, totalTokens: 300 },
+              finishReason: 'stop',
+            };
+          }) as never,
+        },
+      );
+
+      expect(result.ok).toBe(true);
+      expect(generateCalls).toHaveLength(1);
+      expect(String(generateCalls[0].prompt)).toContain('[STYLE PRESET: CHEATSHEET (OUTSIDE-IN CONSUMER REFERENCE)]');
+
+      expect(completeCalls).toHaveLength(1);
+      const stage2Prompt = String(completeCalls[0].prompt);
+      expect(stage2Prompt).toContain('CONSUMER-FIRST CHEATSHEET PERSPECTIVE (MANDATORY)');
+      expect(stage2Prompt).toContain('[mainline] 列出常用 CLI 参数与配置项');
+      expect(stage2Prompt).not.toContain('[deep-dive]');
+      expect(stage2Prompt).not.toContain('DEEP-DIVE BLOCK CONTRACT (MANDATORY)');
+      expect(stage2Prompt).not.toContain('MAINLINE NARRATIVE CONTRACT (MANDATORY)');
+    } finally {
+      baselineSpy.mockRestore();
+    }
+  });
 });
 
 

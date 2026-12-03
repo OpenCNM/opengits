@@ -541,7 +541,7 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 	threshold := archive.ArchiveAutoCompactThresholdBytes()
 	dir := archive.ArchiveDirFor(archiveRoot, job.Owner, job.Repo, sha)
 	dirSize, _ := archive.ComputeArchiveDirSize(dir)
-	if scan.IsGiant || dirSize >= threshold {
+	if (!o.UseAi || created == 0) && (scan.IsGiant || dirSize >= threshold) {
 		owner := job.Owner
 		repo := job.Repo
 		jobSha := sha

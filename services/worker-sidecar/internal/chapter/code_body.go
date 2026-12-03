@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/opengits/worker-sidecar/internal/archive"
 	"github.com/opengits/worker-sidecar/internal/armor"
 	"github.com/opengits/worker-sidecar/internal/cluster"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
@@ -112,6 +113,8 @@ func ResolveModuleSnapshotFromProfile(repoProfile map[string]any, docPath, docTi
 	return nil
 }
 
+const maxArchiveFileReadBytes = 2 * 1024 * 1024
+
 func ReadLocalArchiveFile(archiveRoot, owner, repo, shaOrBranch, p string) string {
 	if archiveRoot == "" || owner == "" || repo == "" || shaOrBranch == "" || p == "" {
 		return ""
@@ -122,11 +125,16 @@ func ReadLocalArchiveFile(archiveRoot, owner, repo, shaOrBranch, p string) strin
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return ""
 	}
-	b, err := os.ReadFile(full)
-	if err != nil {
-		return ""
+	if b, err := os.ReadFile(full); err == nil {
+		return string(b)
 	}
-	return string(b)
+	compactPath := archive.CompactArchivePathFor(archiveRoot, owner, repo, shaOrBranch)
+	if cst, cerr := os.Stat(compactPath); cerr == nil && !cst.IsDir() {
+		if content, rerr := archive.ReadSingleFileFromCompactArchive(compactPath, p, 0, 0, maxArchiveFileReadBytes); rerr == nil {
+			return content
+		}
+	}
+	return ""
 }
 
 // Keeps head-aligned snippet offsets so [File N#Lx-Ly] line numbers match physical file lines.
@@ -134,13 +142,48 @@ func PackModuleFilesFromArchive(archiveRoot, owner, repo, sha string, files []st
 	if len(files) == 0 {
 		return nil
 	}
+
+	var compactMap map[string]string
+	if archiveRoot != "" && owner != "" && repo != "" && sha != "" {
+		base := filepath.Join(archiveRoot, owner, repo, sha)
+		if st, err := os.Stat(base); err != nil || !st.IsDir() {
+			compactPath := archive.CompactArchivePathFor(archiveRoot, owner, repo, sha)
+			if cst, cerr := os.Stat(compactPath); cerr == nil && !cst.IsDir() {
+				var cleanPaths []string
+				seen := make(map[string]bool, len(files))
+				for _, p := range files {
+					cleanPath, _ := mdpat.SplitPathAnchor(p)
+					if cleanPath == "" || strings.Contains(cleanPath, "\x00") || strings.Contains(cleanPath, "..") {
+						continue
+					}
+					norm := strings.Trim(filepath.ToSlash(filepath.Clean("/"+strings.ReplaceAll(cleanPath, "\\", "/"))), "/")
+					if norm != "" && norm != "." && !seen[norm] {
+						seen[norm] = true
+						cleanPaths = append(cleanPaths, norm)
+					}
+				}
+				if len(cleanPaths) > 0 {
+					if extracted, rerr := archive.ReadFilesFromCompactArchive(compactPath, cleanPaths, maxArchiveFileReadBytes); rerr == nil {
+						compactMap = extracted
+					}
+				}
+			}
+		}
+	}
+
 	var rawFiles []armor.ArmorSourceFile
 	for _, p := range files {
 		cleanPath, anchor := mdpat.SplitPathAnchor(p)
 		if cleanPath == "" {
 			continue
 		}
-		raw := ReadLocalArchiveFile(archiveRoot, owner, repo, sha, cleanPath)
+		var raw string
+		if compactMap != nil {
+			norm := strings.Trim(filepath.ToSlash(filepath.Clean("/"+strings.ReplaceAll(cleanPath, "\\", "/"))), "/")
+			raw = compactMap[norm]
+		} else {
+			raw = ReadLocalArchiveFile(archiveRoot, owner, repo, sha, cleanPath)
+		}
 		if raw == "" {
 			continue
 		}

@@ -21,7 +21,11 @@ const PRESET_ICONS: Record<string, React.ReactNode> = {
 
 const CORE_STYLE_IDS = new Set(['standard', 'deep', 'cheatsheet']);
 
-export function WorkbenchTranscriptionSettings() {
+export function WorkbenchTranscriptionSettings({
+  onPresetSelect,
+}: {
+  onPresetSelect?: (nextPreset: string, prevPreset: string) => void;
+} = {}) {
   const transcriptionPreset = useImportWizardStore((s) => s.transcriptionPreset);
   const scoutData = useImportWizardStore((s) => s.scoutData);
   const { applyTranscriptionPreset } = useImportWizard();
@@ -53,7 +57,11 @@ export function WorkbenchTranscriptionSettings() {
               type="button"
               role="radio"
               aria-checked={isActive}
-              onClick={() => applyTranscriptionPreset(preset.id)}
+              onClick={() => {
+                const prev = transcriptionPreset;
+                applyTranscriptionPreset(preset.id);
+                onPresetSelect?.(preset.id, prev);
+              }}
               title={preset.description}
               className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-caption font-sans transition-all cursor-pointer truncate ${
                 isActive

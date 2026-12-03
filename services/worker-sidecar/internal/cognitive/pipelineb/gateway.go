@@ -22,14 +22,19 @@ type LlmGateway interface {
 }
 
 type GatewayModel struct {
-	Client           LlmGateway
-	UserID           *string
-	CustomPrompt     string
-	PreviousOutline  string
-	TeachingDepth    string
-	LearnerArchetype string
-	Pacing           string
-	PatternsFn       func() cognitive.Patterns
+	Client              LlmGateway
+	UserID              *string
+	CustomPrompt        string
+	PreviousOutline     string
+	TeachingDepth       string
+	LearnerArchetype    string
+	Pacing              string
+	TranscriptionPreset string
+	PatternsFn          func() cognitive.Patterns
+}
+
+func (g *GatewayModel) StylePreset() string {
+	return g.TranscriptionPreset
 }
 
 func (g *GatewayModel) patternsFor() cognitive.Patterns {
@@ -51,7 +56,7 @@ func (g *GatewayModel) Complete(ctx context.Context, req ModelRequest) (string, 
 		patterns := g.patternsFor()
 		subsystems := DiscoverSubsystems(SubsystemSourcesFromRepoMap(req.RepoMap), patterns)
 		topo := BuildMacroTopology(req.RepoMap, outlineMapScope, outlineMapScale, patterns)
-		mapText = RenderMultiScaleMap(req.RepoMap, subsystems, topo, g.TeachingDepth, MultiScaleMapMaxTokens)
+		mapText = RenderMultiScaleMapWithPreset(req.RepoMap, subsystems, topo, g.TeachingDepth, g.TranscriptionPreset, MultiScaleMapMaxTokens)
 	} else if req.ArchModel != nil {
 		mapText = RenderArchModel(req.ArchModel)
 	}
@@ -83,6 +88,9 @@ func (g *GatewayModel) Complete(ctx context.Context, req ModelRequest) (string, 
 	if g.Pacing != "" {
 		vars["pacing"] = g.Pacing
 	}
+	if g.TranscriptionPreset != "" {
+		vars["stylePreset"] = g.TranscriptionPreset
+	}
 	if req.CoverageFeedback != "" {
 		vars["coverageFeedback"] = req.CoverageFeedback
 	}
@@ -102,13 +110,18 @@ var _ OutlineModel = (*GatewayModel)(nil)
 const OutlinePlanPurpose = "outline_plan_v1"
 
 type GatewayPlanner struct {
-	Client           LlmGateway
-	UserID           *string
-	CustomPrompt     string
-	PreviousOutline  string
-	Pacing           string
-	TeachingDepth    string
-	LearnerArchetype string
+	Client              LlmGateway
+	UserID              *string
+	CustomPrompt        string
+	PreviousOutline     string
+	Pacing              string
+	TeachingDepth       string
+	LearnerArchetype    string
+	TranscriptionPreset string
+}
+
+func (g *GatewayPlanner) StylePreset() string {
+	return g.TranscriptionPreset
 }
 
 func (g *GatewayPlanner) Plan(ctx context.Context, skeleton string, rollups map[string]string, feedback string, targetLanguage string) (string, error) {
@@ -137,6 +150,9 @@ func (g *GatewayPlanner) Plan(ctx context.Context, skeleton string, rollups map[
 	}
 	if g.LearnerArchetype != "" {
 		vars["learnerArchetype"] = g.LearnerArchetype
+	}
+	if g.TranscriptionPreset != "" {
+		vars["stylePreset"] = g.TranscriptionPreset
 	}
 	if len(rollups) > 0 {
 		vars["rollups"] = rollups

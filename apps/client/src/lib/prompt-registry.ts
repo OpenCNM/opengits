@@ -74,6 +74,9 @@ const memoryCache = new Map<string, CacheEntry>();
 // Prevent unreplaced {{var}} tokens when callers omit optional variables.
 const DEFAULT_KEY_VARS: Record<string, Record<string, string>> = {
   outline_prompt_expand: { categoryIntent: 'general' },
+  outline_sampler_v1: { stylePresetRule: '' },
+  chapter_pedagogy_compiler: { stylePresetSection: '' },
+  outline_curriculum_compiler: { stylePresetSection: '' },
 };
 
 export class PromptRegistry {

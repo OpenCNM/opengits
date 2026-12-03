@@ -1,11 +1,13 @@
 package chapter
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/opengits/worker-sidecar/internal/archive"
 	"github.com/opengits/worker-sidecar/internal/armor"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/stretchr/testify/assert"
@@ -475,4 +477,44 @@ func TestAnchorSymbolEntries_LineRangeFilter(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.Equal(t, cognitive.SymbolEntry{Name: "Dup", Kind: "function", StartLine: 12, EndLine: 18}, got[0])
 	assert.Equal(t, cognitive.SymbolEntry{Name: "Valid", Kind: "type", StartLine: 20, EndLine: 20}, got[1])
+}
+
+func TestPackAndReadFromCompactArchive(t *testing.T) {
+	root := t.TempDir()
+	owner, repo, sha := "anomalyco", "rune", "6d505a129b04ad34dec653dd24f906e82f42532a"
+	dir := archive.ArchiveDirFor(root, owner, repo, sha)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "examples", "hello"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Cargo.toml"), []byte("[workspace]\nmembers = [\"crates/rune\"]\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "examples", "hello", "main.rs"), []byte("fn main() { rune::run(); }\n"), 0o644))
+
+	_, err := archive.CompactArchive(context.Background(), root, owner, repo, sha)
+	require.NoError(t, err)
+	assert.NoDirExists(t, dir, "expanded archive dir must be removed after compaction")
+
+	tests := []struct {
+		name     string
+		relPath  string
+		wantSub  string
+		wantPack int
+	}{
+		{name: "reads root Cargo.toml from compact tar.gz", relPath: "Cargo.toml", wantSub: "crates/rune", wantPack: 2},
+		{name: "reads nested example from compact tar.gz", relPath: "examples/hello/main.rs", wantSub: "rune::run()", wantPack: 2},
+		{name: "missing path returns empty string", relPath: "missing/file.rs", wantSub: "", wantPack: 2},
+	}
+
+	snippets := PackModuleFilesFromArchive(root, owner, repo, sha, []string{"Cargo.toml#workspace", "examples/hello/main.rs", "missing/file.rs"})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ReadLocalArchiveFile(root, owner, repo, sha, tt.relPath)
+			if tt.wantSub == "" {
+				assert.Empty(t, got)
+			} else {
+				assert.Contains(t, got, tt.wantSub)
+			}
+			assert.Len(t, snippets, tt.wantPack)
+		})
+	}
+	assert.Equal(t, "Cargo.toml#workspace", snippets[0].Path)
+	assert.Contains(t, snippets[0].Snippet, "crates/rune")
+	assert.Contains(t, snippets[1].Snippet, "rune::run()")
 }

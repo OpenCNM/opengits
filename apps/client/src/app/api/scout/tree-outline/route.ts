@@ -81,6 +81,7 @@ export const POST = defineRoute({
     learnerArchetype: z
       .enum(['architecture_overview', 'deep_dive_internals', 'cross_language_migrant', 'pedagogical_beginner'])
       .optional(),
+    transcriptionPreset: z.enum(['standard', 'deep', 'cheatsheet', 'faithful']).optional(),
     budgetMs: z.number().int().positive().max(600_000).optional(),
     rollupLevel: z.number().int().min(0).max(3).optional(),
     retry: z.boolean().optional(),
@@ -167,6 +168,7 @@ export const POST = defineRoute({
               teachingDepth: body.teachingDepth,
               rollupLevel: body.rollupLevel,
               learnerArchetype: body.learnerArchetype,
+              transcriptionPreset: body.transcriptionPreset,
               budgetMs: remainingBudgetMs,
               retry: body.retry,
             },
@@ -341,6 +343,7 @@ export const POST = defineRoute({
         teachingDepth: body.teachingDepth,
         rollupLevel: body.rollupLevel,
         learnerArchetype: body.learnerArchetype,
+        transcriptionPreset: body.transcriptionPreset,
         budgetMs: remainingBudgetMs,
       });
     } catch (err: unknown) {

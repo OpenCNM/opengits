@@ -1829,7 +1829,7 @@
   "free_queue_dir_deep": "深度剖析",
   "free_queue_dir_deep_tip": "深挖核心链路、边界与权衡",
   "free_queue_dir_cheatsheet": "速查手册",
-  "free_queue_dir_cheatsheet_tip": "API 速查与高密度要点",
+  "free_queue_dir_cheatsheet_tip": "安装上手、可运行示例与 API/CLI 速查表",
   "free_queue_dir_custom": "自定义角度",
   "free_queue_dir_custom_tip": "指定你想聚焦的模块、场景或对比视角",
   "free_queue_custom_placeholder": "例如：重点拆解调度器与状态机实现，结合实战场景讲解边界条件…",
