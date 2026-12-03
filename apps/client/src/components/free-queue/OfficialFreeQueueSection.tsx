@@ -431,6 +431,7 @@ export function OfficialFreeQueueSection({
   const countdown = formatCountdown(board?.schedule?.nextRunAt ?? null, nowMs);
   const quota = board?.quota;
   const remainingToday = quota ? Math.max(0, quota.limitPerDay - quota.usedToday) : 1;
+  const showEmptySubmitCta = Boolean(board && subTab === 'waiting' && activeList.length === 0);
 
   return (
     <TooltipProvider>
@@ -489,14 +490,16 @@ export function OfficialFreeQueueSection({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              onClick={handleOpenJoinModal}
-              className="inline-flex items-center gap-1.5 min-h-7 px-3 py-1 rounded-lg bg-theme-primary text-theme-primary-fg hover:opacity-90 text-xs font-semibold transition-opacity cursor-pointer active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-theme-primary"
-            >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{m.free_queue_add_mine()}</span>
-            </button>
+            {!showEmptySubmitCta && (
+              <button
+                type="button"
+                onClick={handleOpenJoinModal}
+                className="inline-flex items-center gap-1.5 min-h-7 px-3 py-1 rounded-lg bg-theme-primary text-theme-primary-fg hover:opacity-90 text-xs font-semibold transition-opacity cursor-pointer active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-theme-primary"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{m.free_queue_add_mine()}</span>
+              </button>
+            )}
           </div>
         </div>
 
