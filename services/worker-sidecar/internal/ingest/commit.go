@@ -298,6 +298,9 @@ func commitIngest(
 	if pp := strings.TrimSpace(o.PreferredProvider); pp != "" {
 		transcriptionOptions["preferredProvider"] = pp
 	}
+	if o.StrictPreferredModel {
+		transcriptionOptions["strictPreferredModel"] = true
+	}
 	if n, err := deps.Store.BatchEnqueueTranscription(ctx, repoId, userId, transcriptionOptions); err != nil {
 		log.Printf("[ingest-body] batch enqueue transcription warning for %s: %v", repoId, err)
 	} else if n > 0 {

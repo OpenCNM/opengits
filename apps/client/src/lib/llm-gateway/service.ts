@@ -54,6 +54,7 @@ export const llmGenerateRequestSchema = z.object({
   userId: z.string().nullable().optional(),
   preferredProvider: z.string().trim().max(40).nullable().optional(),
   preferredModel: z.string().trim().max(120).nullable().optional(),
+  strictPreferredModel: z.boolean().optional(),
 });
 
 type LlmGenerateRequest = z.infer<typeof llmGenerateRequestSchema>;
@@ -80,7 +81,15 @@ export async function resolveCascadeCandidates(
   if (userId) {
     const userModels = await resolveUserModelCascade(userId);
     if (userModels.length > 0) {
-      return prioritizeUserModelCandidates(userModels, preferred);
+      const prioritized = prioritizeUserModelCandidates(userModels, preferred);
+      if (prioritized.length === 0 && preferred?.strict) {
+        const target = [preferred.provider, preferred.model].filter(Boolean).join('/') || 'unknown';
+        throw new UserKeyUnavailableError(
+          'MISSING_API_KEY',
+          `严格指定模型 ${target} 不在当前用户可用密钥池中`
+        );
+      }
+      return prioritized;
     }
     const keyStatus = await inspectUserModelKeyStatus(userId);
     if (keyStatus.status === 'decrypt_failed') {
@@ -119,6 +128,9 @@ interface LlmGatewaySuccess {
   finishReason?: unknown;
   usage?: unknown;
   briefState?: MetaBriefState;
+  actualProvider?: string;
+  actualModel?: string;
+  fallbackFrom?: string;
 }
 
 interface LlmGatewayFailure {
@@ -146,6 +158,9 @@ type LlmGatewayStreamEvent =
       finishReason?: unknown;
       usage?: unknown;
       briefState?: MetaBriefState;
+      actualProvider?: string;
+      actualModel?: string;
+      fallbackFrom?: string;
     }
   | {
       type: 'error';
@@ -329,6 +344,7 @@ async function executeMetaCompilation(
         userId: payload.userId,
         preferredProvider: payload.preferredProvider,
         preferredModel: payload.preferredModel,
+        ...(payload.strictPreferredModel ? { strictPreferredModel: true } : {}),
       },
       {
         ...deps,
@@ -526,6 +542,7 @@ export async function runLlmGatewayGenerate(
         candidates = await resolveCascadeCandidates(payload.purpose, payload.userId, {
           provider: payload.preferredProvider,
           model: payload.preferredModel,
+          strict: payload.strictPreferredModel,
         });
       } catch (err) {
         if (err instanceof UserKeyUnavailableError) {
@@ -582,6 +599,9 @@ export async function runLlmGatewayGenerate(
         ...(injectableModel ? { model: injectableModel } : {}),
       };
 
+      const fallbackFrom =
+        i > 0 && candidates[0] ? `${candidates[0].provider}/${candidates[0].modelId}` : undefined;
+
       try {
         if (purpose.kind === 'text') {
           const result = await (deps.completeFn ?? generateCompletionText)(
@@ -592,6 +612,8 @@ export async function runLlmGatewayGenerate(
             const { TokenUsageService } = await import('@/lib/analytics/token-usage');
             void TokenUsageService.logSDKResult(payload.userId, result.usage, {
               source: purpose.source,
+              provider: candidate.provider,
+              model: candidate.modelId,
               keyOrigin: purpose.keyOrigin,
               purpose: payload.purpose,
               promptVersion: PromptRegistry.getCompiledVersion(payload.purpose),
@@ -603,6 +625,9 @@ export async function runLlmGatewayGenerate(
             text: result.text,
             finishReason: result.finishReason,
             usage: combinedUsage,
+            actualProvider: candidate.provider,
+            actualModel: candidate.modelId,
+            ...(fallbackFrom ? { fallbackFrom } : {}),
             ...(briefState ? { briefState } : {}),
           };
         }
@@ -617,6 +642,8 @@ export async function runLlmGatewayGenerate(
           const { TokenUsageService } = await import('@/lib/analytics/token-usage');
           void TokenUsageService.logSDKResult(payload.userId, result.usage, {
             source: purpose.source,
+            provider: candidate.provider,
+            model: candidate.modelId,
             keyOrigin: purpose.keyOrigin,
             purpose: payload.purpose,
             promptVersion: PromptRegistry.getCompiledVersion(payload.purpose),
@@ -629,6 +656,9 @@ export async function runLlmGatewayGenerate(
           mode: result.mode,
           finishReason: result.finishReason,
           usage: combinedUsage,
+          actualProvider: candidate.provider,
+          actualModel: candidate.modelId,
+          ...(fallbackFrom ? { fallbackFrom } : {}),
           ...(briefState ? { briefState } : {}),
         };
       } catch (err) {
@@ -1001,6 +1031,7 @@ export function runLlmGatewayStream(
           candidates = await resolveCascadeCandidates(payload.purpose, payload.userId, {
             provider: payload.preferredProvider,
             model: payload.preferredModel,
+            strict: payload.strictPreferredModel,
           });
         }
         if (candidates.length === 0) {
@@ -1050,6 +1081,14 @@ export function runLlmGatewayStream(
             abortSignal: upstreamAbort.signal,
           };
 
+          const streamFallbackFrom =
+            i > 0 && candidates[0] ? `${candidates[0].provider}/${candidates[0].modelId}` : undefined;
+          const actualModelMeta = {
+            actualProvider: candidate.provider,
+            actualModel: candidate.modelId,
+            ...(streamFallbackFrom ? { fallbackFrom: streamFallbackFrom } : {}),
+          };
+
           try {
             if (purpose.kind === 'text') {
               if (deps.completeFn) {
@@ -1063,6 +1102,7 @@ export function runLlmGatewayStream(
                   text: result.text,
                   finishReason: result.finishReason,
                   usage: mergeUsage(phase1Usage, result.usage),
+                  ...actualModelMeta,
                   ...(briefState ? { briefState } : {}),
                 });
                 streamSucceeded = true;
@@ -1083,6 +1123,7 @@ export function runLlmGatewayStream(
                   text: fullText,
                   finishReason,
                   ...(combinedUsage ? { usage: combinedUsage } : {}),
+                  ...actualModelMeta,
                   ...(briefState ? { briefState } : {}),
                 });
                 breaker.recordSuccess(breakerKey);
@@ -1103,6 +1144,7 @@ export function runLlmGatewayStream(
                 mode: result.mode,
                 finishReason: result.finishReason,
                 usage: mergeUsage(phase1Usage, (result as { usage?: unknown }).usage),
+                ...actualModelMeta,
                 ...(briefState ? { briefState } : {}),
               });
               streamSucceeded = true;
@@ -1141,6 +1183,7 @@ export function runLlmGatewayStream(
                 object: checked.data,
                 finishReason,
                 usage: mergeUsage(phase1Usage, usage),
+                ...actualModelMeta,
                 ...(briefState ? { briefState } : {}),
               });
               streamSucceeded = true;

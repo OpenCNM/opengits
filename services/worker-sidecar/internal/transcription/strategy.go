@@ -353,7 +353,7 @@ func (c *TranscriptionCoordinator) Coordinate(ctx context.Context, jobId, docume
 	if outcome != BodyDone || prep == nil {
 		return outcome, errMsg
 	}
-	ctx = client.WithModelOverride(ctx, prep.PreferredProvider, prep.ExplicitModel)
+	ctx = client.WithStrictModelOverride(ctx, prep.PreferredProvider, prep.ExplicitModel, prep.StrictPreferredModel)
 	switch prep.Outcome {
 	case "noop":
 		return BodyDone, ""
@@ -428,14 +428,15 @@ func (c *TranscriptionCoordinator) runPrepare(ctx context.Context, documentId, r
 	prepareOpts := doc.PrepareOptions{UserID: requestedBy}
 	if optionsJSON != "" && optionsJSON != "null" {
 		var o struct {
-			Enhance             bool   `json:"enhance"`
-			Model               string `json:"model"`
-			PreferredProvider   string `json:"preferredProvider"`
-			TargetLanguage      string `json:"targetLanguage"`
-			CustomPrompt        string `json:"customPrompt"`
-			TranscriptionPreset string `json:"transcriptionPreset"`
-			AICondensation      string `json:"aiCondensation"`
-			TeachingDepth       string `json:"teachingDepth"`
+			Enhance              bool   `json:"enhance"`
+			Model                string `json:"model"`
+			PreferredProvider    string `json:"preferredProvider"`
+			StrictPreferredModel bool   `json:"strictPreferredModel"`
+			TargetLanguage       string `json:"targetLanguage"`
+			CustomPrompt         string `json:"customPrompt"`
+			TranscriptionPreset  string `json:"transcriptionPreset"`
+			AICondensation       string `json:"aiCondensation"`
+			TeachingDepth        string `json:"teachingDepth"`
 		}
 		if err := json.Unmarshal([]byte(optionsJSON), &o); err != nil {
 			log.Printf("[transcription-body] job options unmarshal failed for %s: %v", documentId, err)
@@ -443,6 +444,7 @@ func (c *TranscriptionCoordinator) runPrepare(ctx context.Context, documentId, r
 			prepareOpts.ForceEnhance = o.Enhance
 			prepareOpts.Model = o.Model
 			prepareOpts.PreferredProvider = o.PreferredProvider
+			prepareOpts.StrictPreferredModel = o.StrictPreferredModel
 			prepareOpts.TargetLanguage = o.TargetLanguage
 			prepareOpts.CustomPrompt = o.CustomPrompt
 			prepareOpts.TranscriptionPreset = o.TranscriptionPreset
@@ -473,11 +475,11 @@ func (c *TranscriptionCoordinator) syncLlmEdgesAsync(prep *PrepareResult, reques
 	}
 	llm, store := c.deps.Llm, edgeStore
 	repoId, docId, content, uid := prep.Doc.RepositoryID, prep.Doc.ID, prep.ReuseContent, requestedBy
-	prefProvider, prefModel := prep.PreferredProvider, prep.ExplicitModel
+	prefProvider, prefModel, strictPreferred := prep.PreferredProvider, prep.ExplicitModel, prep.StrictPreferredModel
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		ctx = client.WithModelOverride(ctx, prefProvider, prefModel)
+		ctx = client.WithStrictModelOverride(ctx, prefProvider, prefModel, strictPreferred)
 		SyncLlmEdgesForDocument(ctx, llm, store, repoId, docId, content, uid)
 	}()
 }

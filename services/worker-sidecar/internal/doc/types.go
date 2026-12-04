@@ -77,26 +77,28 @@ type PrepareDoc struct {
 }
 
 type PrepareOptions struct {
-	Model               string
-	PreferredProvider   string
-	TargetLanguage      string
-	CustomPrompt        string
-	TranscriptionPreset string
-	AICondensation      string
-	TeachingDepth       string
-	UserID              string
-	ForceEnhance        bool
-	TokensUsed          int
+	Model                string
+	PreferredProvider    string
+	StrictPreferredModel bool
+	TargetLanguage       string
+	CustomPrompt         string
+	TranscriptionPreset  string
+	AICondensation       string
+	TeachingDepth        string
+	UserID               string
+	ForceEnhance         bool
+	TokensUsed           int
 }
 
 type PrepareResult struct {
 	Ok      bool   `json:"ok"`
 	Outcome string `json:"outcome"`
 	//nolint:revive
-	Fingerprint       string `json:"fingerprint"`
-	Model             string `json:"model"`
-	PreferredProvider string `json:"preferredProvider,omitempty"`
-	ExplicitModel     string `json:"explicitModel,omitempty"`
+	Fingerprint          string `json:"fingerprint"`
+	Model                string `json:"model"`
+	PreferredProvider    string `json:"preferredProvider,omitempty"`
+	ExplicitModel        string `json:"explicitModel,omitempty"`
+	StrictPreferredModel bool   `json:"strictPreferredModel,omitempty"`
 	// Skip content-layer persistence when ContentDegraded is true so degraded fallback output never pins a reusable fingerprint.
 	ContentDegraded bool   `json:"contentDegraded,omitempty"`
 	ReuseContent    string `json:"reuseContent,omitempty"`

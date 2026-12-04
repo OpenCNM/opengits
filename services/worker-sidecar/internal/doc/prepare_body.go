@@ -266,10 +266,11 @@ func PrepareDocumentBody(ctx context.Context, cfg Config, patterns Patterns, sto
 	}
 	explicitModel := firstNonEmpty(strings.TrimSpace(opts.Model), profileStr(doc.RepoProfile, "transcriptionModel"))
 	preferredProvider := firstNonEmpty(strings.TrimSpace(opts.PreferredProvider), profileStr(doc.RepoProfile, "preferredProvider"))
+	strictPreferred := opts.StrictPreferredModel || profileBoolTrue(doc.RepoProfile, "strictPreferredModel")
 	model := firstNonEmpty(opts.Model, userModel, profileStr(doc.RepoProfile, "transcriptionModel"), defaultAIModel)
 
 	if doc.Status == "PROCESSED" && doc.Content != nil && strings.TrimSpace(*doc.Content) != "" && !opts.ForceEnhance {
-		return &PrepareResult{Ok: true, Outcome: "noop", Model: model, PreferredProvider: preferredProvider, ExplicitModel: explicitModel}, nil
+		return &PrepareResult{Ok: true, Outcome: "noop", Model: model, PreferredProvider: preferredProvider, ExplicitModel: explicitModel, StrictPreferredModel: strictPreferred}, nil
 	}
 
 	fp := computeRequestFingerprint(fingerprintInputsFor(doc, model, &opts))
@@ -287,20 +288,21 @@ func PrepareDocumentBody(ctx context.Context, cfg Config, patterns Patterns, sto
 			if !stamped {
 				// Converge to noop on StampProcessed CAS miss so concurrent processing never falsely reports fingerprint-hit.
 				log.Printf("[prepare] reuse stamp CAS miss, converging to noop for %s", doc.Path)
-				return &PrepareResult{Ok: true, Outcome: "noop", Model: model, PreferredProvider: preferredProvider, ExplicitModel: explicitModel}, nil
+				return &PrepareResult{Ok: true, Outcome: "noop", Model: model, PreferredProvider: preferredProvider, ExplicitModel: explicitModel, StrictPreferredModel: strictPreferred}, nil
 			}
 			manifest := concept.ExtractConceptManifest(content, doc.Path)
 			if merr := store.StoreDocumentMetadata(ctx, doc.RepositoryID, doc.ID, doc.Path, content, manifest, ""); merr != nil {
 				log.Printf("[prepare] reuse concept sync failed for %s: %v", doc.Path, merr)
 			}
 			res := &PrepareResult{
-				Ok:                true,
-				Outcome:           "fingerprint-hit",
-				Fingerprint:       fp,
-				Model:             model,
-				PreferredProvider: preferredProvider,
-				ExplicitModel:     explicitModel,
-				ReuseContent:      content,
+				Ok:                   true,
+				Outcome:              "fingerprint-hit",
+				Fingerprint:          fp,
+				Model:                model,
+				PreferredProvider:    preferredProvider,
+				ExplicitModel:        explicitModel,
+				StrictPreferredModel: strictPreferred,
+				ReuseContent:         content,
 			}
 			res.Doc.ID = doc.ID
 			res.Doc.RepositoryID = doc.RepositoryID
@@ -312,12 +314,13 @@ func PrepareDocumentBody(ctx context.Context, cfg Config, patterns Patterns, sto
 	}
 
 	res := &PrepareResult{
-		Ok:                true,
-		Outcome:           "ready",
-		Fingerprint:       fp,
-		Model:             model,
-		PreferredProvider: preferredProvider,
-		ExplicitModel:     explicitModel,
+		Ok:                   true,
+		Outcome:              "ready",
+		Fingerprint:          fp,
+		Model:                model,
+		PreferredProvider:    preferredProvider,
+		ExplicitModel:        explicitModel,
+		StrictPreferredModel: strictPreferred,
 	}
 	res.Effective.TargetLanguage = strPtrOrNil(effective.tl)
 	res.Effective.CustomPrompt = strPtrOrNil(effective.cp)
@@ -376,6 +379,18 @@ func profileBoolFalse(profile map[string]any, key string) bool {
 	}
 	b, ok := v.(bool)
 	return ok && !b
+}
+
+func profileBoolTrue(profile map[string]any, key string) bool {
+	if profile == nil {
+		return false
+	}
+	v, ok := profile[key]
+	if !ok {
+		return false
+	}
+	b, ok := v.(bool)
+	return ok && b
 }
 
 func strPtrOrNil(s string) *string {

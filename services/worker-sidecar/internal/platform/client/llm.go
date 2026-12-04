@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -44,18 +45,23 @@ func getStreamProgress(ctx context.Context) StreamProgressCallback {
 type LlmModelOverride struct {
 	Provider string
 	Model    string
+	Strict   bool
 }
 
 type modelOverrideKey struct{}
 
 // Attaches a per-request provider/model preference so background jobs select from the user's pool without mutating isActive.
 func WithModelOverride(ctx context.Context, provider, model string) context.Context {
+	return WithStrictModelOverride(ctx, provider, model, false)
+}
+
+func WithStrictModelOverride(ctx context.Context, provider, model string, strict bool) context.Context {
 	p := strings.TrimSpace(provider)
 	m := strings.TrimSpace(model)
 	if p == "" && m == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, modelOverrideKey{}, LlmModelOverride{Provider: p, Model: m})
+	return context.WithValue(ctx, modelOverrideKey{}, LlmModelOverride{Provider: p, Model: m, Strict: strict})
 }
 
 func GetModelOverride(ctx context.Context) LlmModelOverride {
@@ -63,6 +69,64 @@ func GetModelOverride(ctx context.Context) LlmModelOverride {
 		return ovr
 	}
 	return LlmModelOverride{}
+}
+
+type ModelExecutionRecorder struct {
+	mu           sync.Mutex
+	provider     string
+	model        string
+	fallbackFrom string
+}
+
+type modelExecutionRecorderKey struct{}
+
+func NewModelExecutionRecorder() *ModelExecutionRecorder {
+	return &ModelExecutionRecorder{}
+}
+
+func WithModelExecutionRecorder(ctx context.Context, rec *ModelExecutionRecorder) context.Context {
+	if rec == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, modelExecutionRecorderKey{}, rec)
+}
+
+func (r *ModelExecutionRecorder) Record(provider, model, fallbackFrom string) {
+	if r == nil {
+		return
+	}
+	p := strings.TrimSpace(provider)
+	m := strings.TrimSpace(model)
+	fb := strings.TrimSpace(fallbackFrom)
+	if p == "" && m == "" && fb == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p != "" {
+		r.provider = p
+	}
+	if m != "" {
+		r.model = m
+	}
+	if fb != "" {
+		r.fallbackFrom = fb
+	}
+}
+
+func (r *ModelExecutionRecorder) Snapshot() (provider, model, fallbackFrom string) {
+	if r == nil {
+		return "", "", ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.provider, r.model, r.fallbackFrom
+}
+
+func recordModelExecution(ctx context.Context, provider, model, fallbackFrom string) {
+	if rec, ok := ctx.Value(modelExecutionRecorderKey{}).(*ModelExecutionRecorder); ok && rec != nil {
+		rec.Record(provider, model, fallbackFrom)
+	}
 }
 
 type LlmGatewayClient struct {
@@ -422,11 +486,14 @@ type LlmUsage struct {
 }
 
 type LlmTextResult struct {
-	Text         string
-	FinishReason string
-	Usage        LlmUsage
-	CallID       string
-	BriefState   string
+	Text           string
+	FinishReason   string
+	Usage          LlmUsage
+	CallID         string
+	BriefState     string
+	ActualProvider string
+	ActualModel    string
+	FallbackFrom   string
 }
 
 func (c *LlmGatewayClient) post(ctx context.Context, body map[string]any, limit int64) (int, []byte, error) {
@@ -466,6 +533,9 @@ func (c *LlmGatewayClient) Complete(ctx context.Context, purpose string, variabl
 		}
 		if ovr.Model != "" {
 			body["preferredModel"] = ovr.Model
+		}
+		if ovr.Strict {
+			body["strictPreferredModel"] = true
 		}
 	}
 	b, err := json.Marshal(body)
@@ -547,6 +617,9 @@ func (c *LlmGatewayClient) Complete(ctx context.Context, purpose string, variabl
 			Text           string   `json:"text"`
 			FinishReason   string   `json:"finishReason"`
 			BriefState     string   `json:"briefState"`
+			ActualProvider string   `json:"actualProvider"`
+			ActualModel    string   `json:"actualModel"`
+			FallbackFrom   string   `json:"fallbackFrom"`
 			Code           string   `json:"code"`
 			Message        string   `json:"message"`
 			Provider       string   `json:"provider"`
@@ -577,7 +650,17 @@ func (c *LlmGatewayClient) Complete(ctx context.Context, purpose string, variabl
 				ElapsedMs:    time.Since(streamStart).Milliseconds(),
 			})
 		}
-		return LlmTextResult{Text: envelope.Text, FinishReason: envelope.FinishReason, Usage: envelope.Usage, CallID: resp.Header.Get("x-llm-call-id"), BriefState: envelope.BriefState}, nil
+		recordModelExecution(ctx, envelope.ActualProvider, envelope.ActualModel, envelope.FallbackFrom)
+		return LlmTextResult{
+			Text:           envelope.Text,
+			FinishReason:   envelope.FinishReason,
+			Usage:          envelope.Usage,
+			CallID:         resp.Header.Get("x-llm-call-id"),
+			BriefState:     envelope.BriefState,
+			ActualProvider: envelope.ActualProvider,
+			ActualModel:    envelope.ActualModel,
+			FallbackFrom:   envelope.FallbackFrom,
+		}, nil
 	}
 
 	callID := resp.Header.Get("x-llm-call-id")
@@ -624,6 +707,9 @@ func (c *LlmGatewayClient) Complete(ctx context.Context, purpose string, variabl
 			Text           string   `json:"text"`
 			FinishReason   string   `json:"finishReason"`
 			BriefState     string   `json:"briefState"`
+			ActualProvider string   `json:"actualProvider"`
+			ActualModel    string   `json:"actualModel"`
+			FallbackFrom   string   `json:"fallbackFrom"`
 			Code           string   `json:"code"`
 			Message        string   `json:"message"`
 			Provider       string   `json:"provider"`
@@ -680,12 +766,16 @@ func (c *LlmGatewayClient) Complete(ctx context.Context, purpose string, variabl
 				resText = accumulated.String()
 			}
 			finalResult = &LlmTextResult{
-				Text:         resText,
-				FinishReason: event.FinishReason,
-				Usage:        event.Usage,
-				CallID:       callID,
-				BriefState:   event.BriefState,
+				Text:           resText,
+				FinishReason:   event.FinishReason,
+				Usage:          event.Usage,
+				CallID:         callID,
+				BriefState:     event.BriefState,
+				ActualProvider: event.ActualProvider,
+				ActualModel:    event.ActualModel,
+				FallbackFrom:   event.FallbackFrom,
 			}
+			recordModelExecution(ctx, event.ActualProvider, event.ActualModel, event.FallbackFrom)
 		case "error":
 			status := MapLlmErrorCodeToStatus(event.Code)
 			streamErr = &LlmGatewayError{
@@ -761,6 +851,9 @@ func (c *LlmGatewayClient) Generate(ctx context.Context, purpose string, variabl
 		if ovr.Model != "" {
 			body["preferredModel"] = ovr.Model
 		}
+		if ovr.Strict {
+			body["strictPreferredModel"] = true
+		}
 	}
 	status, raw, err := c.post(ctx, body, 16<<20)
 	if err != nil {
@@ -774,6 +867,9 @@ func (c *LlmGatewayClient) Generate(ctx context.Context, purpose string, variabl
 		Message        string          `json:"message"`
 		Provider       string          `json:"provider"`
 		Model          string          `json:"model"`
+		ActualProvider string          `json:"actualProvider"`
+		ActualModel    string          `json:"actualModel"`
+		FallbackFrom   string          `json:"fallbackFrom"`
 		UpstreamStatus int             `json:"upstreamStatus"`
 		UpstreamCode   string          `json:"upstreamCode"`
 	}
@@ -791,6 +887,7 @@ func (c *LlmGatewayClient) Generate(ctx context.Context, purpose string, variabl
 			UpstreamCode:   envelope.UpstreamCode,
 		}
 	}
+	recordModelExecution(ctx, envelope.ActualProvider, envelope.ActualModel, envelope.FallbackFrom)
 	if out != nil {
 		return json.Unmarshal(envelope.Object, out)
 	}

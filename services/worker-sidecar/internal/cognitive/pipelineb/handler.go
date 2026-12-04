@@ -50,8 +50,9 @@ type TreeOutlineRequest struct {
 	BudgetMs            int64  `json:"budgetMs,omitempty"`
 	Retry             bool                     `json:"retry,omitempty"`
 	RollupLevel       int                      `json:"rollupLevel,omitempty"`
-	PreferredProvider string                   `json:"preferredProvider,omitempty"`
-	PreferredModel    string                   `json:"preferredModel,omitempty"`
+	PreferredProvider    string                   `json:"preferredProvider,omitempty"`
+	PreferredModel       string                   `json:"preferredModel,omitempty"`
+	StrictPreferredModel bool                     `json:"strictPreferredModel,omitempty"`
 }
 
 type Handler struct {
@@ -727,7 +728,9 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	patterns := h.patternsFn()
-	reqCtx := client.WithModelOverride(r.Context(), req.PreferredProvider, req.PreferredModel)
+	modelExecRec := client.NewModelExecutionRecorder()
+	reqCtx := client.WithStrictModelOverride(r.Context(), req.PreferredProvider, req.PreferredModel, req.StrictPreferredModel)
+	reqCtx = client.WithModelExecutionRecorder(reqCtx, modelExecRec)
 
 	var m *RepoMap
 	var sampling *SamplingStats
@@ -910,7 +913,7 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 		AttachSubtreeCompanionsWithMap(res.Chapters, m.Tree, m, subsystems)
 		macroTopo := BuildMacroTopology(m, "", 1, patterns)
 		excludedFiles := ComputeExcludedFiles(m, res.Chapters, false)
-		sendSuccess(http.StatusOK, map[string]any{
+		sendSuccess(http.StatusOK, attachModelExecutionMeta(map[string]any{
 			"ok":            true,
 			"depth":         1,
 			"repo":          req.Repo,
@@ -924,7 +927,7 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 				"durationMs":   res.Duration.Milliseconds(),
 				"promptTokens": res.EstPromptTok,
 			}, sampling),
-		})
+		}, modelExecRec))
 		return
 	}
 
@@ -937,7 +940,7 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 	if res.CurriculumMode == "single" {
 		macroTopo := BuildMacroTopology(m, "", 1, patterns)
 		excludedFiles := ComputeExcludedFiles(m, res.Chapters, res.Thematic)
-		sendSuccess(http.StatusOK, map[string]any{
+		sendSuccess(http.StatusOK, attachModelExecutionMeta(map[string]any{
 			"ok":            true,
 			"depth":         1,
 			"repo":          req.Repo,
@@ -950,14 +953,14 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 				"durationMs":  res.Duration.Milliseconds(),
 				"diagnostics": res.Diagnostics,
 			}, sampling),
-		})
+		}, modelExecRec))
 		return
 	}
 
 	tree := BuildCourseTree(req.Repo, res, skipRootWrapper(m.Tree))
 	tree.AttachTopologies(m, patterns)
 	excludedFiles := ComputeExcludedFiles(m, res.Chapters, res.Thematic)
-	sendSuccess(http.StatusOK, map[string]any{
+	sendSuccess(http.StatusOK, attachModelExecutionMeta(map[string]any{
 		"ok":            true,
 		"depth":         2,
 		"repo":          req.Repo,
@@ -971,7 +974,24 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 			"durationMs":  res.Duration.Milliseconds(),
 			"diagnostics": res.Diagnostics,
 		}, sampling),
-	})
+	}, modelExecRec))
+}
+
+func attachModelExecutionMeta(payload map[string]any, rec *client.ModelExecutionRecorder) map[string]any {
+	if rec == nil {
+		return payload
+	}
+	provider, model, fallbackFrom := rec.Snapshot()
+	if provider != "" {
+		payload["actualProvider"] = provider
+	}
+	if model != "" {
+		payload["actualModel"] = model
+	}
+	if fallbackFrom != "" {
+		payload["fallbackFrom"] = fallbackFrom
+	}
+	return payload
 }
 
 func (h *Handler) archiveOnDisk(req TreeOutlineRequest) bool {

@@ -110,6 +110,8 @@ func TestUnifiedSidecar_DualPortListening(t *testing.T) {
 			require.NoError(t, err)
 			defer respWorker.Body.Close()
 			assert.Equal(t, http.StatusOK, respWorker.StatusCode)
+			assert.NotEmpty(t, respWorker.Header.Get("X-Sidecar-Started-At"))
+			assert.NotEmpty(t, respWorker.Header.Get("X-Sidecar-Binary-Mtime"))
 
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()

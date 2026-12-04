@@ -1096,3 +1096,91 @@ func TestLlmGatewayModelOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestLlmGatewayClient_StrictOverrideAndExecutionRecorder(t *testing.T) {
+	tests := []struct {
+		name           string
+		strict         bool
+		actualProvider string
+		actualModel    string
+		fallbackFrom   string
+	}{
+		{
+			name:           "strict_override_and_exact_execution",
+			strict:         true,
+			actualProvider: "zhipu",
+			actualModel:    "glm-5.3-flash",
+		},
+		{
+			name:           "cascade_fallback_recorded_from_gateway",
+			strict:         false,
+			actualProvider: "zhipu",
+			actualModel:    "glm-5.3-flash",
+			fallbackFrom:   "dashscope/qwen3.8-max",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var capturedBodies []map[string]any
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				capturedBodies = append(capturedBodies, body)
+				if r.Header.Get("x-stream-mode") == "1" {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					ev, _ := json.Marshal(map[string]any{
+						"type":           "done",
+						"ok":             true,
+						"text":           "ok",
+						"actualProvider": tt.actualProvider,
+						"actualModel":    tt.actualModel,
+						"fallbackFrom":   tt.fallbackFrom,
+					})
+					_, _ = w.Write(append(ev, '\n'))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				env, _ := json.Marshal(map[string]any{
+					"ok":             true,
+					"object":         map[string]any{"ok": true},
+					"actualProvider": tt.actualProvider,
+					"actualModel":    tt.actualModel,
+					"fallbackFrom":   tt.fallbackFrom,
+				})
+				_, _ = w.Write(env)
+			}))
+			defer ts.Close()
+
+			c := NewLlmGatewayClient(ts.URL, "tok")
+			uid := "u-1"
+			rec := NewModelExecutionRecorder()
+			ctx := WithStrictModelOverride(context.Background(), "dashscope", "qwen3.8-max", tt.strict)
+			ctx = WithModelExecutionRecorder(ctx, rec)
+
+			res, err := c.Complete(ctx, "outline_plan_v1", map[string]any{"x": 1}, &uid)
+			require.NoError(t, err)
+			assert.Equal(t, tt.actualProvider, res.ActualProvider)
+			assert.Equal(t, tt.actualModel, res.ActualModel)
+			assert.Equal(t, tt.fallbackFrom, res.FallbackFrom)
+
+			var out map[string]any
+			err = c.Generate(ctx, "outline_sampler_v1", map[string]any{"x": 1}, &uid, &out)
+			require.NoError(t, err)
+
+			gotProv, gotModel, gotFallback := rec.Snapshot()
+			assert.Equal(t, tt.actualProvider, gotProv)
+			assert.Equal(t, tt.actualModel, gotModel)
+			assert.Equal(t, tt.fallbackFrom, gotFallback)
+
+			require.Len(t, capturedBodies, 2)
+			for _, body := range capturedBodies {
+				strictVal, hasStrict := body["strictPreferredModel"]
+				assert.Equal(t, tt.strict, hasStrict)
+				if tt.strict {
+					assert.Equal(t, true, strictVal)
+				}
+			}
+		})
+	}
+}

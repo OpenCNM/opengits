@@ -148,6 +148,7 @@ export async function resolveUserModelCascade(
 export interface PreferredUserModelOverride {
   provider?: string | null;
   model?: string | null;
+  strict?: boolean | null;
 }
 
 // Promotes a per-request (provider, model) pair from the user's shared pool without mutating UserModelProvider.isActive.
@@ -180,7 +181,7 @@ export function prioritizeUserModelCandidates(
   }
 
   if (!matched) {
-    return base;
+    return preferred?.strict ? [] : base;
   }
 
   const chosenModelId = prefModel || matched.modelId;
@@ -192,6 +193,9 @@ export function prioritizeUserModelCandidates(
     apiFormat: matched.apiFormat,
     label: `${matched.provider}/${chosenModelId}`,
   };
+  if (preferred?.strict) {
+    return [head];
+  }
   const headKey = `${head.provider}::${head.modelId}`;
   const rest = base.filter((c) => `${c.provider}::${c.modelId}` !== headKey);
   return [head, ...rest];

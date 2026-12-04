@@ -258,6 +258,9 @@ func applyEnvelopeProfileExtras(m map[string]any, o EnvelopeOptions, scopePrefix
 	if pp := strings.TrimSpace(o.PreferredProvider); pp != "" {
 		m["preferredProvider"] = pp
 	}
+	if o.StrictPreferredModel {
+		m["strictPreferredModel"] = true
+	}
 	if fs := strings.TrimSpace(o.FocusSummary); fs != "" {
 		m["focusSummary"] = fs
 	}

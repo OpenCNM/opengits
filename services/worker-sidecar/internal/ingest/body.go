@@ -193,10 +193,11 @@ type EnvelopeOptions struct {
 	VersionLabel        string             `json:"versionLabel"`
 	CustomExtensions    []string           `json:"customExtensions"`
 	StarCount           int                `json:"starCount"`
-	Model               string             `json:"model"`
-	TranscriptionModel  string             `json:"transcriptionModel"`
-	PreferredProvider   string             `json:"preferredProvider"`
-	ScopeMode           string             `json:"scopeMode"`
+	Model                string             `json:"model"`
+	TranscriptionModel   string             `json:"transcriptionModel"`
+	PreferredProvider    string             `json:"preferredProvider"`
+	StrictPreferredModel bool               `json:"strictPreferredModel"`
+	ScopeMode            string             `json:"scopeMode"`
 	PrimaryDocPrefix    string             `json:"primaryDocPrefix"`
 	AllowedPrefixes     []string           `json:"allowedPrefixes"`
 	ModuleTabs          []webdoc.ModuleTab `json:"moduleTabs"`
@@ -293,7 +294,7 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 	if overrideModel == "" {
 		overrideModel = strings.TrimSpace(o.Model)
 	}
-	ctx = client.WithModelOverride(ctx, strings.TrimSpace(o.PreferredProvider), overrideModel)
+	ctx = client.WithStrictModelOverride(ctx, strings.TrimSpace(o.PreferredProvider), overrideModel, o.StrictPreferredModel)
 	scopePrefix := resolveScopePrefix(o.PrefixFilter, o.Prefix)
 	userId := envelope.UserId
 	if userId == "" {

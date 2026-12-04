@@ -1885,11 +1885,74 @@ describe('structured purpose 流式直出（outline 交互路径：活性透传 
       userId: 'u1',
       preferredProvider: 'openrouter',
       preferredModel: 'anthropic/claude-3.5-sonnet',
+      strictPreferredModel: true,
     });
     expect(parsed.success).toBe(true);
     if (parsed.success) {
       expect(parsed.data.preferredProvider).toBe('openrouter');
       expect(parsed.data.preferredModel).toBe('anthropic/claude-3.5-sonnet');
+      expect(parsed.data.strictPreferredModel).toBe(true);
     }
+
+    const strictHit = prioritizeUserModelCandidates(pool, {
+      provider: 'openrouter',
+      model: 'anthropic/claude-3.5-sonnet',
+      strict: true,
+    });
+    expect(strictHit.map((c) => `${c.provider}::${c.modelId}`)).toEqual(['openrouter::anthropic/claude-3.5-sonnet']);
+    const strictMiss = prioritizeUserModelCandidates(pool, {
+      provider: 'nonexistent',
+      model: 'foo',
+      strict: true,
+    });
+    expect(strictMiss).toEqual([]);
+  });
+
+  it('runLlmGatewayGenerate 与 runLlmGatewayStream 级联降级时回传 actualProvider/actualModel/fallbackFrom', async () => {
+    const candidates = [
+      { provider: 'dashscope', modelId: 'qwen3.8-max', label: 'dashscope/qwen3.8-max' },
+      { provider: 'zhipu', modelId: 'glm-5.3-flash', label: 'zhipu/glm-5.3-flash' },
+    ];
+    let genCall = 0;
+    const genRes = await runLlmGatewayGenerate(
+      { purpose: 'doc_translation_sample', variables: { targetLanguage: 'zh-CN', snippet: 'hi' } },
+      {
+        cascadeCandidates: candidates,
+        completeFn: async (opts) => {
+          genCall += 1;
+          if (genCall === 1) throw new Error('dashscope timeout');
+          expect(opts.provider).toBe('zhipu');
+          expect(opts.modelId).toBe('glm-5.3-flash');
+          return { text: '<PASS>', finishReason: 'stop' } as never;
+        },
+      }
+    );
+    expect(genRes.ok).toBe(true);
+    if (genRes.ok) {
+      expect(genRes.actualProvider).toBe('zhipu');
+      expect(genRes.actualModel).toBe('glm-5.3-flash');
+      expect(genRes.fallbackFrom).toBe('dashscope/qwen3.8-max');
+    }
+
+    let streamCall = 0;
+    const stream = runLlmGatewayStream(
+      { purpose: 'doc_translation_sample', variables: { targetLanguage: 'zh-CN', snippet: 'hi' } },
+      {
+        cascadeCandidates: candidates,
+        completeFn: async () => {
+          streamCall += 1;
+          if (streamCall === 1) throw new Error('dashscope 503');
+          return { text: '<PASS>', finishReason: 'stop' } as never;
+        },
+      }
+    );
+    const lines = (await new Response(stream).text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const doneEv = lines.find((e) => e.type === 'done');
+    expect(doneEv).toMatchObject({
+      ok: true,
+      actualProvider: 'zhipu',
+      actualModel: 'glm-5.3-flash',
+      fallbackFrom: 'dashscope/qwen3.8-max',
+    });
   });
 });

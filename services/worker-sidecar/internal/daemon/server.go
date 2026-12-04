@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"sync"
 	"time"
@@ -305,6 +306,8 @@ type Server struct {
 	tsEngineOnce         sync.Once
 	valleyA              *valley.Analyzer
 	memoryGate           *jobs.MemoryGate
+	startedAt            string
+	binaryMtime          string
 }
 
 func newServer(cfg Config, runner *Runner, sseGateway *sse.Gateway, store search.Store, archiveEnsure *archive.EnsureService, indexBuilder ...*search.IndexBuilder) *Server {
@@ -366,6 +369,13 @@ func newServer(cfg Config, runner *Runner, sseGateway *sse.Gateway, store search
 	} else {
 		assets = archive.NewDiskAssetStore(cfg.StorageRoot)
 	}
+	startedAt := time.Now().UTC().Format(time.RFC3339)
+	binaryMtime := ""
+	if exe, err := os.Executable(); err == nil {
+		if info, err := os.Stat(exe); err == nil {
+			binaryMtime = info.ModTime().UTC().Format(time.RFC3339)
+		}
+	}
 	s := &Server{
 		cfg:                  cfg,
 		runner:               runner,
@@ -382,6 +392,8 @@ func newServer(cfg Config, runner *Runner, sseGateway *sse.Gateway, store search
 		assets:               assets,
 		indexBuilder:         ib,
 		indexCache:           search.NewIndexCache(search.DefaultIndexCacheCap),
+		startedAt:            startedAt,
+		binaryMtime:          binaryMtime,
 	}
 	if uis != nil {
 		s.userInteractionH = userinteraction.NewHandler(uis)
@@ -578,6 +590,12 @@ func (s *Server) SetTsEngine(engine *treesitter.Engine) {
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	if s.startedAt != "" {
+		w.Header().Set("X-Sidecar-Started-At", s.startedAt)
+	}
+	if s.binaryMtime != "" {
+		w.Header().Set("X-Sidecar-Binary-Mtime", s.binaryMtime)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
 }
