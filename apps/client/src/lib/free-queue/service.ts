@@ -253,7 +253,7 @@ async function localizeRepoDescriptionViaPlatformModel(
       generateText({
         model,
         prompt,
-        maxOutputTokens: 200,
+        maxOutputTokens: 1024,
       }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('FreeQueue description localization timeout')), DESC_LOCALIZE_TIMEOUT_MS);
@@ -397,6 +397,9 @@ interface QueueRowWithRelations {
     name: string | null;
     image: string | null;
   };
+  targetRepository?: {
+    repoProfile: unknown;
+  } | null;
 }
 
 function toFreeQueueItemDTO(
@@ -417,6 +420,19 @@ function toFreeQueueItemDTO(
       : null;
 
   const parsedDesc = parseQueueDescription(row.description);
+  const targetProfile =
+    row.targetRepository?.repoProfile && typeof row.targetRepository.repoProfile === 'object'
+      ? (row.targetRepository.repoProfile as Record<string, unknown>)
+      : null;
+  const targetDescZh = cleanDescSnippet(
+    typeof targetProfile?.descriptionZh === 'string' ? targetProfile.descriptionZh : null
+  );
+  const targetDescEn = cleanDescSnippet(
+    typeof targetProfile?.descriptionEn === 'string' ? targetProfile.descriptionEn : null
+  );
+  const targetDescRaw = cleanDescSnippet(
+    typeof targetProfile?.description === 'string' ? targetProfile.description : null
+  );
 
   return {
     id: row.id,
@@ -430,9 +446,9 @@ function toFreeQueueItemDTO(
     transcriptionPreset: row.transcriptionPreset,
     customPrompt: row.customPrompt,
     starCount: row.starCount,
-    description: parsedDesc.raw,
-    descriptionZh: parsedDesc.zh,
-    descriptionEn: parsedDesc.en,
+    description: parsedDesc.raw || targetDescRaw || targetDescEn || targetDescZh,
+    descriptionZh: parsedDesc.zh || targetDescZh,
+    descriptionEn: parsedDesc.en || targetDescEn,
     voteCount: row.voteCount,
     status,
     rank: opts.rank,
@@ -491,6 +507,11 @@ const REQUEST_SELECT = {
       id: true,
       name: true,
       image: true,
+    },
+  },
+  targetRepository: {
+    select: {
+      repoProfile: true,
     },
   },
 } as const;
@@ -750,12 +771,22 @@ export async function listFreeQueueBoard(
     ((owner: string, repo: string, rawDesc: string) =>
       localizeRepoDescriptionViaPlatformModel(db, owner, repo, rawDesc));
   const nowMs = now.getTime();
-  const candidatesToEnrich = [...waitingRows, ...processingRows]
+  const candidatesToEnrich = [...waitingRows, ...processingRows, ...completedRows]
     .filter((row) => {
       if (!row.description) return false;
       if (descLocalizeInFlight.has(row.id)) return false;
       const parsed = parseQueueDescription(row.description);
-      if (parsed.zh && parsed.en) return false;
+      const targetProfile =
+        row.targetRepository?.repoProfile && typeof row.targetRepository.repoProfile === 'object'
+          ? (row.targetRepository.repoProfile as Record<string, unknown>)
+          : null;
+      const hasZh = Boolean(
+        parsed.zh || cleanDescSnippet(typeof targetProfile?.descriptionZh === 'string' ? targetProfile.descriptionZh : null)
+      );
+      const hasEn = Boolean(
+        parsed.en || cleanDescSnippet(typeof targetProfile?.descriptionEn === 'string' ? targetProfile.descriptionEn : null)
+      );
+      if (hasZh && hasEn) return false;
       const retryAfter = descLocalizeFailureCooldown.get(row.id) ?? 0;
       return nowMs >= retryAfter;
     })

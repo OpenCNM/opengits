@@ -122,3 +122,55 @@ func TestRE2CompatibilityOfExportedPatterns(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyEnvelopeProfileExtrasPreservesLocalizedDescriptions(t *testing.T) {
+	tests := []struct {
+		name        string
+		rawProfile  string
+		wantDesc    string
+		wantDescZh  string
+		wantDescEn  string
+		wantQueueId string
+	}{
+		{
+			name:        "preserves bilingual descriptions and queue id",
+			rawProfile:  `{"description":"Rune: Native UI framework","descriptionZh":"Rune：原生 UI 框架","descriptionEn":"Rune: Native UI framework","officialFreeQueueId":"req_123"}`,
+			wantDesc:    "Rune: Native UI framework",
+			wantDescZh:  "Rune：原生 UI 框架",
+			wantDescEn:  "Rune: Native UI framework",
+			wantQueueId: "req_123",
+		},
+		{
+			name:       "ignores blank description fields",
+			rawProfile: `{"description":"   ","descriptionZh":"","descriptionEn":"Fast UI engine"}`,
+			wantDescEn: "Fast UI engine",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := map[string]any{}
+			applyEnvelopeProfileExtras(m, EnvelopeOptions{
+				RepoProfile: json.RawMessage(tt.rawProfile),
+			}, "", "ed_fq_12345678")
+			if tt.wantDesc != "" {
+				assert.Equal(t, tt.wantDesc, m["description"])
+			} else {
+				_, exists := m["description"]
+				assert.False(t, exists)
+			}
+			if tt.wantDescZh != "" {
+				assert.Equal(t, tt.wantDescZh, m["descriptionZh"])
+			} else {
+				_, exists := m["descriptionZh"]
+				assert.False(t, exists)
+			}
+			if tt.wantDescEn != "" {
+				assert.Equal(t, tt.wantDescEn, m["descriptionEn"])
+			}
+			if tt.wantQueueId != "" {
+				assert.Equal(t, tt.wantQueueId, m["officialFreeQueueId"])
+			}
+		})
+	}
+}

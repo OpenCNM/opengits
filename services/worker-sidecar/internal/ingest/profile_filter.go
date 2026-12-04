@@ -267,6 +267,18 @@ func applyEnvelopeProfileExtras(m map[string]any, o EnvelopeOptions, scopePrefix
 	if im := strings.TrimSpace(o.IntentMode); im == "thematic_slice" || im == "full_repo" {
 		m["intentMode"] = im
 	}
+	if len(o.RepoProfile) > 0 && string(o.RepoProfile) != "null" {
+		var providedRaw map[string]any
+		if err := json.Unmarshal(o.RepoProfile, &providedRaw); err == nil {
+			for _, key := range []string{"description", "descriptionZh", "descriptionEn", "officialFreeQueueId"} {
+				if val, ok := providedRaw[key].(string); ok {
+					if trimmed := strings.TrimSpace(val); trimmed != "" {
+						m[key] = trimmed
+					}
+				}
+			}
+		}
+	}
 	if edition != "" {
 		label := strings.TrimSpace(o.EditionLabel)
 		if label == "" {

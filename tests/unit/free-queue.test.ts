@@ -334,11 +334,30 @@ describe('Official Free Queue pure logic', () => {
       resolvePersisted = resolve;
     });
 
+    const completedRowWithRepoDesc = {
+      ...waitingRow,
+      id: 'req_completed_repo_desc_1',
+      owner: 'anomalyco',
+      repo: 'rune',
+      description: 'Rune: Native UI framework',
+      status: OFFICIAL_QUEUE_STATUS.COMPLETED,
+      targetEdition: 'ed_fq_12345678',
+      targetRepository: {
+        repoProfile: {
+          descriptionZh: 'Rune：原生 UI 框架',
+          descriptionEn: 'Rune: Native UI framework',
+        },
+      },
+    };
+
     const dbFake = {
       officialQueueRequest: {
         findMany: async (args: { where?: { status?: string | { in?: string[] } } }) => {
           if (args.where?.status === OFFICIAL_QUEUE_STATUS.WAITING) {
             return [waitingRow];
+          }
+          if (args.where?.status === OFFICIAL_QUEUE_STATUS.COMPLETED) {
+            return [completedRowWithRepoDesc];
           }
           return [];
         },
@@ -402,6 +421,9 @@ describe('Official Free Queue pure logic', () => {
       expect(board.waiting).toHaveLength(1);
       expect(board.waiting[0]?.description).toBe('An extremely fast Python package manager');
       expect(board.waiting[0]?.descriptionZh).toBeNull();
+      expect(board.completed).toHaveLength(1);
+      expect(board.completed[0]?.descriptionZh).toBe('Rune：原生 UI 框架');
+      expect(board.completed[0]?.descriptionEn).toBe('Rune: Native UI framework');
     }
 
     // Concurrent reads must share the in-flight guard and avoid duplicate LLM calls.
