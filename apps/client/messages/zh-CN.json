@@ -1865,6 +1865,7 @@
   "free_queue_byok_shortcut": "自有模型直出",
   "free_queue_read_now": "免费阅读教程",
   "free_queue_anonymous_user": "社区用户",
+  "free_queue_official_requester": "官方",
   "free_queue_load_failed": "加载免费队列失败，请稍后重试",
   "free_queue_no_description": "暂无仓库简介",
   "free_queue_err_invalid_github_url": "请输入有效的公开 GitHub 仓库地址（如 https://github.com/owner/repo）",

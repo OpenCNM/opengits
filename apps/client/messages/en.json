@@ -1865,6 +1865,7 @@
   "free_queue_byok_shortcut": "Run with Own Key",
   "free_queue_read_now": "Read Free Tutorial",
   "free_queue_anonymous_user": "Community Member",
+  "free_queue_official_requester": "Official",
   "free_queue_load_failed": "Failed to load free queue. Please try again.",
   "free_queue_no_description": "No repository description",
   "free_queue_err_invalid_github_url": "Enter a valid public GitHub repository URL (e.g. https://github.com/owner/repo)",

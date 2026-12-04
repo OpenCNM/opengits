@@ -645,12 +645,12 @@ export function OfficialFreeQueueSection({
                             {item.hasVoted ? m.free_queue_voted_tooltip() : m.free_queue_vote_tooltip()}
                           </TooltipPopup>
                         </Tooltip>
-                      ) : (
+                      ) : item.voteCount > 0 ? (
                         <span className="inline-flex items-center gap-1 text-micro font-mono tabular-nums text-theme-muted shrink-0">
                           <ThumbsUp className="w-3 h-3" aria-hidden="true" />
                           <span>{item.voteCount}</span>
                         </span>
-                      )}
+                      ) : null}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-micro font-mono text-theme-muted/80">
@@ -739,21 +739,29 @@ export function OfficialFreeQueueSection({
 
                   <footer className="flex items-center justify-between gap-2 pt-2.5 border-t border-theme-border/50 text-micro text-theme-muted">
                     <div className="flex items-center gap-1.5 min-w-0 font-sans">
-                      {item.requester.image ? (
-                        <img
-                          src={item.requester.image}
-                          alt=""
-                          className="w-4 h-4 rounded-full object-cover shrink-0 border border-theme-border/60"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden="true"
-                          className="w-4 h-4 rounded-full bg-theme-surface border border-theme-border/70 text-micro font-mono inline-flex items-center justify-center shrink-0 text-theme-muted"
-                        >
-                          {requesterInitial}
+                      {item.isOfficial ? (
+                        <span className="truncate font-medium text-theme-foreground/85">
+                          {m.free_queue_official_requester()}
                         </span>
+                      ) : (
+                        <>
+                          {item.requester.image ? (
+                            <img
+                              src={item.requester.image}
+                              alt=""
+                              className="w-4 h-4 rounded-full object-cover shrink-0 border border-theme-border/60"
+                            />
+                          ) : (
+                            <span
+                              aria-hidden="true"
+                              className="w-4 h-4 rounded-full bg-theme-surface border border-theme-border/70 text-micro font-mono inline-flex items-center justify-center shrink-0 text-theme-muted"
+                            >
+                              {requesterInitial}
+                            </span>
+                          )}
+                          <span className="truncate text-theme-foreground/80">{requesterName}</span>
+                        </>
                       )}
-                      <span className="truncate text-theme-foreground/80">{requesterName}</span>
                       {relativeCreated && (
                         <>
                           <span aria-hidden="true">·</span>

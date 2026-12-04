@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+export const OFFICIAL_QUEUE_CURATOR_ID = 'system-official-curator';
+export const OFFICIAL_QUEUE_CURATOR_EMAIL = 'official-curator@opengits.local';
+export const OFFICIAL_QUEUE_CURATOR_NAME = 'OpenGits Official';
+
 export const OFFICIAL_QUEUE_STATUS = {
   WAITING: 'WAITING',
   CANCELLED: 'CANCELLED',
@@ -89,6 +93,7 @@ export interface FreeQueueItemDTO {
   isTopCandidate: boolean;
   hasVoted: boolean;
   isMine: boolean;
+  isOfficial: boolean;
   canWithdraw: boolean;
   progressStep: string | null;
   processedChapters: number;

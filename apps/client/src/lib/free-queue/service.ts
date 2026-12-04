@@ -16,6 +16,7 @@ import { ignoreBestEffort } from '@/lib/best-effort';
 import * as m from '@/paraglide/messages';
 import {
   FREE_QUEUE_CUSTOM_PROMPT_MAX_CHARS,
+  OFFICIAL_QUEUE_CURATOR_ID,
   OFFICIAL_QUEUE_PROCESSING_STATUSES,
   OFFICIAL_QUEUE_STATUS,
   type FreeQueueBoardDTO,
@@ -411,6 +412,7 @@ function toFreeQueueItemDTO(
   }
 ): FreeQueueItemDTO {
   const isMine = Boolean(opts.viewerUserId && row.requesterId === opts.viewerUserId);
+  const isOfficial = row.requesterId === OFFICIAL_QUEUE_CURATOR_ID;
   const status = row.status as OfficialQueueStatus;
   const docUrl =
     status === OFFICIAL_QUEUE_STATUS.COMPLETED
@@ -455,6 +457,7 @@ function toFreeQueueItemDTO(
     isTopCandidate: opts.rank !== null && opts.rank <= FREE_QUEUE_BATCH_SIZE,
     hasVoted: opts.votedIds.has(row.id),
     isMine,
+    isOfficial,
     canWithdraw: isMine && status === OFFICIAL_QUEUE_STATUS.WAITING,
     progressStep: row.progressStep,
     processedChapters: row.processedChapters,
@@ -464,11 +467,17 @@ function toFreeQueueItemDTO(
     lastError: row.lastError,
     batchDate: row.batchDate,
     docUrl,
-    requester: {
-      id: row.requester.id,
-      name: row.requester.name,
-      image: row.requester.image,
-    },
+    requester: isOfficial
+      ? {
+          id: row.requester.id,
+          name: null,
+          image: null,
+        }
+      : {
+          id: row.requester.id,
+          name: row.requester.name,
+          image: row.requester.image,
+        },
     createdAt: row.createdAt.toISOString(),
     claimedAt: row.claimedAt ? row.claimedAt.toISOString() : null,
     finishedAt: row.finishedAt ? row.finishedAt.toISOString() : null,

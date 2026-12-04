@@ -15,6 +15,7 @@ import {
 } from '@/lib/free-queue/service';
 import {
   FREE_QUEUE_CUSTOM_PROMPT_MAX_CHARS,
+  OFFICIAL_QUEUE_CURATOR_ID,
   OFFICIAL_QUEUE_STATUS,
   SubmitFreeQueueSchema,
   type FreeQueueDirectionKey,
@@ -337,11 +338,18 @@ describe('Official Free Queue pure logic', () => {
     const completedRowWithRepoDesc = {
       ...waitingRow,
       id: 'req_completed_repo_desc_1',
+      requesterId: OFFICIAL_QUEUE_CURATOR_ID,
       owner: 'anomalyco',
       repo: 'rune',
       description: 'Rune: Native UI framework',
+      voteCount: 0,
       status: OFFICIAL_QUEUE_STATUS.COMPLETED,
       targetEdition: 'ed_fq_12345678',
+      requester: {
+        id: OFFICIAL_QUEUE_CURATOR_ID,
+        name: 'OpenGits Official',
+        image: 'https://should-be-stripped.example/a.png',
+      },
       targetRepository: {
         repoProfile: {
           descriptionZh: 'Rune：原生 UI 框架',
@@ -421,7 +429,14 @@ describe('Official Free Queue pure logic', () => {
       expect(board.waiting).toHaveLength(1);
       expect(board.waiting[0]?.description).toBe('An extremely fast Python package manager');
       expect(board.waiting[0]?.descriptionZh).toBeNull();
+      expect(board.waiting[0]?.isOfficial).toBe(false);
       expect(board.completed).toHaveLength(1);
+      expect(board.completed[0]?.isOfficial).toBe(true);
+      expect(board.completed[0]?.requester).toEqual({
+        id: OFFICIAL_QUEUE_CURATOR_ID,
+        name: null,
+        image: null,
+      });
       expect(board.completed[0]?.descriptionZh).toBe('Rune：原生 UI 框架');
       expect(board.completed[0]?.descriptionEn).toBe('Rune: Native UI framework');
     }
