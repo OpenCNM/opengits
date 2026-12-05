@@ -815,7 +815,7 @@ export function OfficialFreeQueueSection({
                       {subTab === 'completed' && item.docUrl && (
                         <Link
                           href={item.docUrl}
-                          className="inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-md bg-theme-primary text-theme-primary-fg text-xs font-medium hover:opacity-90 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-theme-primary"
+                          className="inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-md border border-theme-border/80 bg-theme-bg/70 text-theme-foreground/80 text-xs font-medium hover:bg-theme-surface hover:text-theme-foreground hover:border-theme-foreground/30 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-theme-primary"
                         >
                           <BookOpen className="w-3 h-3" aria-hidden="true" />
                           <span>{m.free_queue_read_now()}</span>
