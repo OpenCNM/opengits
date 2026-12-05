@@ -102,8 +102,15 @@ export function DashboardMcpClientsPanel({ clients, onOpenWizard }: DashboardMcp
                       </span>
                     )}
                   </span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">
-                    {total > 0 ? `${hitRate}%` : m.dashboard_connected()}
+                  <span
+                    className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0"
+                    title={
+                      total > 0
+                        ? m.dashboard_mcp_hit_rate_tooltip({ hits, total })
+                        : undefined
+                    }
+                  >
+                    {total > 0 ? m.dashboard_mcp_hit_rate({ rate: hitRate }) : m.dashboard_connected()}
                   </span>
                 </span>
 

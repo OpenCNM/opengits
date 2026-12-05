@@ -1220,6 +1220,8 @@
   "common_details": "详情",
   "dashboard_mcp_hit_success": "命中源码上下文",
   "dashboard_mcp_hit_miss": "未命中",
+  "dashboard_mcp_hit_rate": "命中 {rate}%",
+  "dashboard_mcp_hit_rate_tooltip": "今日命中率：{hits}/{total} 次命中",
   "mcp_showcase_prompt_example": "“@opengits 检索 {repoName} 的核心架构”",
   "dashboard_personal_global_mcp": "个人全局 MCP",
   "category_chip_deselect_hint": "点击取消选中",

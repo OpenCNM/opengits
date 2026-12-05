@@ -1221,6 +1221,8 @@
   "common_details": "Details",
   "dashboard_mcp_hit_success": "Hit source context",
   "dashboard_mcp_hit_miss": "Miss",
+  "dashboard_mcp_hit_rate": "{rate}% hit",
+  "dashboard_mcp_hit_rate_tooltip": "Today's hit rate: {hits}/{total} hits",
   "mcp_showcase_prompt_example": "\"@opengits search core architecture of {repoName}\"",
   "dashboard_personal_global_mcp": "Personal Global MCP",
   "category_chip_deselect_hint": "Click to deselect",
