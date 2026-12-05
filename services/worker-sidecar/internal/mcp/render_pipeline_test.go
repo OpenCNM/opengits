@@ -98,6 +98,8 @@ func TestRenderFallbackWarningText(t *testing.T) {
 			for _, want := range tt.wantContains {
 				assert.Contains(t, got, want)
 			}
+			assert.Contains(t, got, "Use browse to discover available editions.")
+			assert.NotContains(t, got, "list_resources")
 			assert.True(t, strings.HasSuffix(got, "\n\n"))
 		})
 	}

@@ -2,6 +2,10 @@ import { prisma } from '@/lib/db';
 import { deriveEditionLabel } from '@/lib/repository-resolver';
 
 // Collapse multi-edition repos to one preferred edition (recently read > base > lexical) to preserve search budget.
+// Thematic slices stay uncollapsed so orthogonal custom topics remain independently searchable.
+
+const THEMATIC_EDITION_PREFIX = 'ed_fq_';
+const THEMATIC_INTENT_MODE = 'thematic_slice';
 
 export interface ScopeRow {
   id: string;
@@ -9,6 +13,7 @@ export interface ScopeRow {
   repo: string;
   branch?: string | null;
   edition?: string | null;
+  repoProfile?: unknown;
   [key: string]: unknown;
 }
 
@@ -18,8 +23,22 @@ export interface ScopeGroup<Row extends ScopeRow> {
   rows: Row[];
 }
 
+export function isThematicSliceEdition(edition?: string | null, repoProfile?: unknown): boolean {
+  if (typeof edition === 'string' && edition.startsWith(THEMATIC_EDITION_PREFIX)) {
+    return true;
+  }
+  if (repoProfile && typeof repoProfile === 'object' && !Array.isArray(repoProfile)) {
+    return (repoProfile as Record<string, unknown>).intentMode === THEMATIC_INTENT_MODE;
+  }
+  return false;
+}
+
 export function scopeGroupKey(row: ScopeRow): string {
-  return `${(row.owner || '').toLowerCase()}/${(row.repo || '').toLowerCase()}@${row.branch || ''}`;
+  const base = `${(row.owner || '').toLowerCase()}/${(row.repo || '').toLowerCase()}@${row.branch || ''}`;
+  if (isThematicSliceEdition(row.edition, row.repoProfile)) {
+    return `${base}#${row.edition || ''}`;
+  }
+  return base;
 }
 
 export function foldScopeRows<Row extends ScopeRow>(

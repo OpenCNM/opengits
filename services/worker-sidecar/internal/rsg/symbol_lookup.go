@@ -205,9 +205,6 @@ func LookupSymbolDetail(artifact *SemanticGraphArtifact, name, preferFile string
 	}
 
 	role := string(node.Role)
-	if role == "" {
-		role = string(RoleLeafUtility)
-	}
 	roundedPR := math.Round(node.PageRank*1000) / 1000
 
 	kind := chosenSym.Kind
@@ -415,11 +412,7 @@ func resolveNodeRoleAndRank(nodeMap map[string]SemanticGraphArtifactNode, file, 
 	if !ok {
 		node = nodeMap[cleanFile]
 	}
-	role := node.Role
-	if role == "" {
-		role = RoleLeafUtility
-	}
-	return node, role
+	return node, node.Role
 }
 
 func populateSymbolSpan(target *SymbolEntry, syms []SymbolEntry, name string) {

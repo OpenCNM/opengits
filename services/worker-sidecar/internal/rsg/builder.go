@@ -718,13 +718,12 @@ func BuildRepoSemanticGraph(
 		return nil, fmt.Errorf("language definitions not loaded")
 	}
 
-	archiveDir := archive.ArchiveDirFor(archiveRoot, owner, repo, sha)
 	maxBytes := defs.Config.MaxParseFileBytes
 	if maxBytes <= 0 {
 		maxBytes = 1024 * 1024
 	}
 
-	var sourceFiles []SourceFileInput
+	var eligibleNodes []GitNode
 	for _, node := range nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -741,15 +740,12 @@ func BuildRepoSemanticGraph(
 		if node.Size > int64(maxBytes) {
 			continue
 		}
-		fullPath := filepath.Join(archiveDir, filepath.FromSlash(node.Path))
-		content, err := os.ReadFile(fullPath)
-		if err != nil {
-			continue
-		}
-		sourceFiles = append(sourceFiles, SourceFileInput{
-			Path:    node.Path,
-			Content: string(content),
-		})
+		eligibleNodes = append(eligibleNodes, node)
+	}
+
+	sourceFiles, err := readEligibleSourceFiles(ctx, archiveRoot, owner, repo, sha, eligibleNodes, maxBytes)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -776,6 +772,75 @@ func BuildRepoSemanticGraph(
 	SaveAstBundle(graphDir, owner, repo, sha, snapshots)
 
 	return artifact, nil
+}
+
+func readEligibleSourceFiles(
+	ctx context.Context,
+	archiveRoot, owner, repo, sha string,
+	eligibleNodes []GitNode,
+	maxBytes int,
+) ([]SourceFileInput, error) {
+	if len(eligibleNodes) == 0 {
+		return nil, nil
+	}
+
+	archiveDir := archive.ArchiveDirFor(archiveRoot, owner, repo, sha)
+	if hasArchiveFiles(archiveDir) {
+		sourceFiles := make([]SourceFileInput, 0, len(eligibleNodes))
+		for _, node := range eligibleNodes {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			fullPath := filepath.Join(archiveDir, filepath.FromSlash(node.Path))
+			content, err := os.ReadFile(fullPath)
+			if err != nil {
+				continue
+			}
+			sourceFiles = append(sourceFiles, SourceFileInput{
+				Path:    node.Path,
+				Content: string(content),
+			})
+		}
+		return sourceFiles, nil
+	}
+
+	compactPath := archive.CompactArchivePathFor(archiveRoot, owner, repo, sha)
+	cst, err := os.Stat(compactPath)
+	if err != nil || !cst.Mode().IsRegular() {
+		return nil, nil
+	}
+
+	eligiblePaths := make([]string, 0, len(eligibleNodes))
+	seen := make(map[string]bool, len(eligibleNodes))
+	for _, node := range eligibleNodes {
+		if node.Path == "" || strings.Contains(node.Path, "\x00") || strings.Contains(node.Path, "..") {
+			continue
+		}
+		if !seen[node.Path] {
+			seen[node.Path] = true
+			eligiblePaths = append(eligiblePaths, node.Path)
+		}
+	}
+	if len(eligiblePaths) == 0 {
+		return nil, nil
+	}
+
+	contents, err := archive.ReadFilesFromCompactArchive(compactPath, eligiblePaths, maxBytes)
+	if err != nil {
+		return nil, nil
+	}
+
+	sourceFiles := make([]SourceFileInput, 0, len(contents))
+	for _, node := range eligibleNodes {
+		cleanPath := strings.Trim(filepath.ToSlash(filepath.Clean("/"+strings.ReplaceAll(node.Path, "\\", "/"))), "/")
+		if content, ok := contents[cleanPath]; ok {
+			sourceFiles = append(sourceFiles, SourceFileInput{
+				Path:    node.Path,
+				Content: content,
+			})
+		}
+	}
+	return sourceFiles, nil
 }
 
 type goModEntry struct {

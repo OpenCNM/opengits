@@ -533,7 +533,165 @@ func parseLineRange(raw string) (int, int, bool) {
 	return 0, 0, false
 }
 
+const (
+	contractMaxLinesDefault  = 30
+	contractMaxLinesTypeDecl = 60
+	pythonContractMaxLines   = 15
+	docCommentLookbackLines  = 5
+)
+
+var typeDeclModifiers = map[string]bool{
+	"pub":         true,
+	"export":      true,
+	"default":     true,
+	"declare":     true,
+	"public":      true,
+	"private":     true,
+	"protected":   true,
+	"internal":    true,
+	"fileprivate": true,
+	"open":        true,
+	"final":       true,
+	"sealed":      true,
+	"abstract":    true,
+	"static":      true,
+	"unsafe":      true,
+	"typedef":     true,
+	"data":        true,
+	"value":       true,
+}
+
+var typeDeclKeywords = map[string]bool{
+	"struct":    true,
+	"enum":      true,
+	"trait":     true,
+	"interface": true,
+	"type":      true,
+	"record":    true,
+	"protocol":  true,
+	"union":     true,
+}
+
+var funcDeclKeywords = map[string]bool{
+	"func":     true,
+	"fn":       true,
+	"function": true,
+	"def":      true,
+}
+
+func isTypeDeclarationKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "struct", "enum", "trait", "interface", "type", "type_alias", "record", "protocol", "union":
+		return true
+	default:
+		return false
+	}
+}
+
+func isASCIIIdentChar(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+}
+
+func looksLikeTypeDeclaration(firstLine string) bool {
+	s := strings.TrimSpace(firstLine)
+	sawFunc := false
+	pos := 0
+
+	for pos < len(s) {
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		wordStart := pos
+		for pos < len(s) && isASCIIIdentChar(s[pos]) {
+			pos++
+		}
+		if pos == wordStart {
+			break
+		}
+		word := s[wordStart:pos]
+
+		// Rust visibility modifiers attach (...) directly to pub (e.g. pub(crate)) without whitespace.
+		if word == "pub" && pos < len(s) && s[pos] == '(' {
+			depth := 0
+			for pos < len(s) {
+				if s[pos] == '(' {
+					depth++
+				} else if s[pos] == ')' {
+					depth--
+					pos++
+					if depth == 0 {
+						break
+					}
+					continue
+				}
+				pos++
+			}
+		}
+
+		if typeDeclKeywords[word] {
+			rest := strings.TrimSpace(s[pos:])
+			return !strings.HasPrefix(rest, "=")
+		}
+		if funcDeclKeywords[word] {
+			sawFunc = true
+			break
+		}
+		if !typeDeclModifiers[word] {
+			break
+		}
+	}
+
+	if sawFunc {
+		return false
+	}
+	return strings.Contains(s, "struct {") || strings.Contains(s, "interface {")
+}
+
+func scanContractLineDelimiters(line string) (braceDelta, parenDelta, firstBracePos int, hasOpenBrace bool) {
+	firstBracePos = -1
+	var inDoubleQuote, inBacktick bool
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if ch == '\\' && inDoubleQuote && i+1 < len(line) {
+			i++
+			continue
+		}
+		if ch == '"' && !inBacktick {
+			inDoubleQuote = !inDoubleQuote
+			continue
+		}
+		if ch == '`' && !inDoubleQuote {
+			inBacktick = !inBacktick
+			continue
+		}
+		if !inDoubleQuote && !inBacktick {
+			if ch == '/' && i+1 < len(line) && line[i+1] == '/' {
+				break
+			}
+			switch ch {
+			case '{':
+				braceDelta++
+				if !hasOpenBrace {
+					hasOpenBrace = true
+					firstBracePos = i
+				}
+			case '}':
+				braceDelta--
+			case '(':
+				parenDelta++
+			case ')':
+				parenDelta--
+			}
+		}
+	}
+	return braceDelta, parenDelta, firstBracePos, hasOpenBrace
+}
+
 func ExtractSymbolSignature(sourceCode, symName, lang string) string {
+	return ExtractSymbolSignatureForKind(sourceCode, symName, lang, "")
+}
+
+func ExtractSymbolSignatureForKind(sourceCode, symName, lang, kind string) string {
 	raw := strings.TrimSpace(sourceCode)
 	if raw == "" {
 		return ""
@@ -564,7 +722,7 @@ func ExtractSymbolSignature(sourceCode, symName, lang string) string {
 		prev := strings.TrimSpace(lines[docCommentStart-1])
 		if strings.HasPrefix(prev, "//") || strings.HasPrefix(prev, "#") || strings.HasPrefix(prev, "*") || strings.HasPrefix(prev, "/*") {
 			docCommentStart--
-			if startIdx-docCommentStart >= 5 {
+			if startIdx-docCommentStart >= docCommentLookbackLines {
 				break
 			}
 		} else {
@@ -578,7 +736,8 @@ func ExtractSymbolSignature(sourceCode, symName, lang string) string {
 	}
 
 	var sigLines []string
-	if lang == "python" {
+	normLang := strings.ToLower(strings.TrimSpace(lang))
+	if normLang == "python" {
 		parenDepth := 0
 		for i := startIdx; i < len(lines); i++ {
 			line := lines[i]
@@ -594,7 +753,7 @@ func ExtractSymbolSignature(sourceCode, symName, lang string) string {
 			if parenDepth <= 0 && strings.HasSuffix(trimmed, ":") {
 				break
 			}
-			if i-startIdx >= 15 {
+			if i-startIdx >= pythonContractMaxLines {
 				break
 			}
 		}
@@ -606,44 +765,57 @@ func ExtractSymbolSignature(sourceCode, symName, lang string) string {
 		return strings.Join(res, "\n")
 	}
 
-	isTypeDecl := false
 	firstLine := strings.TrimSpace(lines[startIdx])
-	if strings.HasPrefix(firstLine, "type ") || strings.HasPrefix(firstLine, "interface ") ||
-		strings.Contains(firstLine, "struct {") || strings.Contains(firstLine, "interface {") ||
-		strings.HasPrefix(firstLine, "export interface ") || strings.HasPrefix(firstLine, "export type ") {
-		isTypeDecl = true
+	isTypeDecl := isTypeDeclarationKind(kind)
+	if !isTypeDecl && strings.TrimSpace(kind) == "" {
+		isTypeDecl = looksLikeTypeDeclaration(firstLine)
+	}
+
+	maxSigLines := contractMaxLinesDefault
+	if isTypeDecl {
+		maxSigLines = contractMaxLinesTypeDecl
 	}
 
 	braceDepth := 0
+	parenDepth := 0
 	openedBrace := false
 	for i := startIdx; i < len(lines); i++ {
 		line := lines[i]
 		sigLines = append(sigLines, line)
-		for _, ch := range line {
-			if ch == '{' {
-				braceDepth++
-				openedBrace = true
-			} else if ch == '}' {
-				braceDepth--
-			}
+		braceDelta, parenDelta, firstBracePos, lineOpened := scanContractLineDelimiters(line)
+		braceDepth += braceDelta
+		parenDepth += parenDelta
+		if lineOpened {
+			openedBrace = true
 		}
 
+		trimmed := strings.TrimSpace(line)
 		if isTypeDecl {
 			if openedBrace && braceDepth <= 0 {
+				break
+			}
+			if !openedBrace && parenDepth <= 0 && strings.HasSuffix(trimmed, ";") {
+				break
+			}
+			if !openedBrace && parenDepth <= 0 && normLang == "go" &&
+				strings.HasPrefix(trimmed, "type ") && !strings.HasSuffix(trimmed, "(") &&
+				!strings.Contains(trimmed, "struct") && !strings.Contains(trimmed, "interface") {
 				break
 			}
 		} else {
 			if openedBrace {
 				last := sigLines[len(sigLines)-1]
-				bracePos := strings.Index(last, "{")
-				if bracePos >= 0 {
-					sigLines[len(sigLines)-1] = strings.TrimRight(last[:bracePos], " \t") + " { ... }"
+				if firstBracePos >= 0 {
+					sigLines[len(sigLines)-1] = strings.TrimRight(last[:firstBracePos], " \t") + " { ... }"
 				}
+				break
+			}
+			if !openedBrace && parenDepth <= 0 && strings.HasSuffix(trimmed, ";") {
 				break
 			}
 		}
 
-		if i-startIdx >= 30 {
+		if i-startIdx >= maxSigLines {
 			sigLines = append(sigLines, "// ... [contract truncated]")
 			break
 		}

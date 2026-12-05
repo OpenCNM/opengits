@@ -81,7 +81,7 @@ func (s *readService) runReadSourceFile(ctx context.Context, resolved *ResolvedR
 	rawPath := strings.TrimSpace(deref(args.Path))
 	if rawPath == "" {
 		return readResult{
-			Text:    `Error: "path" is required. Pass a repository-relative file path (e.g. "internal/search/store_chunks.go"). Use outline or read_symbol to locate files first.`,
+			Text:    `Error: "path" is required. Pass a repository-relative file path (e.g. "internal/search/store_chunks.go"). Use browse or read_code to locate files first.`,
 			IsError: true,
 		}
 	}
@@ -156,7 +156,7 @@ func (s *readService) runReadSourceFile(ctx context.Context, resolved *ResolvedR
 		})
 		return readResult{
 			Text: fmt.Sprintf(
-				"File not found in local source archive: %s (tried ref: %s). The archive for this repository may be evicted; use read_symbol for symbol-level slices or check the exact path via outline.",
+				"File not found in local source archive: %s (tried ref: %s). The archive for this repository may be evicted; use read_code for symbol-level slices or check the exact path via browse.",
 				cleanPath, strings.Join(nonEmptyStrings(sha, repo.Branch), ", ")),
 			IsError: true,
 		}
@@ -204,7 +204,7 @@ func (s *readService) runHubReadSourceFile(ctx context.Context, userID, clientNa
 	cleanRef := strings.TrimSpace(repoRef)
 	if cleanRef == "" {
 		return readResult{
-			Text:    `On OpenGits Hub mode, pass "repository" (e.g. "owner/repo" or from list_resources) to specify the target codebase for source file reading.`,
+			Text:    `On OpenGits Hub mode, pass "repository" (e.g. "owner/repo" or from browse) to specify the target codebase for source file reading.`,
 			IsError: true,
 		}
 	}

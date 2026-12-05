@@ -17,13 +17,13 @@ func capFullDocText(text string) string {
 		return text
 	}
 	runes := []rune(text)
-	return string(runes[:mcpDocFullMaxChars]) + "\n\n---\n\n... [Truncated for context limit. Use outline for the table of contents, or pass target with an Address (path#heading) to read a specific section.]"
+	return string(runes[:mcpDocFullMaxChars]) + "\n\n---\n\n... [Truncated for context limit. Use browse for the table of contents, or pass target with an Address (path#heading) to read a specific section.]"
 }
 
-const readMissingTargetMsg = `Error: "target" is required. Pass a document path (e.g. "README.md") or section address (e.g. "README.md#Usage"). Use outline to see available documents.`
+const readMissingTargetMsg = `Error: "target" is required. Pass a document path (e.g. "README.md") or section address (e.g. "README.md#Usage"). Use browse to see available documents.`
 
 func readDocNotFoundMsg(docPath, owner, repo string) string {
-	return fmt.Sprintf("Error: Document %q not found in %s/%s. Call outline to view valid document paths.", docPath, owner, repo)
+	return fmt.Sprintf("Error: Document %q not found in %s/%s. Call browse to view valid document paths.", docPath, owner, repo)
 }
 
 func readNoContentMsg(docPath string) string {
@@ -459,7 +459,7 @@ func filterDocByAspect(text, aspect string) string {
 					} else {
 
 						out = append(out, "```"+codeBlockLang)
-						out = append(out, fmt.Sprintf("// [Code implementation omitted in architecture mode (%d lines). Pass aspect=\"full\" or use read_symbol to view code.]", len(codeBlockLines)-2))
+						out = append(out, fmt.Sprintf("// [Code implementation omitted in architecture mode (%d lines). Pass aspect=\"full\" or use read_code to view code.]", len(codeBlockLines)-2))
 						out = append(out, "```")
 					}
 					codeBlockLines = nil

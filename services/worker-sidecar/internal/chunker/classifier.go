@@ -11,8 +11,9 @@ var (
 	classifierCodeBlockRe = regexp.MustCompile(`(?s)(?:` + "```.*?```" + `|~~~.*?~~~)` + "")
 	classifierTableRe     = regexp.MustCompile(`\|(?:\s*:?-+:?\s*\|)+`)
 	// Require word boundaries on both sides so substrings like rapid/flowchart do not match api/flow.
-	classifierHeadingArchRe = regexp.MustCompile(`(?i)\b(?:architecture|design|workflow|flow|overview|system)\b`)
-	classifierHeadingApiRe  = regexp.MustCompile(`(?i)\b(?:api|reference|parameters?|configs?|props)\b`)
+	classifierHeadingArchRe    = regexp.MustCompile(`(?i)\b(?:architecture|design|workflow|flow|overview|system)\b`)
+	classifierHeadingApiRe     = regexp.MustCompile(`(?i)\b(?:api|reference|parameters?|configs?|props)\b`)
+	classifierHeadingWarningRe = regexp.MustCompile(`(?i)\b(?:breaking|gotchas?|pitfalls?|anti-?patterns?)\b|踩坑|陷阱|反模式|破坏性变更|避坑`)
 )
 
 // Count UTF-16 code units to match JavaScript string.length across surrogate pairs.
@@ -44,6 +45,10 @@ func ClassifyChunk(content, headingPath, blueprintRole string) string {
 	}
 
 	if classifierWarningRe.MatchString(content) {
+		return "warning"
+	}
+
+	if headingPath != "" && classifierHeadingWarningRe.MatchString(headingPath) {
 		return "warning"
 	}
 

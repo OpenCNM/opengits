@@ -325,9 +325,9 @@ func RenderOutlineFromResolved(repo RepoRow, docs []DocMeta, taxonomy []taxonomy
 		b.WriteString(formatConceptTaxonomyGrouped(taxonomy))
 	}
 	if hasMacroTopo {
-		b.WriteString("\n(Next steps: use explore_concept with action=\"architecture\" to drill down into subsystem architecture diagrams, outline with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)")
+		b.WriteString("\n(Next steps: use browse with view=\"architecture\" to drill down into subsystem architecture diagrams, browse with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)")
 	} else {
-		b.WriteString("\n(Next steps: use outline with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)")
+		b.WriteString("\n(Next steps: use browse with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)")
 	}
 	return b.String()
 }
@@ -361,7 +361,7 @@ func (s *readService) runOutlineDocMode(ctx context.Context, resolved *ResolvedR
 	repo := resolved.Repository
 	doc := findDocInContext(resolved.Documents, path)
 	if doc == nil {
-		return readResult{Text: fmt.Sprintf("Document not found: %q in %s/%s. Call outline without \"path\" to see available documents.", path, repo.Owner, repo.Repo), IsError: true}
+		return readResult{Text: fmt.Sprintf("Document not found: %q in %s/%s. Call browse without \"path\" to see available documents.", path, repo.Owner, repo.Repo), IsError: true}
 	}
 
 	chunks, _ := s.store.ListChunkHeadings(ctx, doc.ID, 100)
@@ -628,7 +628,7 @@ func formatConceptTaxonomyGrouped(items []taxonomyItem) string {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("(Use explore_concept (concept: \"<name>\") to dive into any concept above, or read with its Address for the source section.)")
+	b.WriteString("(Use read(concept=\"<name>\", action=\"details\") to dive into any concept above, or read(target=\"<Address>\") for the source section.)")
 	return b.String()
 }
 

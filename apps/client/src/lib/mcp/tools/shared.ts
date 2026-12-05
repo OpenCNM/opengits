@@ -71,7 +71,7 @@ export function fallbackWarning(ctx: RepoContext): string {
     ctx.edition && ctx.edition !== ''
       ? `edition "${ctx.editionLabel || ctx.edition}"`
       : 'the BASE edition';
-  return `⚠ Edition fallback: requested ${requested} was not found; results below come from ${served}. Use list_resources to discover available editions.\n\n`;
+  return `⚠ Edition fallback: requested ${requested} was not found; results below come from ${served}. Use browse to discover available editions.\n\n`;
 }
 
 export interface RepoRuntime {

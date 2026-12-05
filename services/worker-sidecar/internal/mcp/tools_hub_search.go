@@ -23,17 +23,22 @@ type FanoutLocatorHit struct {
 	RepositoryID string
 	Owner        string
 	Repo         string
+	Edition      string
 }
 
 func formatFanoutLocatorOutput(header string, hits []FanoutLocatorHit) string {
 	var b strings.Builder
 	b.WriteString(header + "\n\n")
 	for i, h := range hits {
+		sourceRef := h.Owner + "/" + h.Repo
+		if h.Edition != "" {
+			sourceRef += "@" + h.Edition
+		}
 		editionPart := ""
 		if h.EditionLabel != "" {
 			editionPart = " · 讲法: " + h.EditionLabel
 		}
-		fmt.Fprintf(&b, "--- Result %d (Score: %s%%) [Source: %s/%s%s] ---\n", i+1, formatScore(h.Similarity), h.Owner, h.Repo, editionPart)
+		fmt.Fprintf(&b, "--- Result %d (Score: %s%%) [Source: %s%s] ---\n", i+1, formatScore(h.Similarity), sourceRef, editionPart)
 		fmt.Fprintf(&b, "Document: %s [Path: %s]\n", titleOr(h.Title, h.Path), h.Path)
 		if h.Heading != nil && *h.Heading != "" {
 			fmt.Fprintf(&b, "Section: %s\n", *h.Heading)
@@ -54,14 +59,14 @@ func formatFanoutLocatorOutput(header string, hits []FanoutLocatorHit) string {
 
 func hubScopeRequiredError() readResult {
 	return readResult{
-		Text:    `Error: "repository" is required on your OpenGits Hub. Specify which tutorial (e.g. "owner/repo", see list_resources).`,
+		Text:    `Error: "repository" is required on your OpenGits Hub. Specify which tutorial (e.g. "owner/repo", see browse).`,
 		IsError: true,
 	}
 }
 
 func hubRefNotFoundError(ref string) readResult {
 	return readResult{
-		Text:    fmt.Sprintf(`Error: Repository "%s" not found in your OpenGits Hub. Try list_resources to see available tutorials.`, ref),
+		Text:    fmt.Sprintf(`Error: Repository "%s" not found in your OpenGits Hub. Try browse to see available tutorials.`, ref),
 		IsError: true,
 	}
 }
@@ -150,6 +155,9 @@ func selectDiverseTopHits(hits []FanoutLocatorHit, maxTotal, maxPerRepo int) []F
 
 	for _, h := range hits {
 		key := strings.ToLower(h.Owner + "/" + h.Repo)
+		if h.Edition != "" {
+			key += "@" + strings.ToLower(h.Edition)
+		}
 		if perRepoCount[key] < maxPerRepo {
 			perRepoCount[key]++
 			selected = append(selected, h)
@@ -175,6 +183,22 @@ func (s *readService) executeScopedHubSearch(
 	userID, searchQuery, rawQuery string,
 	contentTypes []string,
 ) []FanoutLocatorHit {
+	allHits := s.collectScopedHubHits(ctx, targets, userID, searchQuery, rawQuery, contentTypes)
+	if len(allHits) == 0 {
+		return nil
+	}
+	return selectDiverseTopHits(allHits, hubSearchTopHitsLimit, hubSearchMaxHitsPerRepo)
+}
+
+func (s *readService) collectScopedHubHits(
+	ctx context.Context,
+	targets []ScopeGroup,
+	userID, searchQuery, rawQuery string,
+	contentTypes []string,
+) []FanoutLocatorHit {
+	if len(targets) == 0 || strings.TrimSpace(searchQuery) == "" {
+		return nil
+	}
 	repoIDs := make([]string, 0, len(targets))
 	groupByRepoID := make(map[string]ScopeGroup, len(targets))
 	groupByOwnerRepo := make(map[string]ScopeGroup, len(targets))
@@ -213,11 +237,13 @@ func (s *readService) executeScopedHubSearch(
 		repoID := h.RepositoryID
 		owner := h.Owner
 		repoName := h.Repo
+		var edition string
 		var boost float64
 
 		if grp, ok := groupByRepoID[repoID]; ok {
 			owner = grp.Preferred.Owner
 			repoName = grp.Preferred.Repo
+			edition = grp.Preferred.Edition
 			boost = computeRepoAffinityBoost(queryTokens, grp.Preferred)
 			if grp.Preferred.Edition != "" {
 				if lbl := deriveRepoEditionLabel(grp.Preferred.RepoRow); lbl != "" {
@@ -229,6 +255,7 @@ func (s *readService) executeScopedHubSearch(
 				repoID = grp.Preferred.ID
 				owner = grp.Preferred.Owner
 				repoName = grp.Preferred.Repo
+				edition = grp.Preferred.Edition
 				boost = computeRepoAffinityBoost(queryTokens, grp.Preferred)
 				if grp.Preferred.Edition != "" {
 					if lbl := deriveRepoEditionLabel(grp.Preferred.RepoRow); lbl != "" {
@@ -244,6 +271,7 @@ func (s *readService) executeScopedHubSearch(
 			RepositoryID: repoID,
 			Owner:        owner,
 			Repo:         repoName,
+			Edition:      edition,
 		})
 	}
 
@@ -254,7 +282,7 @@ func (s *readService) executeScopedHubSearch(
 		return allHits[i].Path < allHits[j].Path
 	})
 
-	return selectDiverseTopHits(allHits, hubSearchTopHitsLimit, hubSearchMaxHitsPerRepo)
+	return allHits
 }
 
 func (s *readService) runHubSearch(ctx context.Context, userID, clientName string, args searchCallArgs) readResult {
@@ -322,6 +350,9 @@ func (s *readService) runHubSearch(ctx context.Context, userID, clientName strin
 		}
 		seenHintRepos[h.RepositoryID] = true
 		scope := h.Owner + "/" + h.Repo
+		if h.Edition != "" {
+			scope += "@" + h.Edition
+		}
 		if hint := s.injectConceptDependencyHintHub(ctx, h.RepositoryID, query, scope); hint != "" {
 			hintTexts = append(hintTexts, hint)
 		}
@@ -342,7 +373,7 @@ func (s *readService) runHubSearch(ctx context.Context, userID, clientName strin
 	}
 	editionHint := ""
 	if multiEditionCount > 0 {
-		editionHint = "\n\n(部分仓库存在多种转录讲法，已按你在读的讲法检索；可用 \"owner/repo@edition\" 形式的 repository 参数指定其他讲法，讲法 key 见 list_resources。)"
+		editionHint = "\n\n(部分仓库存在多种转录讲法，已按你在读的讲法检索；可用 \"owner/repo@edition\" 形式的 repository 参数指定其他讲法，讲法 key 见 browse。)"
 	}
 
 	detail := deref(args.Detail)
@@ -439,12 +470,16 @@ func (s *readService) runHubBreakingChanges(ctx context.Context, userID, clientN
 	}
 
 	groups := foldScopeRows(repos)
-	searchQuery := query + " breaking change migration"
-	allHits := s.executeScopedHubSearch(ctx, groups, userID, searchQuery, query, nil)
+	allHits := s.executeScopedHubSearch(ctx, groups, userID, query, query, gotchaContentTypes)
+	if len(allHits) == 0 {
+		// Fall back to unfiltered search gated by explicit admonition/risk signals when warning chunks are absent.
+		unfiltered := s.collectScopedHubHits(ctx, groups, userID, query, query, nil)
+		allHits = selectDiverseTopHits(filterGotchaFanoutHits(unfiltered), hubSearchTopHitsLimit, hubSearchMaxHitsPerRepo)
+	}
 
 	if len(allHits) == 0 {
 		return readResult{
-			Text: fmt.Sprintf(`No explicit breaking changes found for "%s" across your OpenGits Hub.`, query),
+			Text: formatGotchaNoResult(query, "your OpenGits Hub"),
 		}
 	}
 
@@ -456,7 +491,7 @@ func (s *readService) runHubBreakingChanges(ctx context.Context, userID, clientN
 
 func formatCrossRepoConceptSearch(query string, hits []CrossRepoConceptHit, gcMap map[string]GlobalConceptMeta) string {
 	if len(hits) == 0 {
-		return fmt.Sprintf(`🔍 跨仓概念检索 "%s"：书架内无匹配概念。可尝试 list_resources 查看可用教程，或用 search(mode='concept') 做全文检索。`, query)
+		return fmt.Sprintf(`🔍 跨仓概念检索 "%s"：书架内无匹配概念。可尝试 browse 查看可用教程，或用 search(filter='concept') 做全文检索。`, query)
 	}
 
 	grouped := make(map[string][]CrossRepoConceptHit)
@@ -509,6 +544,6 @@ func formatCrossRepoConceptSearch(query string, hits []CrossRepoConceptHit, gcMa
 		}
 	}
 
-	b.WriteString("\n(对任一命中调用 explore_concept(action='details', concept=..., repository=...) 深入，read(target=Address, repository=...) 精读原文)")
+	b.WriteString("\n(对任一命中调用 read(concept=..., action=\"details\", repository=...) 深入，read(target=Address, repository=...) 精读原文)")
 	return b.String()
 }

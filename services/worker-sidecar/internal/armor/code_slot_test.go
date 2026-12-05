@@ -1054,3 +1054,233 @@ func TestHydrateCodeSlotsMarkdownBareHandleGuards(t *testing.T) {
 		assert.NotContains(t, hydrated, "```markdown")
 	})
 }
+
+func TestExtractSymbolSignatureForKind(t *testing.T) {
+	t.Helper()
+
+	longStructLines := []string{"pub struct BigConfig {"}
+	for i := 1; i <= 45; i++ {
+		longStructLines = append(longStructLines, "    pub field: String,")
+	}
+	longStructLines = append(longStructLines, "}")
+	longStruct := strings.Join(longStructLines, "\n")
+
+	overCapStructLines := []string{"pub struct HugeConfig {"}
+	for i := 1; i <= 65; i++ {
+		overCapStructLines = append(overCapStructLines, "    pub field: String,")
+	}
+	overCapStructLines = append(overCapStructLines, "}")
+	overCapStruct := strings.Join(overCapStructLines, "\n")
+
+	tests := []struct {
+		name           string
+		sourceCode     string
+		symName        string
+		lang           string
+		kind           string
+		wantContains   []string
+		wantNotContain []string
+	}{
+		{
+			name: "Rust pub struct preserves fields when kind=type",
+			sourceCode: `/// Parses security policies
+#[derive(Debug, Clone)]
+pub struct PolicyParser<'a> {
+    strict: bool,
+    source: &'a str,
+}`,
+			symName: "PolicyParser",
+			lang:    "rust",
+			kind:    "type",
+			wantContains: []string{
+				"pub struct PolicyParser<'a> {",
+				"strict: bool,",
+				"source: &'a str,",
+				"}",
+			},
+			wantNotContain: []string{"{ ... }"},
+		},
+		{
+			name: "Rust pub struct preserves fields when kind is empty via fallback",
+			sourceCode: `pub struct PolicyParser {
+    strict: bool,
+    max_rules: usize,
+}`,
+			symName: "PolicyParser",
+			lang:    "rust",
+			kind:    "",
+			wantContains: []string{
+				"pub struct PolicyParser {",
+				"strict: bool,",
+				"max_rules: usize,",
+				"}",
+			},
+			wantNotContain: []string{"{ ... }"},
+		},
+		{
+			name: "Rust pub(crate) and pub(super) struct preserve fields when kind is empty",
+			sourceCode: `pub(crate) struct InternalState {
+    count: u32,
+}`,
+			symName: "InternalState",
+			lang:    "rust",
+			kind:    "",
+			wantContains: []string{
+				"pub(crate) struct InternalState {",
+				"count: u32,",
+				"}",
+			},
+			wantNotContain: []string{"{ ... }"},
+		},
+		{
+			name: "Rust pub(super) struct preserves fields when kind is empty",
+			sourceCode: `pub(super) struct ScopedState {
+    active: bool,
+}`,
+			symName: "ScopedState",
+			lang:    "rust",
+			kind:    "",
+			wantContains: []string{
+				"pub(super) struct ScopedState {",
+				"active: bool,",
+				"}",
+			},
+			wantNotContain: []string{"{ ... }"},
+		},
+		{
+			name: "Rust pub enum preserves variants",
+			sourceCode: `pub enum PolicyDecision {
+    Allow,
+    Deny(String),
+}`,
+			symName: "PolicyDecision",
+			lang:    "rust",
+			kind:    "enum",
+			wantContains: []string{
+				"pub enum PolicyDecision {",
+				"Allow,",
+				"Deny(String),",
+				"}",
+			},
+			wantNotContain: []string{"{ ... }"},
+		},
+		{
+			name: "Rust pub trait preserves method signatures",
+			sourceCode: `pub trait PolicyEvaluator {
+    fn evaluate(&self, input: &str) -> bool;
+    fn priority(&self) -> u8;
+}`,
+			symName: "PolicyEvaluator",
+			lang:    "rust",
+			kind:    "trait",
+			wantContains: []string{
+				"pub trait PolicyEvaluator {",
+				"fn evaluate(&self, input: &str) -> bool;",
+				"fn priority(&self) -> u8;",
+				"}",
+			},
+			wantNotContain: []string{"{ ... }"},
+		},
+		{
+			name: "Rust pub fn folds function body to { ... }",
+			sourceCode: `pub fn parse_policy(raw: &str) -> Result<Policy, Error> {
+    let trimmed = raw.trim();
+    Ok(Policy::new(trimmed))
+}`,
+			symName: "parse_policy",
+			lang:    "rust",
+			kind:    "function",
+			wantContains: []string{
+				"pub fn parse_policy(raw: &str) -> Result<Policy, Error> { ... }",
+			},
+			wantNotContain: []string{
+				"let trimmed = raw.trim();",
+			},
+		},
+		{
+			name: "TypeScript export type alias without braces stops at semicolon",
+			sourceCode: `export type PolicyMode =
+  | "strict"
+  | "permissive";
+
+export function applyMode() {
+  return true;
+}`,
+			symName: "PolicyMode",
+			lang:    "typescript",
+			kind:    "type_alias",
+			wantContains: []string{
+				`export type PolicyMode =`,
+				`| "permissive";`,
+			},
+			wantNotContain: []string{"applyMode"},
+		},
+		{
+			name: "Java record and Swift protocol preserve bodies",
+			sourceCode: `public record Token(String value, long exp) {
+    public boolean isExpired(long now) {
+        return now >= exp;
+    }
+}`,
+			symName: "Token",
+			lang:    "java",
+			kind:    "RECORD",
+			wantContains: []string{
+				"public record Token(String value, long exp) {",
+				"return now >= exp;",
+			},
+			wantNotContain: []string{"{ ... }"},
+		},
+		{
+			name: "Type declaration preserves 45+ lines under 60-line cap",
+			sourceCode: longStruct,
+			symName:    "BigConfig",
+			lang:       "rust",
+			kind:       "struct",
+			wantContains: []string{
+				"pub struct BigConfig {",
+				"}",
+			},
+			wantNotContain: []string{"contract truncated"},
+		},
+		{
+			name:       "Type declaration truncates past 60 lines",
+			sourceCode: overCapStruct,
+			symName:    "HugeConfig",
+			lang:       "rust",
+			kind:       "struct",
+			wantContains: []string{
+				"pub struct HugeConfig {",
+				"// ... [contract truncated]",
+			},
+		},
+		{
+			name: "Function kind ignores inline struct/type text in params",
+			sourceCode: `pub fn validate(struct_name: &str) -> bool {
+    !struct_name.is_empty()
+}`,
+			symName: "validate",
+			lang:    "rust",
+			kind:    "function",
+			wantContains: []string{
+				"pub fn validate(struct_name: &str) -> bool { ... }",
+			},
+			wantNotContain: []string{"is_empty"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ExtractSymbolSignatureForKind(tt.sourceCode, tt.symName, tt.lang, tt.kind)
+			for _, w := range tt.wantContains {
+				assert.Contains(t, got, w)
+			}
+			for _, forbid := range tt.wantNotContain {
+				assert.NotContains(t, got, forbid)
+			}
+			if tt.kind == "" {
+				assert.Equal(t, got, ExtractSymbolSignature(tt.sourceCode, tt.symName, tt.lang))
+			}
+		})
+	}
+}

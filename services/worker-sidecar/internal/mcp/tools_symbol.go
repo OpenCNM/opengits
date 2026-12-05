@@ -31,12 +31,14 @@ type readSymbolArgs struct {
 	Aspect         *string `json:"aspect"`
 }
 
+const minDocStemMatchLen = 4
+
 func (s *readService) runReadSymbol(ctx context.Context, resolved *ResolvedRepo, userID, clientName string, args readSymbolArgs) readResult {
 	startTime := time.Now()
 	cleanSym := strings.TrimSpace(deref(args.Symbol))
 	if cleanSym == "" {
 		return readResult{
-			Text:    `Error: "symbol" is required. Pass a code symbol name (e.g. "InitScheduler", "PageRank"). Use explore_concept(action="architecture") to inspect subsystem components and call flows.`,
+			Text:    `Error: "symbol" is required. Pass a code symbol name (e.g. "InitScheduler", "PageRank"). Use browse(view="architecture") to inspect subsystem components and call flows.`,
 			IsError: true,
 		}
 	}
@@ -85,12 +87,12 @@ func (s *readService) runReadSymbol(ctx context.Context, resolved *ResolvedRepo,
 	var matchedChapterTitle string
 	var matchedChapterOrder int
 	var availableCandidates []string
+	var clusters []codeClusterRow
 
 	if len(repo.RepoProfile) > 0 {
 		var profile map[string]json.RawMessage
 		_ = json.Unmarshal(repo.RepoProfile, &profile)
 		if raw, ok := profile["codeClusters"]; ok && len(raw) > 0 {
-			var clusters []codeClusterRow
 			if json.Unmarshal(raw, &clusters) == nil {
 				for i := range clusters {
 					c := &clusters[i]
@@ -121,7 +123,7 @@ func (s *readService) runReadSymbol(ctx context.Context, resolved *ResolvedRepo,
 									}
 								}
 								matchedChapterTitle = c.Title
-								matchedChapterOrder = c.TeachingOrder
+								matchedChapterOrder = clusterChapterOrder(*c)
 								break
 							}
 						}
@@ -188,16 +190,27 @@ func (s *readService) runReadSymbol(ctx context.Context, resolved *ResolvedRepo,
 			for _, cand := range sortedCandidates {
 				fmt.Fprintf(&b, "- %s\n", cand)
 			}
-			b.WriteString("\n(Use explore_concept with action=\"architecture\" to view subsystem component collaboration maps and call flows.)")
+			b.WriteString("\n(Use browse(view=\"architecture\") to view subsystem component collaboration maps and call flows.)")
 		}
 		return readResult{Text: b.String(), IsError: true}
 	}
 
-	if matchedChapterOrder == 0 && len(resolved.Documents) > 0 {
-		for _, doc := range resolved.Documents {
-			if strings.Contains(strings.ToLower(doc.Path), "chapter") || strings.Contains(strings.ToLower(doc.Path), strings.ToLower(filepath.Base(detail.File))) {
-				matchedChapterTitle = doc.Title
-				break
+	if matchedChapterOrder == 0 && len(clusters) > 0 {
+		if title, order := resolveSymbolClusterChapter(clusters, detail.Name, detail.File); title != "" {
+			matchedChapterTitle = title
+			matchedChapterOrder = order
+		}
+	}
+
+	if matchedChapterTitle == "" && len(resolved.Documents) > 0 {
+		base := filepath.Base(filepath.ToSlash(detail.File))
+		stem := strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
+		if len(stem) >= minDocStemMatchLen {
+			for _, doc := range resolved.Documents {
+				if strings.Contains(strings.ToLower(doc.Path), stem) {
+					matchedChapterTitle = doc.Title
+					break
+				}
 			}
 		}
 	}
@@ -274,7 +287,7 @@ func (s *readService) runReadSymbol(ctx context.Context, resolved *ResolvedRepo,
 			b.WriteString("\n### Type & Interface Contract\n\n")
 			if sourceSnippet != "" {
 				lang := detectSourceLanguage(detail.File)
-				sig := extractSymbolSignature(sourceSnippet, detail.Name, lang)
+				sig := armor.ExtractSymbolSignatureForKind(sourceSnippet, detail.Name, lang, detail.Kind)
 				if sig == "" {
 					sig = sourceSnippet
 				}
@@ -314,7 +327,7 @@ func (s *readService) runHubReadSymbol(ctx context.Context, userID, clientName, 
 	cleanRef := strings.TrimSpace(repoRef)
 	if cleanRef == "" {
 		return readResult{
-			Text:    `On OpenGits Hub mode, pass "repository" (e.g. "owner/repo" or from list_resources) to specify the target codebase for symbol inspection.`,
+			Text:    `On OpenGits Hub mode, pass "repository" (e.g. "owner/repo" or from browse) to specify the target codebase for symbol inspection.`,
 			IsError: true,
 		}
 	}
@@ -441,7 +454,7 @@ func (s *readService) runSearchSymbols(ctx context.Context, resolved *ResolvedRe
 			if cleanFile != "" {
 				fmt.Fprintf(&b, " (filtered by file %q)", cleanFile)
 			}
-			b.WriteString("\n\n(Tip: Call search_symbols without query to see top architectural anchors, or use outline to explore document structure.)")
+			b.WriteString("\n\n(Tip: Call search(filter=\"symbols\") without query to see top architectural anchors, or use browse to explore document structure.)")
 		} else {
 			fmt.Fprintf(&b, "No symbols found in %s/%s.", repo.Owner, repo.Repo)
 		}
@@ -476,10 +489,10 @@ func (s *readService) runSearchSymbols(ctx context.Context, resolved *ResolvedRe
 		if len(sym.Callers) > 0 {
 			fmt.Fprintf(&b, "- **Cross-Module Callers**: %s\n", strings.Join(sym.Callers, ", "))
 		}
-		fmt.Fprintf(&b, "- 👉 Inspect signature: `read_symbol(symbol=%q, aspect=\"contract\")`\n\n", sym.Name)
+		fmt.Fprintf(&b, "- 👉 Inspect signature: `read_code(symbol=%q, aspect=\"contract\")`\n\n", sym.Name)
 	}
 
-	b.WriteString("*(Tip: Pass aspect=\"contract\" to read_symbol for lightweight type signature (~80% token savings), or aspect=\"implementation\" for full source code.)*\n")
+	b.WriteString("*(Tip: Pass aspect=\"contract\" to read_code for lightweight type signature (~80% token savings), or aspect=\"implementation\" for full source code.)*\n")
 
 	s.recordTelemetry(ctx, CallLogEntry{
 		ToolName:       "search_symbols",
@@ -499,7 +512,7 @@ func (s *readService) runHubSearchSymbols(ctx context.Context, userID, clientNam
 	cleanRef := strings.TrimSpace(repoRef)
 	if cleanRef == "" {
 		return readResult{
-			Text:    `On OpenGits Hub mode, pass "repository" (e.g. "owner/repo" or from list_resources) to specify the target codebase for symbol search.`,
+			Text:    `On OpenGits Hub mode, pass "repository" (e.g. "owner/repo" or from browse) to specify the target codebase for symbol search.`,
 			IsError: true,
 		}
 	}
@@ -534,7 +547,7 @@ func roleDisplayLabel(role string) string {
 		return "Leaf Utility (基础工具)"
 	default:
 		if role == "" {
-			return "Core Component"
+			return "Unindexed (未计算图拓扑)"
 		}
 		return role
 	}
@@ -591,7 +604,11 @@ func sliceSymbolSourceContent(raw, symName string, startLine, endLine int) strin
 			lineLower := strings.ToLower(line)
 			if strings.Contains(lineLower, symLower) &&
 				(strings.Contains(lineLower, "func ") ||
+					strings.Contains(lineLower, "fn ") ||
 					strings.Contains(lineLower, "type ") ||
+					strings.Contains(lineLower, "struct ") ||
+					strings.Contains(lineLower, "enum ") ||
+					strings.Contains(lineLower, "trait ") ||
 					strings.Contains(lineLower, "def ") ||
 					strings.Contains(lineLower, "class ") ||
 					strings.Contains(lineLower, "function ") ||
@@ -617,11 +634,12 @@ func sliceSymbolSourceContent(raw, symName string, startLine, endLine int) strin
 }
 
 func extractOnDemandFileSymbols(ctx context.Context, archiveRoot, owner, repo, relPath string, refs ...string) []*rsg.SymbolLookupDetail {
-	cleanRel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "./")
-	if cleanRel == "" {
+	cleanRel := strings.Trim(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "./"), "/")
+	if cleanRel == "" || strings.Contains(cleanRel, "..") {
 		return nil
 	}
 	var raw string
+	resolvedRel := cleanRel
 	for _, ref := range refs {
 		if ref == "" {
 			continue
@@ -631,6 +649,11 @@ func extractOnDemandFileSymbols(ctx context.Context, archiveRoot, owner, repo, r
 			compactPath := archive.CompactArchivePathFor(archiveRoot, owner, repo, ref)
 			if content, err := archive.ReadSingleFileFromCompactArchive(compactPath, cleanRel, 0, 0, maxSourceFileReadBytes); err == nil {
 				raw = content
+			} else if suffixPath, serr := archive.ResolveCompactArchivePathSuffix(compactPath, cleanRel); serr == nil && suffixPath != "" {
+				if content, rerr := archive.ReadSingleFileFromCompactArchive(compactPath, suffixPath, 0, 0, maxSourceFileReadBytes); rerr == nil {
+					raw = content
+					resolvedRel = suffixPath
+				}
 			}
 		}
 		if raw == "" {
@@ -647,7 +670,7 @@ func extractOnDemandFileSymbols(ctx context.Context, archiveRoot, owner, repo, r
 	if defs == nil {
 		return nil
 	}
-	ast := defs.ExtractFileAst(raw, cleanRel)
+	ast := defs.ExtractFileAst(raw, resolvedRel)
 	if len(ast.Symbols) == 0 {
 		return nil
 	}
@@ -656,13 +679,90 @@ func extractOnDemandFileSymbols(ctx context.Context, archiveRoot, owner, repo, r
 		out = append(out, &rsg.SymbolLookupDetail{
 			Name:      sym.Name,
 			Kind:      sym.Kind,
-			File:      cleanRel,
+			File:      resolvedRel,
 			StartLine: sym.StartLine,
 			EndLine:   sym.EndLine,
-			Role:      "leaf_utility",
+			Role:      "",
 		})
 	}
 	return out
+}
+
+func clusterChapterOrder(c codeClusterRow) int {
+	if c.TeachingOrder > 0 {
+		return c.TeachingOrder
+	}
+	return c.ChapterNo
+}
+
+func normalizeClusterPath(p string) string {
+	return strings.ToLower(strings.Trim(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(p)), "./"), "/"))
+}
+
+func clusterPathMatches(candidate, targetClean string) bool {
+	cleanCand := normalizeClusterPath(candidate)
+	if cleanCand == "" || targetClean == "" {
+		return false
+	}
+	return cleanCand == targetClean ||
+		strings.HasSuffix(targetClean, "/"+cleanCand) ||
+		strings.HasSuffix(cleanCand, "/"+targetClean)
+}
+
+func resolveSymbolClusterChapter(clusters []codeClusterRow, symName, symFile string) (string, int) {
+	cleanFile := normalizeClusterPath(symFile)
+
+	if cleanFile != "" {
+		for i := range clusters {
+			c := &clusters[i]
+			for _, f := range c.Files {
+				if clusterPathMatches(f, cleanFile) {
+					return c.Title, clusterChapterOrder(*c)
+				}
+			}
+		}
+	}
+
+	if symName != "" {
+		for i := range clusters {
+			c := &clusters[i]
+			if c.Cognitive == nil {
+				continue
+			}
+			for _, gs := range c.Cognitive.GoldenSymbols {
+				if strings.EqualFold(gs.Name, symName) && (cleanFile == "" || clusterPathMatches(gs.File, cleanFile)) {
+					return c.Title, clusterChapterOrder(*c)
+				}
+			}
+		}
+	}
+
+	if cleanFile != "" {
+		bestLen := 0
+		var bestTitle string
+		var bestOrder int
+		for i := range clusters {
+			c := &clusters[i]
+			for _, dir := range c.Directories {
+				cleanDir := normalizeClusterPath(dir)
+				if cleanDir == "" {
+					continue
+				}
+				if cleanFile == cleanDir || strings.HasPrefix(cleanFile, cleanDir+"/") {
+					if len(cleanDir) > bestLen {
+						bestLen = len(cleanDir)
+						bestTitle = c.Title
+						bestOrder = clusterChapterOrder(*c)
+					}
+				}
+			}
+		}
+		if bestLen > 0 {
+			return bestTitle, bestOrder
+		}
+	}
+
+	return "", 0
 }
 
 func readRawArchiveFileForSymbol(archiveRoot, owner, repo, ref, relPath string) string {
@@ -696,15 +796,11 @@ func readRawArchiveFileForSymbol(archiveRoot, owner, repo, ref, relPath string) 
 	return ""
 }
 
-func extractSymbolSignature(sourceCode, symName, lang string) string {
-	return armor.ExtractSymbolSignature(sourceCode, symName, lang)
-}
-
 func (s *readService) loadSemanticGraphForMCP(ctx context.Context, graphDir, owner, repo, sha, branch string) *rsg.SemanticGraphArtifact {
-	refs := nonEmptyStrings(sha, branch)
-	if len(refs) == 0 || owner == "" || repo == "" {
+	if owner == "" || repo == "" {
 		return nil
 	}
+	refs := nonEmptyStrings(sha, branch)
 
 	for _, ref := range refs {
 		if artifact, err := rsg.LoadSemanticGraphArtifact(graphDir, owner, repo, ref); err == nil && artifact != nil {
@@ -721,76 +817,82 @@ func (s *readService) loadSemanticGraphForMCP(ctx context.Context, graphDir, own
 		}
 	}
 
-	if s == nil || s.workerSidecarURL == "" || sha == "" || strings.EqualFold(owner, "web-docs") {
-		return nil
-	}
-
-	sfKey := strings.ToLower(owner) + "/" + strings.ToLower(repo) + "@" + strings.ToLower(sha)
-	res, err := graphBackfillCache.getOrLoadWithCustomTTL(sfKey, func() (any, time.Duration, error) {
-		for _, ref := range refs {
-			if artifact, err := rsg.LoadSemanticGraphArtifact(graphDir, owner, repo, ref); err == nil && artifact != nil {
-				return artifact, 10 * time.Minute, nil
+	if s != nil && s.workerSidecarURL != "" && sha != "" && !strings.EqualFold(owner, "web-docs") {
+		sfKey := strings.ToLower(owner) + "/" + strings.ToLower(repo) + "@" + strings.ToLower(sha)
+		res, err := graphBackfillCache.getOrLoadWithCustomTTL(sfKey, func() (any, time.Duration, error) {
+			for _, ref := range refs {
+				if artifact, err := rsg.LoadSemanticGraphArtifact(graphDir, owner, repo, ref); err == nil && artifact != nil {
+					return artifact, 10 * time.Minute, nil
+				}
+				if s.store != nil {
+					if persisted, err := s.store.LoadSemanticGraph(ctx, owner, repo, ref); err == nil && persisted != nil {
+						_, _ = rsg.SaveSemanticGraphArtifact(graphDir, owner, repo, ref, persisted)
+						return persisted, 10 * time.Minute, nil
+					}
+				}
 			}
+
+			payload, _ := json.Marshal(struct {
+				Owner string `json:"owner"`
+				Repo  string `json:"repo"`
+				Sha   string `json:"sha"`
+				Query string `json:"query"`
+				Limit int    `json:"limit"`
+			}{
+				Owner: owner,
+				Repo:  repo,
+				Sha:   sha,
+				Query: "",
+				Limit: 1,
+			})
+
+			reqCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
+			defer cancel()
+
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, s.workerSidecarURL+"/v1/graph/symbol-search", bytes.NewReader(payload))
+			if err != nil {
+				return (*rsg.SemanticGraphArtifact)(nil), 1 * time.Minute, nil
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if s.internalToken != "" {
+				req.Header.Set("x-internal-token", s.internalToken)
+			}
+
+			resp, err := graphBackfillHTTP.Do(req)
+			if err != nil {
+				return (*rsg.SemanticGraphArtifact)(nil), 1 * time.Minute, nil
+			}
+			defer resp.Body.Close()
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+
+			if resp.StatusCode != http.StatusOK {
+				return (*rsg.SemanticGraphArtifact)(nil), 5 * time.Minute, nil
+			}
+
 			if s.store != nil {
-				if persisted, err := s.store.LoadSemanticGraph(ctx, owner, repo, ref); err == nil && persisted != nil {
-					_, _ = rsg.SaveSemanticGraphArtifact(graphDir, owner, repo, ref, persisted)
+				if persisted, err := s.store.LoadSemanticGraph(ctx, owner, repo, sha); err == nil && persisted != nil {
+					_, _ = rsg.SaveSemanticGraphArtifact(graphDir, owner, repo, sha, persisted)
 					return persisted, 10 * time.Minute, nil
 				}
 			}
-		}
-
-		payload, _ := json.Marshal(struct {
-			Owner string `json:"owner"`
-			Repo  string `json:"repo"`
-			Sha   string `json:"sha"`
-			Query string `json:"query"`
-			Limit int    `json:"limit"`
-		}{
-			Owner: owner,
-			Repo:  repo,
-			Sha:   sha,
-			Query: "",
-			Limit: 1,
+			if artifact, err := rsg.LoadSemanticGraphArtifact(graphDir, owner, repo, sha); err == nil && artifact != nil {
+				return artifact, 10 * time.Minute, nil
+			}
+			return (*rsg.SemanticGraphArtifact)(nil), 1 * time.Minute, nil
 		})
-
-		reqCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
-		defer cancel()
-
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, s.workerSidecarURL+"/v1/graph/symbol-search", bytes.NewReader(payload))
-		if err != nil {
-			return (*rsg.SemanticGraphArtifact)(nil), 1 * time.Minute, nil
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if s.internalToken != "" {
-			req.Header.Set("x-internal-token", s.internalToken)
-		}
-
-		resp, err := graphBackfillHTTP.Do(req)
-		if err != nil {
-			return (*rsg.SemanticGraphArtifact)(nil), 1 * time.Minute, nil
-		}
-		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-
-		if resp.StatusCode != http.StatusOK {
-			return (*rsg.SemanticGraphArtifact)(nil), 5 * time.Minute, nil
-		}
-
-		if s.store != nil {
-			if persisted, err := s.store.LoadSemanticGraph(ctx, owner, repo, sha); err == nil && persisted != nil {
-				_, _ = rsg.SaveSemanticGraphArtifact(graphDir, owner, repo, sha, persisted)
-				return persisted, 10 * time.Minute, nil
+		if err == nil {
+			if artifact, _ := res.(*rsg.SemanticGraphArtifact); artifact != nil {
+				return artifact
 			}
 		}
-		if artifact, err := rsg.LoadSemanticGraphArtifact(graphDir, owner, repo, sha); err == nil && artifact != nil {
-			return artifact, 10 * time.Minute, nil
-		}
-		return (*rsg.SemanticGraphArtifact)(nil), 1 * time.Minute, nil
-	})
-	if err != nil {
-		return nil
 	}
 
-	artifact, _ := res.(*rsg.SemanticGraphArtifact)
-	return artifact
+	if s != nil && s.store != nil {
+		if loader, ok := s.store.(LatestSemanticGraphLoader); ok {
+			if latest, err := loader.LoadLatestSemanticGraph(ctx, owner, repo); err == nil && latest != nil {
+				return latest
+			}
+		}
+	}
+	return nil
 }

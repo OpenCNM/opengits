@@ -9,12 +9,12 @@
     },
     {
       "name": "fallback-to-base-warning",
-      "bytes": 252,
+      "bytes": 244,
       "parityMatch": true
     },
     {
       "name": "fallback-to-edition-with-label",
-      "bytes": 210,
+      "bytes": 202,
       "parityMatch": true
     },
     {
@@ -34,7 +34,7 @@
     },
     {
       "name": "fallback-with-preamble-and-footer",
-      "bytes": 234,
+      "bytes": 226,
       "parityMatch": true
     },
     {

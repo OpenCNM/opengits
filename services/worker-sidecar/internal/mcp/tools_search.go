@@ -23,6 +23,98 @@ type searchKindConfig struct {
 	noResult          func(query, scope, version string) string
 }
 
+var gotchaContentTypes = []string{"warning"}
+
+var gotchaSignalTokens = []string{
+	"[!warning]",
+	"[!caution]",
+	":::warning",
+	"breaking",
+	"deprecated",
+	"pitfall",
+	"gotcha",
+	"caveat",
+	"anti-pattern",
+	"migration",
+	"workaround",
+	"踩坑",
+	"陷阱",
+	"反模式",
+	"避坑",
+	"破坏性变更",
+	"不兼容",
+	"迁移",
+	"注意",
+	"警告",
+	"慎用",
+}
+
+func hasGotchaSignal(title, heading, text string) bool {
+	for _, part := range []string{title, heading, text} {
+		if part == "" {
+			continue
+		}
+		lowered := strings.ToLower(part)
+		for _, tok := range gotchaSignalTokens {
+			if strings.Contains(lowered, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchesGotchaLocator(h LocatorHit) bool {
+	return hasGotchaSignal(h.Title, deref(h.Heading), h.Snippet) ||
+		(h.HeadingPath != nil && *h.HeadingPath != "" && hasGotchaSignal("", *h.HeadingPath, ""))
+}
+
+func filterGotchaLocatorHits(hits []LocatorHit) []LocatorHit {
+	if len(hits) == 0 {
+		return nil
+	}
+	out := make([]LocatorHit, 0, len(hits))
+	for _, h := range hits {
+		if matchesGotchaLocator(h) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func filterGotchaFanoutHits(hits []FanoutLocatorHit) []FanoutLocatorHit {
+	if len(hits) == 0 {
+		return nil
+	}
+	out := make([]FanoutLocatorHit, 0, len(hits))
+	for _, h := range hits {
+		if matchesGotchaLocator(h.LocatorHit) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func filterGotchaChunkResults(results []ChunkSearchResult) []ChunkSearchResult {
+	if len(results) == 0 {
+		return nil
+	}
+	out := make([]ChunkSearchResult, 0, len(results))
+	for _, r := range results {
+		heading := deref(r.Heading)
+		if hasGotchaSignal(r.Title, heading, r.Content) ||
+			(r.HeadingPath != nil && *r.HeadingPath != "" && hasGotchaSignal("", *r.HeadingPath, "")) ||
+			(r.Snippet != "" && hasGotchaSignal("", "", r.Snippet)) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func formatGotchaNoResult(query, scope string) string {
+	return fmt.Sprintf("No explicit breaking changes or gotchas found for %q in %s. Try search(query=%q) for general docs.", query, scope, query)
+}
+
 var searchKinds = map[string]searchKindConfig{
 	"docs": {
 		dimension:         "all",
@@ -59,11 +151,12 @@ var searchKinds = map[string]searchKindConfig{
 	},
 	"gotchas": {
 		dimension:         "documents",
+		contentTypes:      gotchaContentTypes,
 		noun:              "breaking changes or migration gotchas",
 		singleScopeHeader: "Breaking Changes & Gotchas Locator",
 		fanoutHeader:      "Cross-Tutorial Breaking Changes Results",
 		noResult: func(q, scope, _ string) string {
-			return "No explicit breaking changes or gotchas found for: \"" + q + "\" in " + scope + "."
+			return formatGotchaNoResult(q, scope)
 		},
 	},
 }
@@ -286,15 +379,15 @@ func (s *readService) runBreakingChanges(ctx context.Context, resolved *Resolved
 	}
 	locatorMode := detail == "locator"
 
-	searchQuery := query + " breaking change migration"
 	var uidPtr *string
 	if userID != "" {
 		uidPtr = &userID
 	}
 	req := SearchChunksRequest{
 		RepositoryID: repo.ID,
-		Query:        searchQuery,
+		Query:        query,
 		RawQuery:     query,
+		ContentTypes: gotchaContentTypes,
 		UserID:       uidPtr,
 	}
 
@@ -302,11 +395,30 @@ func (s *readService) runBreakingChanges(ctx context.Context, resolved *Resolved
 	var locatorHits []LocatorHit
 	if locatorMode {
 		req.IncludeContent = false
-		locatorHits = s.locateRepositorySections(ctx, req, maxInt(limit, 5))
+		fetchLimit := maxInt(limit, 5)
+		locatorHits = s.locateRepositorySections(ctx, req, fetchLimit)
+		// Fall back to unfiltered search gated by explicit admonition/risk signals for repos indexed without warning classification.
+		if len(locatorHits) == 0 {
+			fallbackReq := req
+			fallbackReq.ContentTypes = nil
+			locatorHits = filterGotchaLocatorHits(s.locateRepositorySections(ctx, fallbackReq, maxInt(fetchLimit*3, 15)))
+			if len(locatorHits) > fetchLimit {
+				locatorHits = locatorHits[:fetchLimit]
+			}
+		}
 	} else {
 		req.IncludeContent = true
 		req.TokenBudget = 4_000 // Default search token budget to 4000 so unrequested queries do not blow response size limits.
 		docsResults = s.searchRepositoryDocs(ctx, req)
+		if len(docsResults) == 0 {
+			fallbackReq := req
+			fallbackReq.ContentTypes = nil
+			fallbackReq.Limit = maxInt(limit*3, 15)
+			docsResults = filterGotchaChunkResults(s.searchRepositoryDocs(ctx, fallbackReq))
+			if len(docsResults) > limit {
+				docsResults = docsResults[:limit]
+			}
+		}
 	}
 	breakingCount := len(docsResults) + len(locatorHits)
 
@@ -322,7 +434,7 @@ func (s *readService) runBreakingChanges(ctx context.Context, resolved *Resolved
 	})
 
 	if breakingCount == 0 {
-		return readResult{Text: "No explicit breaking changes found for \"" + query + "\" in " + scope + "."}
+		return readResult{Text: formatGotchaNoResult(query, scope)}
 	}
 
 	if locatorMode {
@@ -368,7 +480,7 @@ func formatLocatorOutput(header string, hits []LocatorHit) string {
 const (
 	hintReadSectionByTarget    = `(Use read with "target" set to an Address above to fetch the complete section, or pass a document path for the whole page.)`
 	hintHubReadSectionByTarget = `(Use read with "repository" and "target" set to an Address above to fetch the complete section, or pass a document path for the whole page.)`
-	hintConceptRequiredMsg     = `Error: "concept" is required. Pass a concept name or slug (see outline, Knowledge Graph Concepts section).`
+	hintConceptRequiredMsg     = `Error: "concept" is required. Pass a concept name or slug (see browse, Knowledge Graph Concepts section).`
 	hintConceptReadSection     = "\n(Use read with \"target\" set to the Address above to read the source section in full.)"
 )
 
@@ -537,7 +649,7 @@ func (s *readService) injectMentorCard(ctx context.Context, repositoryID string,
 		}
 	}
 
-	fmt.Fprintf(&card, "\n(Use explore_concept (concept: %q, action: \"details\") for the full concept package, or read with the Address above to read the source section.)", concept.ConceptName)
+	fmt.Fprintf(&card, "\n(Use read (concept: %q, action: \"details\") for the full concept package, or pass \"target\" with the Address above to read the source section.)", concept.ConceptName)
 	return baseText + card.String()
 }
 
@@ -667,7 +779,7 @@ func (s *readService) injectDependencyHint(ctx context.Context, repositoryID str
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n(可用 read 精读任一前置概念，或 explore_concept(action=\"path\") 获取完整递进链)")
+	b.WriteString("\n(可用 read 精读任一前置概念，或 read(concept=..., action=\"path\") 获取完整递进链)")
 	b.WriteString("\n(证据来源：共现/教学顺序/代码依赖=确定；LLM推断=可能幻觉)")
 	return baseText + b.String()
 }

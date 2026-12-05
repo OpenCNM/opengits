@@ -77,8 +77,8 @@ func MergeSymbolsIntoArtifact(base *SemanticGraphArtifact, sha string, fileSymbo
 			nodeSet[path] = true
 			base.Nodes = append(base.Nodes, SemanticGraphArtifactNode{
 				Path:     path,
-				Role:     RoleLeafUtility,
-				PageRank: 0.01,
+				Role:     "",
+				PageRank: 0,
 			})
 			changed = true
 		}
@@ -186,6 +186,38 @@ func (s *PgGraphStore) LoadArtifact(ctx context.Context, owner, repo, sha string
 		return nil, err
 	}
 	return DecodeArtifactPayload(row.Payload)
+}
+
+const loadLatestRepoSemanticGraphSQL = `SELECT "payload" FROM "RepoSemanticGraph" WHERE "owner" = $1 AND "repo" = $2 ORDER BY "updatedAt" DESC LIMIT 1`
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *PgGraphStore) LoadLatestArtifact(ctx context.Context, owner, repo string) (*SemanticGraphArtifact, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	return loadLatestArtifactWithQuerier(ctx, s.pool, owner, repo)
+}
+
+func loadLatestArtifactWithQuerier(ctx context.Context, q rowQuerier, owner, repo string) (*SemanticGraphArtifact, error) {
+	if q == nil {
+		return nil, nil
+	}
+	o, r, _ := normalizeGraphKey(owner, repo, "")
+	if o == "" || r == "" {
+		return nil, nil
+	}
+	var payload []byte
+	err := q.QueryRow(ctx, loadLatestRepoSemanticGraphSQL, o, r).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return DecodeArtifactPayload(payload)
 }
 
 func (s *PgGraphStore) SaveArtifact(ctx context.Context, owner, repo, sha string, artifact *SemanticGraphArtifact) error {

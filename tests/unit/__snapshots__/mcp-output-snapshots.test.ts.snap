@@ -202,7 +202,7 @@ Full body content about installation steps.
 `;
 
 exports[`Phase 2 快照基线（Phase 3 管线化前的 byte 锁） > search（单仓 locator / summary / 空 / 回退） > 回退上下文头部警告注入 1`] = `
-"⚠ Edition fallback: requested "ed_deep" was not found; results below come from the BASE edition. Use list_resources to discover available editions.
+"⚠ Edition fallback: requested "ed_deep" was not found; results below come from the BASE edition. Use browse to discover available editions.
 
 Search Results for "x" across acme/calculator [Locator Mode]
 

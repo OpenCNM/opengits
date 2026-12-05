@@ -98,7 +98,7 @@ func formatSuperTopicsCourseMap(raw json.RawMessage) (string, bool) {
 		}
 	}
 	b.WriteString("```\n\n")
-	b.WriteString("主题域清单（用 explore_concept(action=\"details\") 深入任一概念，或 explore_concept(action=\"neighbors\") 查邻居）：\n")
+	b.WriteString("主题域清单（用 read(concept=..., action=\"details\") 深入任一概念，或 read(concept=..., action=\"neighbors\") 查邻居）：\n")
 	for _, t := range block.Topics {
 		b.WriteString("- " + t.Title)
 		if t.Summary != "" {
@@ -261,7 +261,7 @@ func formatCodeClustersCourseMap(raw json.RawMessage) (string, bool) {
 	}
 
 	b.WriteString("```\n\n")
-	b.WriteString("章节清单（可对任一章用 read / explore_concept 深入）：\n")
+	b.WriteString("章节清单（可对任一章用 read(target=...) / read(concept=..., action=\"details\") 深入）：\n")
 	for _, c := range clusters {
 		fmt.Fprintf(&b, "- %d. %s — %d 文件\n", c.TeachingOrder, c.Title, len(c.Files))
 	}
@@ -288,13 +288,13 @@ func formatCourseMap(repoProfile json.RawMessage, navTree json.RawMessage) strin
 
 	entries := flattenNavTreeFileEntries(navTree)
 	if len(entries) == 0 {
-		return "🗺️ Course Map：该仓库无 codeClusters（非代码教学仓），且 navTree 为空，无法生成课程图。可用 outline 查看文档清单。"
+		return "🗺️ Course Map：该仓库无 codeClusters（非代码教学仓），且 navTree 为空，无法生成课程图。可用 browse 查看文档清单。"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "🗺️ Course Map（文档大纲兜底，%d 篇）\n\n", len(entries))
 	for i, f := range entries {
 		if i >= 50 {
-			fmt.Fprintf(&b, "...（其余 %d 篇见 outline 大纲）\n", len(entries)-50)
+			fmt.Fprintf(&b, "...（其余 %d 篇见 browse 大纲）\n", len(entries)-50)
 			break
 		}
 		fmt.Fprintf(&b, "%d. %s [Path: %s]\n", i+1, f.title, f.path)

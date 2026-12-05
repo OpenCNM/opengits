@@ -317,11 +317,20 @@ func (s *pgxStore) GetRepoGitSha(ctx context.Context, repositoryID string) (owne
 	return row.Owner, row.Repo, row.GitSha.String, true
 }
 
+var _ LatestSemanticGraphLoader = (*pgxStore)(nil)
+
 func (s *pgxStore) LoadSemanticGraph(ctx context.Context, owner, repo, sha string) (*rsg.SemanticGraphArtifact, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil
 	}
 	return rsg.NewPgGraphStore(s.pool).LoadArtifact(ctx, owner, repo, sha)
+}
+
+func (s *pgxStore) LoadLatestSemanticGraph(ctx context.Context, owner, repo string) (*rsg.SemanticGraphArtifact, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	return rsg.NewPgGraphStore(s.pool).LoadLatestArtifact(ctx, owner, repo)
 }
 
 func (s *pgxStore) HasPrivateDocs(ctx context.Context, repositoryID, userID string) bool {

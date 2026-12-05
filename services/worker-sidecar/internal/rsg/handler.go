@@ -388,10 +388,9 @@ func (h *Handler) buildGraphArtifact(ctx context.Context, req GraphBuildRequest)
 		}
 	}
 
-	archiveDir := archive.ArchiveDirFor(archiveRoot, req.Owner, req.Repo, req.Sha)
 	nodes := req.Nodes
 	if len(nodes) == 0 {
-		nodes = WalkArchiveNodes(archiveDir)
+		nodes = WalkArchiveOrCompactNodes(archiveRoot, req.Owner, req.Repo, req.Sha)
 	}
 
 	defs := h.getLanguageDefs()
@@ -421,6 +420,36 @@ func (h *Handler) buildGraphArtifact(ctx context.Context, req GraphBuildRequest)
 func hasArchiveFiles(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	return err == nil && len(entries) > 0
+}
+
+func hasArchiveSource(archiveRoot, owner, repo, sha string) bool {
+	if hasArchiveFiles(archive.ArchiveDirFor(archiveRoot, owner, repo, sha)) {
+		return true
+	}
+	compactPath := archive.CompactArchivePathFor(archiveRoot, owner, repo, sha)
+	st, err := os.Stat(compactPath)
+	return err == nil && st.Mode().IsRegular()
+}
+
+func WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha string) []GitNode {
+	archiveDir := archive.ArchiveDirFor(archiveRoot, owner, repo, sha)
+	if hasArchiveFiles(archiveDir) {
+		return WalkArchiveNodes(archiveDir)
+	}
+	compactPath := archive.CompactArchivePathFor(archiveRoot, owner, repo, sha)
+	entries, err := archive.ListCompactArchiveEntries(compactPath)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	nodes := make([]GitNode, 0, len(entries))
+	for _, e := range entries {
+		nodes = append(nodes, GitNode{
+			Path: e.Path,
+			Type: "blob",
+			Size: e.Size,
+		})
+	}
+	return nodes
 }
 
 func (h *Handler) LoadOrBuildSemanticGraph(ctx context.Context, owner, repo, sha string) (*SemanticGraphArtifact, error) {
@@ -468,15 +497,14 @@ func (h *Handler) LoadOrBuildSemanticGraph(ctx context.Context, owner, repo, sha
 		buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 		defer cancel()
 
-		archiveDir := archive.ArchiveDirFor(archiveRoot, owner, repo, sha)
-		if !hasArchiveFiles(archiveDir) {
+		if !hasArchiveSource(archiveRoot, owner, repo, sha) {
 			if h.ensureArchive == nil || strings.EqualFold(owner, "web-docs") {
 				return nil, os.ErrNotExist
 			}
 			if _, eerr := h.ensureArchive(buildCtx, owner, repo, sha); eerr != nil {
 				return nil, eerr
 			}
-			if !hasArchiveFiles(archiveDir) {
+			if !hasArchiveSource(archiveRoot, owner, repo, sha) {
 				return nil, os.ErrNotExist
 			}
 		}
@@ -490,7 +518,7 @@ func (h *Handler) LoadOrBuildSemanticGraph(ctx context.Context, owner, repo, sha
 				}
 			}
 			scopedNodes := SelectBoundedNodesForGiantRepo(
-				WalkArchiveNodes(archiveDir),
+				WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha),
 				curated,
 				h.getLanguageDefs(),
 				h.getIngestPatterns(),
@@ -567,20 +595,19 @@ func EnsureBoundedSemanticGraph(
 		}
 	}
 
-	archiveDir := archive.ArchiveDirFor(archiveRoot, owner, repo, sha)
-	if !hasArchiveFiles(archiveDir) {
+	if !hasArchiveSource(archiveRoot, owner, repo, sha) {
 		return nil, os.ErrNotExist
 	}
 
 	buildNodes := rawNodes
 	if len(buildNodes) == 0 {
-		buildNodes = WalkArchiveNodes(archiveDir)
+		buildNodes = WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha)
 	}
 
 	if countValidBlobs(buildNodes, patterns) >= graphBuildMaxValidFiles {
 		allNodes := buildNodes
 		if len(rawNodes) > 0 {
-			allNodes = WalkArchiveNodes(archiveDir)
+			allNodes = WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha)
 		}
 		buildNodes = SelectBoundedNodesForGiantRepo(allNodes, curatedPaths, defs, patterns, giantRepoScopedMaxFiles)
 	}

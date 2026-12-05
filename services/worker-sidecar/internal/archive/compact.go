@@ -482,6 +482,94 @@ func ReadSingleFileFromCompactArchive(compactPath, targetRelPath string, startLi
 	return content, nil
 }
 
+type CompactArchiveEntry struct {
+	Path string
+	Size int64
+}
+
+func ListCompactArchiveEntries(compactPath string) ([]CompactArchiveEntry, error) {
+	if compactPath == "" {
+		return nil, errors.New("compactPath must not be empty")
+	}
+
+	f, err := os.Open(compactPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	var entries []CompactArchiveEntry
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		cleanPath, normErr := normalizeCompactTargetPath(hdr.Name)
+		if normErr != nil {
+			continue
+		}
+		entries = append(entries, CompactArchiveEntry{
+			Path: cleanPath,
+			Size: hdr.Size,
+		})
+	}
+	return entries, nil
+}
+
+func ResolveCompactArchivePathSuffix(compactPath, suffix string) (string, error) {
+	cleanSuffix, err := normalizeCompactTargetPath(strings.TrimSpace(suffix))
+	if err != nil {
+		return "", err
+	}
+
+	entries, err := ListCompactArchiveEntries(compactPath)
+	if err != nil {
+		return "", err
+	}
+
+	var exactCI string
+	suffixPattern := "/" + strings.ToLower(cleanSuffix)
+	var bestSuffix string
+
+	for _, e := range entries {
+		if e.Path == cleanSuffix {
+			return e.Path, nil
+		}
+		if strings.EqualFold(e.Path, cleanSuffix) {
+			if exactCI == "" || e.Path < exactCI {
+				exactCI = e.Path
+			}
+			continue
+		}
+		if strings.HasSuffix(strings.ToLower(e.Path), suffixPattern) {
+			if bestSuffix == "" || len(e.Path) < len(bestSuffix) || (len(e.Path) == len(bestSuffix) && e.Path < bestSuffix) {
+				bestSuffix = e.Path
+			}
+		}
+	}
+
+	if exactCI != "" {
+		return exactCI, nil
+	}
+	if bestSuffix != "" {
+		return bestSuffix, nil
+	}
+	return "", os.ErrNotExist
+}
+
 // ReadFilesFromCompactArchive extracts multiple paths in a single sequential pass over compactPath.
 func ReadFilesFromCompactArchive(compactPath string, targetRelPaths []string, maxBytesPerFile int) (map[string]string, error) {
 	if compactPath == "" {

@@ -184,7 +184,7 @@ func TestRenderOutlineArchitectureHeader(t *testing.T) {
 				"Available Documentation in octo/engine:",
 				"- Introduction (README.md)",
 			},
-			wantSuffix: "(Next steps: use explore_concept with action=\"architecture\" to drill down into subsystem architecture diagrams, outline with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)",
+			wantSuffix: "(Next steps: use browse with view=\"architecture\" to drill down into subsystem architecture diagrams, browse with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)",
 		},
 		{
 			name: "pure doc repo leaves out architecture topology and preserves standard next steps",
@@ -199,7 +199,7 @@ func TestRenderOutlineArchitectureHeader(t *testing.T) {
 			wantContains: []string{
 				"- Guide (guide.md)",
 			},
-			wantSuffix: "(Next steps: use outline with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)",
+			wantSuffix: "(Next steps: use browse with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)",
 		},
 	}
 

@@ -670,3 +670,85 @@ func TestSymbolSearchEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestSymbolLookupFailClosedRole(t *testing.T) {
+	artifact := &SemanticGraphArtifact{
+		Version: 2,
+		GitSha:  "sha-unindexed",
+		Nodes: []SemanticGraphArtifactNode{
+			{
+				Path:     "src/leaf.ts",
+				Language: "typescript",
+				PageRank: 0.12,
+				Role:     RoleLeafUtility,
+			},
+			{
+				Path:     "src/unindexed_role.ts",
+				Language: "typescript",
+				PageRank: 0,
+				Role:     "",
+			},
+		},
+		SymbolsByFile: map[string][]SymbolEntry{
+			"src/leaf.ts": {
+				{Name: "leafFn", Kind: "function", StartLine: 1, EndLine: 3, Exported: true},
+			},
+			"src/unindexed_role.ts": {
+				{Name: "blankRoleFn", Kind: "function", StartLine: 1, EndLine: 3, Exported: true},
+			},
+			"src/orphan.ts": {
+				{Name: "orphanFn", Kind: "function", StartLine: 1, EndLine: 3, Exported: true},
+			},
+		},
+	}
+
+	tests := []struct {
+		name       string
+		symName    string
+		roleFilter string
+		wantRole   string
+		wantCount  int
+	}{
+		{
+			name:      "explicit topology RoleLeafUtility is preserved",
+			symName:   "leafFn",
+			wantRole:  string(RoleLeafUtility),
+			wantCount: 1,
+		},
+		{
+			name:      "node with empty role stays empty instead of RoleLeafUtility",
+			symName:   "blankRoleFn",
+			wantRole:  "",
+			wantCount: 1,
+		},
+		{
+			name:      "symbol missing node entry stays empty instead of RoleLeafUtility",
+			symName:   "orphanFn",
+			wantRole:  "",
+			wantCount: 1,
+		},
+		{
+			name:       "leaf_utility roleFilter excludes unindexed symbols",
+			symName:    "Fn",
+			roleFilter: "leaf_utility",
+			wantRole:   string(RoleLeafUtility),
+			wantCount:  1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.roleFilter == "" {
+				detail := LookupSymbolDetail(artifact, tt.symName, "")
+				require.NotNil(t, detail)
+				assert.Equal(t, tt.wantRole, detail.Role)
+			}
+			results := SearchSymbols(artifact, SearchSymbolsOptions{
+				Query:      tt.symName,
+				RoleFilter: tt.roleFilter,
+			})
+			require.Len(t, results, tt.wantCount)
+			assert.Equal(t, tt.wantRole, results[0].Role)
+		})
+	}
+}

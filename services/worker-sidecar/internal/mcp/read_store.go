@@ -179,6 +179,10 @@ type ReadStore interface {
 	FindBundleDoc(ctx context.Context, repositoryID, path string) (title, docPath, content string, found bool, err error)
 }
 
+type LatestSemanticGraphLoader interface {
+	LoadLatestSemanticGraph(ctx context.Context, owner, repo string) (*rsg.SemanticGraphArtifact, error)
+}
+
 func (s *pgxStore) SearchChunks(ctx context.Context, req SearchChunksRequest) ([]SearchChunkHit, error) {
 
 	// Fail-closed when searchEngine is nil; unified deployment always injects it at assembly.

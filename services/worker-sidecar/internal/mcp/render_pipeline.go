@@ -15,7 +15,7 @@ func RenderFallbackWarning(requestedEdition, edition, editionLabel string) strin
 		}
 		served = fmt.Sprintf("edition %q", label)
 	}
-	return fmt.Sprintf("⚠ Edition fallback: requested %s was not found; results below come from %s. Use list_resources to discover available editions.\n\n", requested, served)
+	return fmt.Sprintf("⚠ Edition fallback: requested %s was not found; results below come from %s. Use browse to discover available editions.\n\n", requested, served)
 }
 
 func RenderToolResult(warn, preamble, header, body, footer string) string {

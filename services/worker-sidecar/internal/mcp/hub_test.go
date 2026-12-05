@@ -944,3 +944,540 @@ func TestHubExcludesTranslatedEditionsWhilePreservingExplicitAccess(t *testing.T
 		})
 	}
 }
+
+type contentTypeAwareFakeStore struct {
+	*readFakeStore
+	chunkTypes map[string]string
+}
+
+func hubTestServer(t *testing.T, store Store) *httptest.Server {
+	t.Helper()
+	cfg := Config{
+		Addr: "127.0.0.1:0", InternalToken: "test-internal-token",
+		UpstreamSkipHeader: "x-mcp-quota-checked", ProxyTimeoutMs: 2000, PoolMax: 2,
+	}
+	srv := newServer(cfg, store)
+	ts := httptest.NewServer(srv.routes(http.HandlerFunc(srv.handleRoot)))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func (f *contentTypeAwareFakeStore) SearchChunks(ctx context.Context, req SearchChunksRequest) ([]SearchChunkHit, error) {
+	hits, err := f.readFakeStore.SearchChunks(ctx, req)
+	if err != nil || len(req.ContentTypes) == 0 {
+		return hits, err
+	}
+	allowed := make(map[string]bool, len(req.ContentTypes))
+	for _, ct := range req.ContentTypes {
+		allowed[ct] = true
+	}
+	filtered := make([]SearchChunkHit, 0, len(hits))
+	for _, h := range hits {
+		if allowed[f.chunkTypes[h.ChunkID]] {
+			filtered = append(filtered, h)
+		}
+	}
+	return filtered, nil
+}
+
+func TestThematicSliceScopeAndFanout(t *testing.T) {
+	t.Run("foldScopeRows keeps thematic slices uncollapsed while collapsing full_repo editions", func(t *testing.T) {
+		now := time.Now()
+		tests := []struct {
+			name         string
+			rows         []BookshelfRepoRow
+			wantGroups   int
+			wantKeys     []string
+			wantGroupLen map[string]int
+		}{
+			{
+				name: "ed_fq_ prefix slices stay uncollapsed",
+				rows: []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "r1", Owner: "Octo", Repo: "Argo", Branch: "main", Edition: "ed_fq_rollout"}, LastReadAt: now},
+					{RepoRow: RepoRow{ID: "r2", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_workflow"}, LastReadAt: now.Add(-time.Hour)},
+				},
+				wantGroups: 2,
+				wantKeys:   []string{"octo/argo@main#ed_fq_rollout", "octo/argo@main#ed_fq_workflow"},
+			},
+			{
+				name: "intentMode thematic_slice stays uncollapsed without ed_fq_ prefix",
+				rows: []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "r1", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_custom_a", RepoProfile: json.RawMessage(`{"intentMode":"thematic_slice"}`)}},
+					{RepoRow: RepoRow{ID: "r2", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_custom_b", RepoProfile: json.RawMessage(`{"intentMode":"thematic_slice"}`)}},
+				},
+				wantGroups: 2,
+				wantKeys:   []string{"octo/argo@main#ed_custom_a", "octo/argo@main#ed_custom_b"},
+			},
+			{
+				name: "full_repo multi-editions collapse separately from thematic slice",
+				rows: []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "base", Owner: "octo", Repo: "argo", Branch: "main", Edition: "", RepoProfile: json.RawMessage(`{"intentMode":"full_repo"}`)}},
+					{RepoRow: RepoRow{ID: "deep", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_deep", RepoProfile: json.RawMessage(`{"intentMode":"full_repo"}`)}},
+					{RepoRow: RepoRow{ID: "slice", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_rollout"}},
+				},
+				wantGroups:   2,
+				wantKeys:     []string{"octo/argo@main", "octo/argo@main#ed_fq_rollout"},
+				wantGroupLen: map[string]int{"octo/argo@main": 2, "octo/argo@main#ed_fq_rollout": 1},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				groups := foldScopeRows(tt.rows)
+				require.Len(t, groups, tt.wantGroups)
+				gotKeys := make([]string, len(groups))
+				for i, g := range groups {
+					gotKeys[i] = g.Key
+					if wantLen, ok := tt.wantGroupLen[g.Key]; ok {
+						assert.Len(t, g.Rows, wantLen)
+					}
+				}
+				assert.Equal(t, tt.wantKeys, gotKeys)
+			})
+		}
+	})
+
+	t.Run("fanout search and selectDiverseTopHits isolate orthogonal @edition slices", func(t *testing.T) {
+		store := newReadFakeStore()
+		seedAuth(t, store)
+		now := time.Now()
+		store.bookshelfRepos["u1"] = []BookshelfRepoRow{
+			{
+				RepoRow: RepoRow{
+					ID: "repo-rollout", Owner: "octo", Repo: "argo", Branch: "main",
+					Edition: "ed_fq_rollout", McpStatus: "ACTIVE", IsPublic: true,
+					RepoProfile: json.RawMessage(`{"editionLabel":"Rollout 专题","intentMode":"thematic_slice"}`),
+				},
+				UpdatedAt: now,
+			},
+			{
+				RepoRow: RepoRow{
+					ID: "repo-workflows", Owner: "octo", Repo: "argo", Branch: "main",
+					Edition: "ed_fq_workflows", McpStatus: "ACTIVE", IsPublic: true,
+					RepoProfile: json.RawMessage(`{"editionLabel":"Workflow 专题","intentMode":"thematic_slice"}`),
+				},
+				UpdatedAt: now,
+			},
+		}
+		store.chunksIndex = []rawChunkRow{
+			{ChunkID: "c-r1", DocID: "d-r1", RepositoryID: "repo-rollout", Owner: "octo", Repo: "argo", Heading: str("Canary"), HeadingPath: str("rollout.md#Canary"), Content: str("argo canary analysis"), Title: str("Rollout"), Path: str("rollout.md")},
+			{ChunkID: "c-w1", DocID: "d-w1", RepositoryID: "repo-workflows", Owner: "octo", Repo: "argo", Heading: str("DAG"), HeadingPath: str("workflow.md#DAG"), Content: str("argo dag analysis"), Title: str("Workflow"), Path: str("workflow.md")},
+		}
+
+		ts := readTestServer(t, store, nil)
+		resp, body := callRead(t, ts, "/api/mcp/hub", "search", `{"query":"analysis"}`)
+		defer resp.Body.Close()
+		text, isErr := parseResultText(t, body)
+		require.False(t, isErr)
+		assert.ElementsMatch(t, []string{"repo-rollout", "repo-workflows"}, store.lastSearchReq.RepositoryIDs)
+		assert.Contains(t, text, "[Source: octo/argo@ed_fq_rollout · 讲法: Rollout 专题]")
+		assert.Contains(t, text, "[Source: octo/argo@ed_fq_workflows · 讲法: Workflow 专题]")
+
+		var synthetic []FanoutLocatorHit
+		for i := 0; i < 5; i++ {
+			synthetic = append(synthetic, FanoutLocatorHit{
+				LocatorHit: LocatorHit{ID: fmt.Sprintf("r-%d", i), Path: fmt.Sprintf("r%d.md", i), Similarity: 0.9 - float64(i)*0.01},
+				Owner:      "octo", Repo: "argo", Edition: "ed_fq_rollout",
+			})
+		}
+		for i := 0; i < 2; i++ {
+			synthetic = append(synthetic, FanoutLocatorHit{
+				LocatorHit: LocatorHit{ID: fmt.Sprintf("w-%d", i), Path: fmt.Sprintf("w%d.md", i), Similarity: 0.7 - float64(i)*0.01},
+				Owner:      "octo", Repo: "argo", Edition: "ed_fq_workflows",
+			})
+		}
+		diverse := selectDiverseTopHits(synthetic, 5, hubSearchMaxHitsPerRepo)
+		require.Len(t, diverse, 5)
+		edCounts := map[string]int{}
+		for _, h := range diverse {
+			edCounts[h.Edition]++
+		}
+		assert.Equal(t, 3, edCounts["ed_fq_rollout"])
+		assert.Equal(t, 2, edCounts["ed_fq_workflows"])
+	})
+}
+
+func TestHubBookshelfDiscriminativeProjection(t *testing.T) {
+	now := time.Now()
+	navSixChapters := json.RawMessage(`[
+		{"title":"Intro Architecture","summary":"s1"},
+		{"title":"Rollout Controller","summary":"s2"},
+		{"title":"Canary Analysis","summary":"s3"},
+		{"title":"Traffic Routing","summary":"s4"},
+		{"title":"Metrics Verification","summary":"s5"},
+		{"title":"BlueGreen Appendix","summary":"s6"}
+	]`)
+
+	tests := []struct {
+		name        string
+		repos       []BookshelfRepoRow
+		args        string
+		contains    []string
+		notContains []string
+	}{
+		{
+			name: "projects Focus and top 5 Topics while suppressing generic Best Used For",
+			repos: []BookshelfRepoRow{
+				{
+					RepoRow: RepoRow{
+						ID: "r1", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_rollout",
+						McpStatus: "ACTIVE", Category: "Infra", IsPublic: true,
+						RepoProfile: json.RawMessage(`{"intentMode":"thematic_slice"}`),
+						ReviewLlm:   json.RawMessage(`{"focusSummary":"Progressive canary rollout controller internals"}`),
+						NavTree:     navSixChapters,
+					},
+					UpdatedAt: now,
+				},
+			},
+			args: `{}`,
+			contains: []string{
+				"- Focus: Progressive canary rollout controller internals",
+				"- Topics: Intro Architecture | Rollout Controller | Canary Analysis | Traffic Routing | Metrics Verification",
+			},
+			notContains: []string{"BlueGreen Appendix", "Best Used For", "architectural patterns and concepts"},
+		},
+		{
+			name: "suppresses DB-persisted generic BestUsedFor when Topics exist",
+			repos: []BookshelfRepoRow{
+				{
+					RepoRow: RepoRow{
+						ID: "r2", Owner: "octo", Repo: "kit", Branch: "main",
+						McpStatus: "ACTIVE", Category: "Framework", IsPublic: true,
+						NavTree: json.RawMessage(`[{"title":"State Store","summary":"s1"}]`),
+					},
+					BestUsedFor: defaultBestUsedFor("octo/kit", "octo", "kit", false),
+					UpdatedAt:   now,
+				},
+			},
+			args:        `{}`,
+			contains:    []string{"- Topics: State Store"},
+			notContains: []string{"Best Used For", "Learn octo/kit architectural patterns"},
+		},
+		{
+			name: "keeps non-generic custom BestUsedFor alongside Focus",
+			repos: []BookshelfRepoRow{
+				{
+					RepoRow: RepoRow{
+						ID: "r3", Owner: "octo", Repo: "kit", Branch: "main",
+						McpStatus: "ACTIVE", Category: "Framework", IsPublic: true,
+						RepoProfile: json.RawMessage(`{"focusSummary":"Reactive rendering engine"}`),
+					},
+					BestUsedFor: []string{"Custom UI compiler tuning"},
+					UpdatedAt:   now,
+				},
+			},
+			args:     `{}`,
+			contains: []string{"- Focus: Reactive rendering engine", "- Best Used For:", "Custom UI compiler tuning"},
+		},
+		{
+			name: "falls back to defaultBestUsedFor when both Focus and Topics are empty",
+			repos: []BookshelfRepoRow{
+				{
+					RepoRow: RepoRow{
+						ID: "r4", Owner: "octo", Repo: "kit", Branch: "main",
+						McpStatus: "ACTIVE", Category: "Framework", IsPublic: true,
+					},
+					UpdatedAt: now,
+				},
+			},
+			args:     `{}`,
+			contains: []string{"- Best Used For:", "Learn octo/kit architectural patterns and concepts"},
+		},
+		{
+			name: "query filter matches focusSummary and chapter titles across custom topics",
+			repos: []BookshelfRepoRow{
+				{
+					RepoRow: RepoRow{
+						ID: "r-rollout", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_rollout",
+						McpStatus: "ACTIVE", Category: "Infra", IsPublic: true,
+						ReviewLlm: json.RawMessage(`{"focusSummary":"Canary rollout analysis"}`),
+						NavTree:   navSixChapters,
+					},
+					UpdatedAt: now,
+				},
+				{
+					RepoRow: RepoRow{
+						ID: "r-other", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_events",
+						McpStatus: "ACTIVE", Category: "Infra", IsPublic: true,
+						ReviewLlm: json.RawMessage(`{"focusSummary":"Event bus triggers"}`),
+						NavTree:   json.RawMessage(`[{"title":"EventSource","summary":"s"}]`),
+					},
+					UpdatedAt: now,
+				},
+			},
+			args:        `{"query":"Rollout"}`,
+			contains:    []string{"octo/argo@ed_fq_rollout"},
+			notContains: []string{"octo/argo@ed_fq_events"},
+		},
+		{
+			name: "query filter matches later chapter title in NavTree",
+			repos: []BookshelfRepoRow{
+				{
+					RepoRow: RepoRow{
+						ID: "r-rollout", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_rollout",
+						McpStatus: "ACTIVE", Category: "Infra", IsPublic: true,
+						NavTree: navSixChapters,
+					},
+					UpdatedAt: now,
+				},
+			},
+			args:     `{"query":"BlueGreen"}`,
+			contains: []string{"octo/argo@ed_fq_rollout"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newReadFakeStore()
+			seedAuth(t, store)
+			store.bookshelfRepos["u1"] = tt.repos
+			ts := readTestServer(t, store, nil)
+
+			resp, body := callRead(t, ts, "/api/mcp/hub", "browse", tt.args)
+			defer resp.Body.Close()
+			text, isErr := parseResultText(t, body)
+			require.False(t, isErr)
+			for _, sub := range tt.contains {
+				assert.Contains(t, text, sub)
+			}
+			for _, sub := range tt.notContains {
+				assert.NotContains(t, text, sub)
+			}
+		})
+	}
+
+	t.Run("formatCompactRepoLine prefers ExtractRepositorySummary over description and BestUsedFor", func(t *testing.T) {
+		row := BookshelfRepoRow{
+			RepoRow: RepoRow{
+				ID: "r-compact", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_rollout",
+				RepoProfile: json.RawMessage(`{"description":"Fallback profile desc"}`),
+				ReviewLlm:   json.RawMessage(`{"focusSummary":"Focused canary rollout summary"}`),
+			},
+			BestUsedFor: []string{"Fallback best used"},
+		}
+		line := formatCompactRepoLine(row)
+		assert.Contains(t, line, "Focused canary rollout summary")
+		assert.NotContains(t, line, "Fallback profile desc")
+	})
+}
+
+func TestHubMultiKeywordSkillCoverage(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name        string
+		query       string
+		setup       func(s *readFakeStore)
+		contains    []string
+		notContains []string
+	}{
+		{
+			name:  "single-term fast path uses ResolveConceptNode and canonical read path hint",
+			query: "Router",
+			setup: func(s *readFakeStore) {
+				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "repo-kit", Owner: "octo", Repo: "kit", Branch: "main", McpStatus: "ACTIVE", IsPublic: true}, UpdatedAt: now},
+				}
+				s.conceptRich = []ConceptRichNode{
+					{ID: "c-router", ConceptName: "Router", Category: "architecture", DocumentPath: str("docs/router.md"), HeadingPath: str("Router")},
+				}
+				s.depEdges = []EdgeRef{{SourceID: "c-base", TargetID: "c-router"}}
+			},
+			contains: []string{
+				"📊 技能覆盖「Router」（1 仓覆盖）",
+				"octo/kit: Router (architecture) — 深度: 1 个前置概念 [Address: docs/router.md#Router]",
+				`read(concept=..., action="path")`,
+			},
+			notContains: []string{"explore_concept"},
+		},
+		{
+			name:  "multi-keyword matrix evaluates TaxonomyNodes per @edition with covered and gap sections",
+			query: "Rollout, Canary, eBPF",
+			setup: func(s *readFakeStore) {
+				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
+					{
+						RepoRow: RepoRow{
+							ID: "repo-rollout", Owner: "octo", Repo: "argo", Branch: "main",
+							Edition: "ed_fq_rollout", McpStatus: "ACTIVE", IsPublic: true,
+							RepoProfile: json.RawMessage(`{"editionLabel":"Rollout 专题"}`),
+						},
+						UpdatedAt: now,
+					},
+					{
+						RepoRow: RepoRow{
+							ID: "repo-workflows", Owner: "octo", Repo: "argo", Branch: "main",
+							Edition: "ed_fq_workflows", McpStatus: "ACTIVE", IsPublic: true,
+							RepoProfile: json.RawMessage(`{"editionLabel":"Workflow 专题"}`),
+						},
+						UpdatedAt: now,
+					},
+				}
+				s.taxonomy["repo-rollout"] = []TaxonomyNode{
+					{ID: "t-rollout", ConceptName: "Rollout Strategy", CanonicalKey: str("rollout"), Category: "workflow", DocumentPath: str("rollout.md"), HeadingPath: str("Strategy")},
+					{ID: "t-rollout-2", ConceptName: "Rollout Hooks", Category: "workflow"},
+					{ID: "t-canary", ConceptName: "Canary Analysis", Category: "principle", DocumentPath: str("canary.md"), HeadingPath: str("Canary")},
+				}
+				s.taxonomy["repo-workflows"] = []TaxonomyNode{
+					{ID: "t-wf-rollout", ConceptName: "Rollout Trigger", Category: "workflow"},
+				}
+				s.depEdges = []EdgeRef{{SourceID: "p1", TargetID: "t-rollout"}}
+			},
+			contains: []string{
+				"覆盖 2/3 项技能",
+				"已覆盖技能 (2)",
+				"octo/argo@ed_fq_rollout (Rollout 专题): Rollout Strategy (workflow)",
+				"octo/argo@ed_fq_workflows (Workflow 专题): Rollout Trigger (workflow)",
+				"Canary Analysis (principle)",
+				"⚠️ 书架盲区 (1)",
+				"**ebpf**",
+				`read(concept=..., action="path")`,
+			},
+			notContains: []string{"Rollout Hooks", "explore_concept", "list_resources"},
+		},
+		{
+			name:  "single-term miss in ResolveConceptNode falls back to TaxonomyNodes substring match",
+			query: "Strategy",
+			setup: func(s *readFakeStore) {
+				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "repo-rollout", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_rollout", McpStatus: "ACTIVE", IsPublic: true}, UpdatedAt: now},
+				}
+				s.taxonomy["repo-rollout"] = []TaxonomyNode{
+					{ID: "t-rollout", ConceptName: "Rollout Strategy", Category: "workflow"},
+				}
+			},
+			contains: []string{
+				"octo/argo@ed_fq_rollout: Rollout Strategy (workflow)",
+				"入门级（无前置）",
+			},
+			notContains: []string{"书架盲区"},
+		},
+		{
+			name:  "multi-keyword completely uncovered renders gaps cleanly instead of empty",
+			query: "eBPF WebAssembly",
+			setup: func(s *readFakeStore) {
+				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "repo-kit", Owner: "octo", Repo: "kit", Branch: "main", McpStatus: "ACTIVE", IsPublic: true}, UpdatedAt: now},
+				}
+			},
+			contains: []string{
+				"覆盖 0/2 项技能",
+				"⚠️ 书架盲区 (2)",
+				"**ebpf**",
+				"**webassembly**",
+				`search(filter="concept"`,
+				"browse",
+			},
+			notContains: []string{"list_resources", "explore_concept"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newReadFakeStore()
+			seedAuth(t, store)
+			tt.setup(store)
+			ts := hubTestServer(t, store)
+
+			argsJSON, err := json.Marshal(map[string]string{"view": "coverage", "query": tt.query})
+			require.NoError(t, err)
+			resp, body := callRead(t, ts, "/api/mcp/hub", "browse", string(argsJSON))
+			defer resp.Body.Close()
+			text, isErr := parseResultText(t, body)
+			require.False(t, isErr)
+			for _, sub := range tt.contains {
+				assert.Contains(t, text, sub)
+			}
+			for _, sub := range tt.notContains {
+				assert.NotContains(t, text, sub)
+			}
+		})
+	}
+}
+
+func TestHubBreakingChangesStructuredGate(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name        string
+		query       string
+		setup       func(s *contentTypeAwareFakeStore)
+		contains    []string
+		notContains []string
+		wantTypes   []string
+	}{
+		{
+			name:  "Step 1 uses warning contentType with clean query without suffix dilution",
+			query: "timeout",
+			setup: func(s *contentTypeAwareFakeStore) {
+				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "repo-rollout", Owner: "octo", Repo: "argo", Branch: "main", Edition: "ed_fq_rollout", McpStatus: "ACTIVE", IsPublic: true}, UpdatedAt: now},
+				}
+				s.chunksIndex = []rawChunkRow{
+					{ChunkID: "chk-intro", DocID: "d1", RepositoryID: "repo-rollout", Owner: "octo", Repo: "argo", Heading: str("Overview"), HeadingPath: str("intro.md#Overview"), Content: str("Configure timeout in YAML."), Title: str("Overview"), Path: str("intro.md")},
+					{ChunkID: "chk-warn", DocID: "d2", RepositoryID: "repo-rollout", Owner: "octo", Repo: "argo", Heading: str("Timeout Changes"), HeadingPath: str("upgrade.md#Timeout"), Content: str("Default timeout reduced to 5s in v2."), Title: str("Upgrade Notes"), Path: str("upgrade.md")},
+				}
+				s.chunkTypes["chk-warn"] = "warning"
+			},
+			contains:    []string{"[Source: octo/argo@ed_fq_rollout]", "upgrade.md"},
+			notContains: []string{"intro.md"},
+			wantTypes:   gotchaContentTypes,
+		},
+		{
+			name:  "Step 2 unfiltered fallback runs filterGotchaFanoutHits to drop generic intro prose",
+			query: "timeout",
+			setup: func(s *contentTypeAwareFakeStore) {
+				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "repo-kit", Owner: "octo", Repo: "kit", Branch: "main", McpStatus: "ACTIVE", IsPublic: true}, UpdatedAt: now},
+				}
+				s.chunksIndex = []rawChunkRow{
+					{ChunkID: "chk-intro", DocID: "d1", RepositoryID: "repo-kit", Owner: "octo", Repo: "kit", Heading: str("Kit Overview"), HeadingPath: str("README.md#Overview"), Content: str("Welcome to Kit timeout defaults."), Title: str("Kit Overview"), Path: str("README.md")},
+					{ChunkID: "chk-pitfall", DocID: "d2", RepositoryID: "repo-kit", Owner: "octo", Repo: "kit", Heading: str("Pitfalls"), HeadingPath: str("docs/pitfalls.md#Pitfalls"), Content: str("[!WARNING] Timeout behavior changed."), Title: str("Pitfalls"), Path: str("docs/pitfalls.md")},
+				}
+			},
+			contains:    []string{"docs/pitfalls.md", "[Source: octo/kit]"},
+			notContains: []string{"README.md", "Kit Overview"},
+			wantTypes:   nil,
+		},
+		{
+			name:  "fails closed when neither warning chunks nor gotcha signals match",
+			query: "timeout",
+			setup: func(s *contentTypeAwareFakeStore) {
+				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
+					{RepoRow: RepoRow{ID: "repo-kit", Owner: "octo", Repo: "kit", Branch: "main", McpStatus: "ACTIVE", IsPublic: true}, UpdatedAt: now},
+				}
+				s.chunksIndex = []rawChunkRow{
+					{ChunkID: "chk-intro", DocID: "d1", RepositoryID: "repo-kit", Owner: "octo", Repo: "kit", Heading: str("Kit Overview"), HeadingPath: str("README.md#Overview"), Content: str("Welcome to Kit timeout defaults."), Title: str("Kit Overview"), Path: str("README.md")},
+				}
+			},
+			contains:    []string{"No explicit breaking changes or gotchas found", "Try search(query="},
+			notContains: []string{"README.md", "Kit Overview"},
+			wantTypes:   nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := newReadFakeStore()
+			seedAuth(t, base)
+			store := &contentTypeAwareFakeStore{
+				readFakeStore: base,
+				chunkTypes:    map[string]string{},
+			}
+			tt.setup(store)
+			ts := hubTestServer(t, store)
+
+			argsJSON, err := json.Marshal(map[string]string{"query": tt.query, "filter": "gotchas"})
+			require.NoError(t, err)
+			resp, body := callRead(t, ts, "/api/mcp/hub", "search", string(argsJSON))
+			defer resp.Body.Close()
+			text, isErr := parseResultText(t, body)
+			require.False(t, isErr)
+			assert.Equal(t, tt.query, store.lastSearchReq.Query)
+			assert.Equal(t, tt.wantTypes, store.lastSearchReq.ContentTypes)
+			for _, sub := range tt.contains {
+				assert.Contains(t, text, sub)
+			}
+			for _, sub := range tt.notContains {
+				assert.NotContains(t, text, sub)
+			}
+		})
+	}
+}

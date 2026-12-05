@@ -592,7 +592,7 @@ func TestNativeReadDocNotFoundBlindSpotTelemetry(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "tool-level error is HTTP 200")
 	text, isError := parseResultText(t, body)
 	assert.True(t, isError)
-	assert.Equal(t, `Error: Document "nope.md" not found in octo/kit. Call outline to view valid document paths.`, text)
+	assert.Equal(t, `Error: Document "nope.md" not found in octo/kit. Call browse to view valid document paths.`, text)
 
 	logs := waitCallLogs(t, store)
 	require.Len(t, logs, 1)
@@ -609,7 +609,7 @@ func TestNativeReadMissingTargetMessage(t *testing.T) {
 	resp, body := callRead(t, ts, "/api/mcp/octo/kit", "read", `{}`)
 	defer resp.Body.Close()
 	text, isError := parseResultText(t, body)
-	want := `Error: "target" is required. Pass a document path (e.g. "README.md") or section address (e.g. "README.md#Usage"). Use outline to see available documents.`
+	want := `Error: "target" is required. Pass a document path (e.g. "README.md") or section address (e.g. "README.md#Usage"). Use browse to see available documents.`
 	assert.True(t, isError)
 	assert.Equal(t, want, text)
 }
@@ -626,7 +626,7 @@ func TestNativeRead16KCharCapSuffix(t *testing.T) {
 	resp, body := callRead(t, ts, "/api/mcp/octo/kit", "read", `{"target":"README.md"}`)
 	defer resp.Body.Close()
 	text, _ := parseResultText(t, body)
-	assert.Contains(t, text, "... [Truncated for context limit. Use outline for the table of contents, or pass target with an Address (path#heading) to read a specific section.]")
+	assert.Contains(t, text, "... [Truncated for context limit. Use browse for the table of contents, or pass target with an Address (path#heading) to read a specific section.]")
 }
 
 func TestNativeReadTokenBudgetCJKTruncation(t *testing.T) {
@@ -875,7 +875,7 @@ func TestNativeOutlineDocNotFound(t *testing.T) {
 	resp, body := callRead(t, ts, "/api/mcp/octo/kit", "outline", `{"path":"nope.md"}`)
 	defer resp.Body.Close()
 	text, isError := parseResultText(t, body)
-	want := `Document not found: "nope.md" in octo/kit. Call outline without "path" to see available documents.`
+	want := `Document not found: "nope.md" in octo/kit. Call browse without "path" to see available documents.`
 	assert.True(t, isError)
 	assert.Equal(t, want, text)
 }
@@ -910,8 +910,8 @@ func TestNativeOutlineRepoModeNavTreeAndTaxonomy(t *testing.T) {
 	assert.True(t, principleIdx > archIdx, "architecture must precede principle")
 	assert.Contains(t, text, "  - 基础概念 [前置×1] — README.md")
 	assert.Contains(t, text, "- 事件循环 ×2 处同义 — docs/guide.md [Address: docs/guide.md#Guide > Event Loop]")
-	assert.True(t, strings.HasSuffix(text, "(Use explore_concept (concept: \"<name>\") to dive into any concept above, or read with its Address for the source section.)\n(Next steps: use outline with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)"))
-	assert.Contains(t, text, "(Next steps: use outline with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)")
+	assert.True(t, strings.HasSuffix(text, "(Use read(concept=\"<name>\", action=\"details\") to dive into any concept above, or read(target=\"<Address>\") for the source section.)\n(Next steps: use browse with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)"))
+	assert.Contains(t, text, "(Next steps: use browse with \"path\" to inspect document headings, search to find keywords, or read with \"target\" to read content.)")
 }
 
 func TestNativeOutlineRepoModeEmptyNavTreeUsesTreeMode(t *testing.T) {

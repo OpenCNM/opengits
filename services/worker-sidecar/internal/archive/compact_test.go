@@ -1,6 +1,8 @@
 package archive
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"os"
 	"path/filepath"
@@ -515,6 +517,188 @@ func TestReadFilesFromCompactArchive(t *testing.T) {
 			for _, k := range tt.wantKeys {
 				assert.NotEmpty(t, got[k])
 			}
+		})
+	}
+}
+
+type tarFixtureEntry struct {
+	name     string
+	typeflag byte
+	body     string
+	linkname string
+}
+
+func writeCustomTarGz(t *testing.T, compactPath string, entries []tarFixtureEntry) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(compactPath), 0o755))
+	f, err := os.Create(compactPath)
+	require.NoError(t, err)
+	defer f.Close()
+
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	for _, e := range entries {
+		hdr := &tar.Header{
+			Name:     e.name,
+			Mode:     0o644,
+			Size:     int64(len(e.body)),
+			Typeflag: e.typeflag,
+			Linkname: e.linkname,
+		}
+		if e.typeflag == tar.TypeDir {
+			hdr.Mode = 0o755
+			hdr.Size = 0
+		}
+		require.NoError(t, tw.WriteHeader(hdr))
+		if (e.typeflag == tar.TypeReg || e.typeflag == tar.TypeRegA) && len(e.body) > 0 {
+			_, werr := tw.Write([]byte(e.body))
+			require.NoError(t, werr)
+		}
+	}
+	require.NoError(t, tw.Close())
+	require.NoError(t, gw.Close())
+}
+
+func TestListCompactArchiveEntries(t *testing.T) {
+	tmp := t.TempDir()
+	validTar := filepath.Join(tmp, "valid.tar.gz")
+	writeCustomTarGz(t, validTar, []tarFixtureEntry{
+		{name: "src/", typeflag: tar.TypeDir},
+		{name: "./src/main.go", typeflag: tar.TypeReg, body: "package main\n"},
+		{name: `pkg\sub\util.go`, typeflag: tar.TypeRegA, body: "package sub\nfunc F() {}\n"},
+		{name: "link.go", typeflag: tar.TypeSymlink, linkname: "src/main.go"},
+		{name: "../outside.txt", typeflag: tar.TypeReg, body: "nope"},
+	})
+
+	badGzip := filepath.Join(tmp, "bad.tar.gz")
+	require.NoError(t, os.WriteFile(badGzip, []byte("not-gzip"), 0o644))
+
+	tests := []struct {
+		name        string
+		compactPath string
+		wantEntries []CompactArchiveEntry
+		wantErr     bool
+	}{
+		{
+			name:        "lists normalized regular files only and skips dirs symlinks and unsafe paths",
+			compactPath: validTar,
+			wantEntries: []CompactArchiveEntry{
+				{Path: "src/main.go", Size: int64(len("package main\n"))},
+				{Path: "pkg/sub/util.go", Size: int64(len("package sub\nfunc F() {}\n"))},
+			},
+		},
+		{
+			name:        "empty compactPath fails",
+			compactPath: "",
+			wantErr:     true,
+		},
+		{
+			name:        "missing file fails",
+			compactPath: filepath.Join(tmp, "missing.tar.gz"),
+			wantErr:     true,
+		},
+		{
+			name:        "corrupt gzip fails",
+			compactPath: badGzip,
+			wantErr:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ListCompactArchiveEntries(tt.compactPath)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantEntries, got)
+		})
+	}
+}
+
+func TestResolveCompactArchivePathSuffix(t *testing.T) {
+	tmp := t.TempDir()
+	compactPath := filepath.Join(tmp, "suffix.tar.gz")
+	writeCustomTarGz(t, compactPath, []tarFixtureEntry{
+		{name: "README.md", typeflag: tar.TypeReg, body: "readme"},
+		{name: "crates/core/src/parser.rs", typeflag: tar.TypeReg, body: "pub struct Parser {}"},
+		{name: "crates/core/mysrc/parser.rs", typeflag: tar.TypeReg, body: "wrong boundary"},
+		{name: "b/x/item.rs", typeflag: tar.TypeReg, body: "b"},
+		{name: "a/x/item.rs", typeflag: tar.TypeReg, body: "a"},
+		{name: "deep/nested/dir/item.rs", typeflag: tar.TypeReg, body: "deep"},
+		{name: "root.rs", typeflag: tar.TypeReg, body: "root"},
+		{name: "nested/root.rs", typeflag: tar.TypeReg, body: "nested"},
+	})
+
+	tests := []struct {
+		name      string
+		suffix    string
+		want      string
+		wantErrIs error
+		wantErr   bool
+	}{
+		{
+			name:   "exact match",
+			suffix: "README.md",
+			want:   "README.md",
+		},
+		{
+			name:   "case-insensitive exact match",
+			suffix: "readme.md",
+			want:   "README.md",
+		},
+		{
+			name:   "exact match takes precedence over suffix match",
+			suffix: "root.rs",
+			want:   "root.rs",
+		},
+		{
+			name:   "normalized leading dot-slash exact match",
+			suffix: "./crates/core/src/parser.rs",
+			want:   "crates/core/src/parser.rs",
+		},
+		{
+			name:   "case-insensitive boundary suffix match prefers slash boundary",
+			suffix: "SRC\\Parser.rs",
+			want:   "crates/core/src/parser.rs",
+		},
+		{
+			name:   "shortest path then lexicographical tie-breaker",
+			suffix: "item.rs",
+			want:   "a/x/item.rs",
+		},
+		{
+			name:      "partial directory name does not match suffix",
+			suffix:    "sr/parser.rs",
+			wantErrIs: os.ErrNotExist,
+			wantErr:   true,
+		},
+		{
+			name:      "missing path returns os.ErrNotExist",
+			suffix:    "nonexistent.rs",
+			wantErrIs: os.ErrNotExist,
+			wantErr:   true,
+		},
+		{
+			name:    "path traversal rejected",
+			suffix:  "../README.md",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolveCompactArchivePathSuffix(compactPath, tt.suffix)
+			if tt.wantErr {
+				require.Error(t, err)
+				if tt.wantErrIs != nil {
+					assert.ErrorIs(t, err, tt.wantErrIs)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

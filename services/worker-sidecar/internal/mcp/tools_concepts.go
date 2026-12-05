@@ -82,7 +82,7 @@ func (s *readService) runConceptQuiz(ctx context.Context, repo RepoRow, userID, 
 			ToolName: "explore_concept", UserID: userID, ClientName: clientName, RepositoryID: repo.ID,
 			Dimension: "documents", Status: "BLIND_SPOT", ResultCount: 0, ResponseTimeMs: time.Since(startTime).Milliseconds(),
 		})
-		return readResult{Text: fmt.Sprintf("Concept %q not found; pass a concept name from outline (Knowledge Graph Concepts section).", concept), IsError: true}
+		return readResult{Text: fmt.Sprintf("Concept %q not found; pass a concept name from browse (Knowledge Graph Concepts section).", concept), IsError: true}
 	}
 	quizzes, err := s.store.GetDocumentQuizzesByPath(ctx, repo.ID, *node.DocumentPath)
 	if err != nil {
@@ -147,7 +147,7 @@ func renderMacroArchitecture(repo RepoRow) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# 🏛️ System Architecture Topology (C4 L1 System Context)\nRepository: %s/%s\n\n", repo.Owner, repo.Repo)
 	b.WriteString(topoSection)
-	b.WriteString("\n(Next steps: use explore_concept with concept=\"<subsystem_name>\", action=\"architecture\" to drill down into subsystem component collaboration maps and AST call flows.)")
+	b.WriteString("\n(Next steps: use browse with view=\"architecture\", path=\"<subsystem_name>\" to drill down into subsystem component collaboration maps and AST call flows.)")
 	return b.String()
 }
 
@@ -348,9 +348,9 @@ func renderSubsystemArchitecture(repo RepoRow, concept string) string {
 		for _, name := range available {
 			fmt.Fprintf(&b, "- %s\n", name)
 		}
-		b.WriteString("\n(Use explore_concept with concept=\"<name>\", action=\"architecture\" to inspect a subsystem, or concept=\"\" for the full C4 L1 system architecture.)")
+		b.WriteString("\n(Use browse with view=\"architecture\", path=\"<name>\" to inspect a subsystem, or omit \"path\" for the full C4 L1 system architecture.)")
 	} else {
-		b.WriteString("This repository does not have subsystem breakdowns. Use concept=\"\" for the full C4 L1 architecture.")
+		b.WriteString("This repository does not have subsystem breakdowns. Use browse with view=\"architecture\" without \"path\" for the full C4 L1 architecture.")
 	}
 	return b.String()
 }
@@ -458,7 +458,7 @@ func (s *readService) runConceptDetails(ctx context.Context, repo RepoRow, userI
 			tagged = append(tagged, neighborRelationTag(n.relationType, n.direction)+n.conceptName)
 		}
 		b.WriteString(strings.Join(tagged, "、"))
-		b.WriteString("\n(用 explore_concept(action='neighbors') 查看全部邻居及 Address，explore_concept(action='path') 获取完整递进链)")
+		b.WriteString("\n(用 read(concept=..., action='neighbors') 查看全部邻居及 Address，read(concept=..., action='path') 获取完整递进链)")
 	}
 
 	s.recordTelemetry(ctx, CallLogEntry{
@@ -470,7 +470,7 @@ func (s *readService) runConceptDetails(ctx context.Context, repo RepoRow, userI
 }
 
 func conceptNotFoundMsg(concept, owner, repo string, withSearchHint bool) string {
-	msg := fmt.Sprintf("Error: Concept %q not found in %s/%s. Use outline (see Knowledge Graph Concepts section) to see available concepts", concept, owner, repo)
+	msg := fmt.Sprintf("Error: Concept %q not found in %s/%s. Use browse (see Knowledge Graph Concepts section) to see available concepts", concept, owner, repo)
 	if withSearchHint {
 		msg += ", or search to locate related content"
 	}
@@ -502,7 +502,7 @@ func (s *readService) runConceptNeighbors(ctx context.Context, repo RepoRow, use
 
 func formatNeighborsOutput(conceptName string, neighbors []neighborItem) string {
 	if len(neighbors) == 0 {
-		return "🧭 「" + conceptName + "」暂无直接邻居概念（图谱边尚未构建）。可尝试 outline 查看概念拓扑清单。"
+		return "🧭 「" + conceptName + "」暂无直接邻居概念（图谱边尚未构建）。可尝试 browse 查看概念拓扑清单。"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "🧭 概念邻居（Concept Neighbors）— %s\n\n", conceptName)
@@ -529,7 +529,7 @@ func formatNeighborsOutput(conceptName string, neighbors []neighborItem) string 
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n(可对任一邻居调用 explore_concept / read 深入；学习顺序见 explore_concept(action=\"path\"))")
+	b.WriteString("\n(可对任一邻居调用 read(concept=..., action=\"details\") / read(target=...) 深入；学习顺序见 read(concept=..., action=\"path\"))")
 	b.WriteString("\n(证据来源：共现/教学顺序/代码依赖=确定；LLM推断=可能幻觉，权重越高关系越强)")
 	return b.String()
 }
@@ -591,7 +591,7 @@ func (s *readService) runLearningPath(ctx context.Context, repo RepoRow, userID,
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "%d. 🎯 %s（目标概念）\n", len(steps)+1, node.ConceptName)
-	b.WriteString("\n(按顺序阅读即可递进掌握；每个概念可用 read 精读，explore_concept 深钻)")
+	b.WriteString("\n(按顺序阅读即可递进掌握；每个概念可用 read(target=...) 精读，或 read(concept=..., action=\"details\") 深钻)")
 
 	s.recordTelemetry(ctx, CallLogEntry{
 		ToolName: "explore_concept", UserID: userID, ClientName: clientName, RepositoryID: repo.ID,
@@ -888,7 +888,7 @@ func formatDependencyHintText(targetName string, deps []EdgeRef) string {
 		}
 		fmt.Fprintf(&b, "  • (概念 %s) [来源:%s(%s) · w%s]\n", d.SourceID, meta.label, meta.confidence, formatWeight(d.Weight))
 	}
-	b.WriteString("\n(可用 read 精读任一前置概念，或 explore_concept(action=\"path\") 获取完整递进链)")
+	b.WriteString("\n(可用 read 精读任一前置概念，或 read(concept=..., action=\"path\") 获取完整递进链)")
 	b.WriteString("\n(证据来源：共现/教学顺序/代码依赖=确定；LLM推断=可能幻觉)")
 	return b.String()
 }
@@ -909,7 +909,7 @@ func (s *readService) runConceptEditions(ctx context.Context, repo RepoRow, user
 		if len(rows) == 1 {
 			b.WriteString("This concept exists in only ONE edition row — no cross-edition divergence to compare.")
 		} else {
-			b.WriteString("This concept was not found in any edition row (check the concept name via explore_concept action=\"details\").")
+			b.WriteString("This concept was not found in any edition row (check the concept name via read(concept=..., action=\"details\")).")
 		}
 	} else {
 		fmt.Fprintf(&b, "Editions found: %d\n\n", len(rows))
@@ -944,7 +944,7 @@ func (s *readService) runConceptEditions(ctx context.Context, repo RepoRow, user
 			}
 			b.WriteString("\n")
 		}
-		b.WriteString("(Diff lines are truncated; use explore_concept action=\"details\" with \"owner/repo@edition\" for the full package of a specific edition.)")
+		b.WriteString("(Diff lines are truncated; use read(concept=..., action=\"details\") with \"owner/repo@edition\" for the full package of a specific edition.)")
 	}
 
 	s.recordTelemetry(ctx, CallLogEntry{

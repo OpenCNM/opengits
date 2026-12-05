@@ -108,7 +108,7 @@ export function formatCrossRepoConceptSearch(
   globalConceptsById: Map<string, { canonicalName: string; aliases: string[] }>
 ): string {
   if (hits.length === 0) {
-    return `🔍 跨仓概念检索 "${query}"：书架内无匹配概念。可尝试 list_resources 查看可用教程，或用 search(mode='concept') 做全文检索。`;
+    return `🔍 跨仓概念检索 "${query}"：书架内无匹配概念。可尝试 browse 查看可用教程，或用 search(filter='concept') 做全文检索。`;
   }
 
   const grouped = new Map<string, CrossRepoConceptHit[]>();
@@ -150,7 +150,7 @@ export function formatCrossRepoConceptSearch(
     }
   }
 
-  text += `\n(对任一命中调用 explore_concept(action='details', concept=..., repository=...) 深入，read(target=Address, repository=...) 精读原文)`;
+  text += `\n(对任一命中调用 read(concept=..., action="details", repository=...) 深入，read(target=Address, repository=...) 精读原文)`;
   return text;
 }
 
@@ -238,7 +238,7 @@ function formatBookshelfRepoRef(repo: BookshelfRepo): string {
 
 export function formatRecommendTutorial(description: string, ranked: RepoCoverageScore[]): string {
   if (ranked.length === 0) {
-    return `🎓 教程推荐：书架内无教程覆盖项目描述「${description}」中的概念。可尝试 list_resources 查看可用教程，或用更通用的技术词重试。`;
+    return `🎓 教程推荐：书架内无教程覆盖项目描述「${description}」中的概念。可尝试 browse 查看可用教程，或用更通用的技术词重试。`;
   }
   let text = `🎓 教程推荐（按概念覆盖度排序，项目描述: "${description}"）\n\n`;
   ranked.forEach((r, i) => {
@@ -252,7 +252,7 @@ export function formatRecommendTutorial(description: string, ranked: RepoCoverag
     if (r.matchedConcepts.length > 12) text += `...（另有 ${r.matchedConcepts.length - 12} 个）\n`;
     text += `\n`;
   });
-  text += `(对推荐教程调用 explore_concept(action='course_map') 看结构，read(target=Address, repository=...) 精读覆盖概念)`;
+  text += `(对推荐教程调用 browse(view="course_map") 看结构，read(target=Address, repository=...) 精读覆盖概念)`;
   return text;
 }
 
@@ -286,7 +286,7 @@ export async function findSkillCoverageAcrossBookshelf(userId: string, skill: st
 
 export function formatSkillCoverage(skill: string, hits: SkillCoverageHit[]): string {
   if (hits.length === 0) {
-    return `📊 技能覆盖「${skill}」：书架内无教程覆盖该技能。可尝试 search(mode='concept') 查相关概念，或 list_resources 看可用教程。`;
+    return `📊 技能覆盖「${skill}」：书架内无教程覆盖该技能。可尝试 search(filter='concept') 查相关概念，或 browse 看可用教程。`;
   }
   const sorted = hits.slice().sort((a, b) => b.prereqCount - a.prereqCount);
   let text = `📊 技能覆盖「${skill}」（${hits.length} 仓覆盖）\n\n`;
@@ -296,6 +296,6 @@ export function formatSkillCoverage(skill: string, hits: SkillCoverageHit[]): st
     if (h.address) text += ` [Address: ${h.address}]`;
     text += `\n`;
   }
-  text += `\n(对覆盖仓调用 explore_concept(action='path') 看完整前置链，read(target=Address, repository=...) 精读)`;
+  text += `\n(对覆盖仓调用 read(concept=..., action="path") 看完整前置链，read(target=Address, repository=...) 精读)`;
   return text;
 }

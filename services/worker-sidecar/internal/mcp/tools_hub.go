@@ -25,6 +25,10 @@ const (
 	hubListResourcesFullMaxRepos  = 25
 	hubListResourcesMaxEntries    = 60
 	hubCompactSummaryMaxRunes     = 100
+	hubListTopicsLimit            = 5
+	hubSkillCoverageTaxonomyTake  = 200
+	thematicEditionPrefix         = "ed_fq_"
+	thematicIntentMode            = "thematic_slice"
 )
 
 type ScopeGroup struct {
@@ -33,8 +37,18 @@ type ScopeGroup struct {
 	Rows      []BookshelfRepoRow
 }
 
+func isThematicSliceEdition(edition string, repoProfile json.RawMessage) bool {
+	return strings.HasPrefix(edition, thematicEditionPrefix) ||
+		getProfileString(repoProfile, "intentMode", "") == thematicIntentMode
+}
+
 func scopeGroupKey(r BookshelfRepoRow) string {
-	return strings.ToLower(r.Owner) + "/" + strings.ToLower(r.Repo) + "@" + r.Branch
+	base := strings.ToLower(r.Owner) + "/" + strings.ToLower(r.Repo) + "@" + r.Branch
+	// Preserve distinct keys for thematic slices so orthogonal custom topics stay independently searchable.
+	if isThematicSliceEdition(r.Edition, r.RepoProfile) {
+		return base + "#" + r.Edition
+	}
+	return base
 }
 
 func foldScopeRows(rows []BookshelfRepoRow) []ScopeGroup {
@@ -166,7 +180,10 @@ func formatCompactRepoLine(r BookshelfRepoRow) string {
 		metaParts = append(metaParts, strings.TrimPrefix(ts, "Tech Stack: "))
 	}
 	repoRef := formatBookshelfRepoRef(r)
-	summary := getProfileString(r.RepoProfile, "description", "")
+	summary := storeutil.ExtractRepositorySummary(r.RepoProfile, r.ReviewLlm, "")
+	if summary == "" {
+		summary = getProfileString(r.RepoProfile, "description", "")
+	}
 	if summary == "" && len(r.BestUsedFor) > 0 {
 		summary = r.BestUsedFor[0]
 	}
@@ -395,11 +412,22 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 		}
 		if qFilter != "" {
 			displayName := strings.ToLower(resolveRepoDisplayName(r.Owner, r.Repo, r.RepoProfile))
+			isWeb := isWebDocRepo(r.Repo, r.RepoProfile)
+			focusSummary := storeutil.ExtractRepositorySummary(r.RepoProfile, r.ReviewLlm, "")
+			chapters := extractTeachingChapters(r.NavTree)
 			matchName := strings.Contains(displayName, qFilter) ||
 				strings.Contains(strings.ToLower(r.Owner+"/"+r.Repo), qFilter) ||
 				strings.Contains(strings.ToLower(r.Edition), qFilter) ||
 				strings.Contains(strings.ToLower(deriveRepoEditionLabel(r.RepoRow)), qFilter)
-			matchDesc := strings.Contains(strings.ToLower(getProfileString(r.RepoProfile, "description", "")), qFilter)
+			matchDesc := strings.Contains(strings.ToLower(getProfileString(r.RepoProfile, "description", "")), qFilter) ||
+				strings.Contains(strings.ToLower(focusSummary), qFilter)
+			matchTopics := false
+			for _, ch := range chapters {
+				if strings.Contains(strings.ToLower(ch.Title), qFilter) {
+					matchTopics = true
+					break
+				}
+			}
 			matchTags := false
 			for _, t := range r.Tags {
 				if strings.Contains(strings.ToLower(t), qFilter) {
@@ -409,8 +437,8 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 			}
 			matchBest := false
 			bestUsed := r.BestUsedFor
-			if len(bestUsed) == 0 {
-				bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWebDocRepo(r.Repo, r.RepoProfile))
+			if len(bestUsed) == 0 && focusSummary == "" && len(chapters) == 0 {
+				bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWeb)
 			}
 			for _, bu := range bestUsed {
 				if strings.Contains(strings.ToLower(bu), qFilter) {
@@ -418,7 +446,7 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 					break
 				}
 			}
-			if !matchName && !matchDesc && !matchTags && !matchBest {
+			if !matchName && !matchDesc && !matchTopics && !matchTags && !matchBest {
 				continue
 			}
 		}
@@ -475,9 +503,23 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 		if ts := formatTechStack(r.RepoProfile); ts != "" {
 			b.WriteString("- " + ts + "\n")
 		}
+		focus := storeutil.ExtractRepositorySummary(r.RepoProfile, r.ReviewLlm, "")
+		if focus != "" {
+			fmt.Fprintf(&b, "- Focus: %s\n", focus)
+		}
+		topicTitles := extractTopicTitles(extractTeachingChapters(r.NavTree), hubListTopicsLimit)
+		if len(topicTitles) > 0 {
+			fmt.Fprintf(&b, "- Topics: %s\n", strings.Join(topicTitles, " | "))
+		}
 		bestUsed := r.BestUsedFor
-		if len(bestUsed) == 0 {
-			bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWeb)
+		hasContext := focus != "" || len(topicTitles) > 0
+		// Suppress generic template boilerplate once discriminative focus or topic headings exist.
+		if isGenericBestUsedFor(bestUsed, displayName, r.Owner, r.Repo, isWeb) {
+			if hasContext {
+				bestUsed = nil
+			} else if len(bestUsed) == 0 {
+				bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWeb)
+			}
 		}
 		if len(bestUsed) > 0 {
 			b.WriteString("- Best Used For:\n")
@@ -550,72 +592,224 @@ func (s *readService) runHubExploreConcept(ctx context.Context, userID, clientNa
 	return s.runExploreConcept(ctx, resolved, userID, clientName, args)
 }
 
+type skillCovHit struct {
+	repoRef      string
+	canonicalRef string
+	conceptName  string
+	category     string
+	address      string
+	prereqCount  int
+}
+
+func formatSkillDepth(prereqCount int) string {
+	if prereqCount > 0 {
+		return fmt.Sprintf("%d 个前置概念", prereqCount)
+	}
+	return "入门级（无前置）"
+}
+
+func formatBookshelfRepoDisplayRef(r BookshelfRepoRow) string {
+	ref := formatBookshelfRepoRef(r)
+	if lbl := deriveRepoEditionLabel(r.RepoRow); lbl != "" {
+		ref += " (" + lbl + ")"
+	}
+	return ref
+}
+
+func buildSkillCovHit(
+	ctx context.Context,
+	store ReadStore,
+	r BookshelfRepoRow,
+	nodeID, conceptName, category string,
+	docPath, headingPath *string,
+) skillCovHit {
+	memberIDs, _ := store.CanonicalMemberIDs(ctx, r.ID, nodeID)
+	edges, _ := store.ConceptDependencyEdges(ctx, r.ID, memberIDs)
+	addr := ""
+	if docPath != nil && headingPath != nil && *docPath != "" && *headingPath != "" {
+		addr = buildCleanSectionAddress(*docPath, *headingPath)
+	}
+	return skillCovHit{
+		repoRef:      formatBookshelfRepoDisplayRef(r),
+		canonicalRef: strings.ToLower(formatBookshelfRepoRef(r)),
+		conceptName:  conceptName,
+		category:     category,
+		address:      addr,
+		prereqCount:  len(edges),
+	}
+}
+
+func scoreTaxonomyMatch(n TaxonomyNode, kwLower, normKw string) int {
+	nameLower := strings.ToLower(n.ConceptName)
+	if nameLower == kwLower {
+		return 3
+	}
+	if n.CanonicalName != nil && strings.ToLower(*n.CanonicalName) == kwLower {
+		return 3
+	}
+	if n.CanonicalKey != nil {
+		ckLower := strings.ToLower(*n.CanonicalKey)
+		if ckLower == kwLower || (normKw != "" && ckLower == normKw) {
+			return 3
+		}
+	}
+	if strings.HasPrefix(nameLower, kwLower) || (n.CanonicalName != nil && strings.HasPrefix(strings.ToLower(*n.CanonicalName), kwLower)) {
+		return 2
+	}
+	if strings.Contains(nameLower, kwLower) ||
+		(n.CanonicalName != nil && strings.Contains(strings.ToLower(*n.CanonicalName), kwLower)) ||
+		(n.CanonicalKey != nil && (strings.Contains(strings.ToLower(*n.CanonicalKey), kwLower) ||
+			(normKw != "" && strings.Contains(strings.ToLower(*n.CanonicalKey), normKw)))) {
+		return 1
+	}
+	return 0
+}
+
+func matchTaxonomyNode(nodes []TaxonomyNode, kw string) (TaxonomyNode, bool) {
+	kwLower := strings.ToLower(strings.TrimSpace(kw))
+	if kwLower == "" {
+		return TaxonomyNode{}, false
+	}
+	normKw := normalizeHeadingKey(kwLower)
+	bestScore := 0
+	var best TaxonomyNode
+	for _, n := range nodes {
+		score := scoreTaxonomyMatch(n, kwLower, normKw)
+		if score > bestScore {
+			bestScore = score
+			best = n
+			if bestScore == 3 {
+				return best, true
+			}
+		}
+	}
+	return best, bestScore > 0
+}
+
 func (s *readService) runHubSkillCoverage(ctx context.Context, userID, skill string) readResult {
 	trimmed := strings.TrimSpace(skill)
 	if trimmed == "" {
-		return readResult{Text: "📊 技能覆盖：请指定要检索的技能或概念名称（例如 explore_concept(action='coverage', concept='React')）。"}
+		return readResult{Text: `📊 技能覆盖：请指定要检索的技能或概念名称（例如 browse(view="coverage", query="React")）。`}
 	}
 	repos, err := s.store.ListUserBookshelfRepos(ctx, userID)
 	if err == nil {
 		repos = excludeTranslatedBookshelfRepos(repos)
 	}
 	if err != nil || len(repos) == 0 {
-		return readResult{Text: fmt.Sprintf("📊 技能覆盖「%s」：书架内无教程覆盖该技能。可尝试 search(mode='concept') 查相关概念，或 list_resources 看可用教程。", trimmed)}
+		return readResult{Text: fmt.Sprintf("📊 技能覆盖「%s」：书架内无教程覆盖该技能。可尝试 search(filter='concept') 查相关概念，或 browse 看可用教程。", trimmed)}
 	}
 
-	type covHit struct {
-		repoRef     string
-		conceptName string
-		category    string
-		address     string
-		prereqCount int
+	keywords := extractKeywords(trimmed)
+	if len(keywords) < 2 {
+		var hits []skillCovHit
+		seenRefs := make(map[string]bool, len(repos))
+		for _, r := range repos {
+			node, resolveErr := s.store.ResolveConceptNode(ctx, r.ID, trimmed)
+			if resolveErr != nil || node == nil {
+				continue
+			}
+			hit := buildSkillCovHit(ctx, s.store, r, node.ID, node.ConceptName, node.Category, node.DocumentPath, node.HeadingPath)
+			if seenRefs[hit.canonicalRef] {
+				continue
+			}
+			seenRefs[hit.canonicalRef] = true
+			hits = append(hits, hit)
+		}
+		if len(hits) > 0 {
+			sort.SliceStable(hits, func(i, j int) bool {
+				return hits[i].prereqCount > hits[j].prereqCount
+			})
+			var b strings.Builder
+			fmt.Fprintf(&b, "📊 技能覆盖「%s」（%d 仓覆盖）\n\n", trimmed, len(hits))
+			for _, h := range hits {
+				fmt.Fprintf(&b, "- %s: %s (%s) — 深度: %s", h.repoRef, h.conceptName, h.category, formatSkillDepth(h.prereqCount))
+				if h.address != "" {
+					fmt.Fprintf(&b, " [Address: %s]", h.address)
+				}
+				b.WriteString("\n")
+			}
+			b.WriteString("\n(对覆盖仓调用 read(concept=..., action=\"path\") 看完整前置链，read(target=Address, repository=...) 精读)")
+			return readResult{Text: b.String()}
+		}
 	}
 
-	var hits []covHit
+	return s.renderMultiKeywordSkillCoverage(ctx, trimmed, keywords, repos)
+}
+
+func (s *readService) renderMultiKeywordSkillCoverage(
+	ctx context.Context,
+	trimmed string,
+	keywords []string,
+	repos []BookshelfRepoRow,
+) readResult {
+	if len(keywords) == 0 {
+		keywords = []string{strings.ToLower(trimmed)}
+	}
+	taxByRepoID := make(map[string][]TaxonomyNode, len(repos))
 	for _, r := range repos {
-		node, err := s.store.ResolveConceptNode(ctx, r.ID, trimmed)
-		if err != nil || node == nil {
+		tax, _ := s.store.TaxonomyNodes(ctx, r.ID, hubSkillCoverageTaxonomyTake)
+		taxByRepoID[r.ID] = tax
+	}
+
+	type kwCoverage struct {
+		keyword string
+		hits    []skillCovHit
+	}
+	var covered []kwCoverage
+	var gaps []string
+
+	for _, kw := range keywords {
+		seenRefs := make(map[string]bool)
+		var kwHits []skillCovHit
+		for _, r := range repos {
+			node, ok := matchTaxonomyNode(taxByRepoID[r.ID], kw)
+			if !ok {
+				continue
+			}
+			hit := buildSkillCovHit(ctx, s.store, r, node.ID, node.ConceptName, node.Category, node.DocumentPath, node.HeadingPath)
+			if seenRefs[hit.canonicalRef] {
+				continue
+			}
+			seenRefs[hit.canonicalRef] = true
+			kwHits = append(kwHits, hit)
+		}
+		if len(kwHits) == 0 {
+			gaps = append(gaps, kw)
 			continue
 		}
-		memberIDs, _ := s.store.CanonicalMemberIDs(ctx, r.ID, node.ID)
-		edges, _ := s.store.ConceptDependencyEdges(ctx, r.ID, memberIDs)
-		addr := ""
-		if node.DocumentPath != nil && node.HeadingPath != nil && *node.DocumentPath != "" && *node.HeadingPath != "" {
-			addr = buildCleanSectionAddress(*node.DocumentPath, *node.HeadingPath)
-		}
-		ref := formatBookshelfRepoRef(r)
-		if lbl := deriveRepoEditionLabel(r.RepoRow); lbl != "" {
-			ref += " (" + lbl + ")"
-		}
-		hits = append(hits, covHit{
-			repoRef:     ref,
-			conceptName: node.ConceptName, category: node.Category,
-			address: addr, prereqCount: len(edges),
+		sort.SliceStable(kwHits, func(i, j int) bool {
+			if kwHits[i].prereqCount != kwHits[j].prereqCount {
+				return kwHits[i].prereqCount > kwHits[j].prereqCount
+			}
+			return kwHits[i].canonicalRef < kwHits[j].canonicalRef
 		})
+		covered = append(covered, kwCoverage{keyword: kw, hits: kwHits})
 	}
-
-	if len(hits) == 0 {
-		return readResult{Text: fmt.Sprintf("📊 技能覆盖「%s」：书架内无教程覆盖该技能。可尝试 search(mode='concept') 查相关概念，或 list_resources 看可用教程。", trimmed)}
-	}
-
-	sort.SliceStable(hits, func(i, j int) bool {
-		return hits[i].prereqCount > hits[j].prereqCount
-	})
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "📊 技能覆盖「%s」（%d 仓覆盖）\n\n", trimmed, len(hits))
-	for _, h := range hits {
-		depthLabel := "入门级（无前置）"
-		if h.prereqCount > 0 {
-			depthLabel = fmt.Sprintf("%d 个前置概念", h.prereqCount)
-		}
-		fmt.Fprintf(&b, "- %s: %s (%s) — 深度: %s", h.repoRef, h.conceptName, h.category, depthLabel)
-		if h.address != "" {
-			fmt.Fprintf(&b, " [Address: %s]", h.address)
+	fmt.Fprintf(&b, "📊 技能覆盖矩阵「%s」（覆盖 %d/%d 项技能）\n\n", trimmed, len(covered), len(keywords))
+	if len(covered) > 0 {
+		fmt.Fprintf(&b, "### ✅ 已覆盖技能 (%d)\n", len(covered))
+		for _, c := range covered {
+			fmt.Fprintf(&b, "- **%s**（%d 仓覆盖）:\n", c.keyword, len(c.hits))
+			for _, h := range c.hits {
+				fmt.Fprintf(&b, "  • %s: %s (%s) — 深度: %s", h.repoRef, h.conceptName, h.category, formatSkillDepth(h.prereqCount))
+				if h.address != "" {
+					fmt.Fprintf(&b, " [Address: %s]", h.address)
+				}
+				b.WriteString("\n")
+			}
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n(对覆盖仓调用 explore_concept(action='path') 看完整前置链，read(target=Address, repository=...) 精读)")
+	if len(gaps) > 0 {
+		fmt.Fprintf(&b, "### ⚠️ 书架盲区 (%d)\n", len(gaps))
+		for _, g := range gaps {
+			fmt.Fprintf(&b, "- **%s**: 当前书架内无教程覆盖该技能。可尝试 `search(filter=\"concept\", query=%q)` 或 `browse` 查看可用教程。\n", g, g)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(`(对覆盖仓调用 read(concept=..., action="path") 看完整前置链，read(target=Address, repository=...) 精读)`)
 	return readResult{Text: b.String()}
 }
 
@@ -633,12 +827,12 @@ func (s *readService) runHubRecommend(ctx context.Context, userID, clientName, d
 		repos = excludeTranslatedBookshelfRepos(repos)
 	}
 	if err != nil || len(repos) == 0 {
-		return readResult{Text: fmt.Sprintf("🎓 教程推荐：书架内无教程覆盖项目描述「%s」中的概念。可尝试 list_resources 查看可用教程，或用更通用的技术词重试。", desc)}
+		return readResult{Text: fmt.Sprintf("🎓 教程推荐：书架内无教程覆盖项目描述「%s」中的概念。可尝试 browse 查看可用教程，或用更通用的技术词重试。", desc)}
 	}
 
 	keywords := extractKeywords(desc)
 	if len(keywords) == 0 {
-		return readResult{Text: fmt.Sprintf("🎓 教程推荐：书架内无教程覆盖项目描述「%s」中的概念。可尝试 list_resources 查看可用教程，或用更通用的技术词重试。", desc)}
+		return readResult{Text: fmt.Sprintf("🎓 教程推荐：书架内无教程覆盖项目描述「%s」中的概念。可尝试 browse 查看可用教程，或用更通用的技术词重试。", desc)}
 	}
 
 	type recScore struct {
@@ -674,19 +868,15 @@ func (s *readService) runHubRecommend(ctx context.Context, userID, clientName, d
 			continue
 		}
 		score := float64(len(matched)) / float64(len(tax))
-		ref := formatBookshelfRepoRef(r)
-		if lbl := deriveRepoEditionLabel(r.RepoRow); lbl != "" {
-			ref += " (" + lbl + ")"
-		}
 		ranked = append(ranked, recScore{
-			repoRef: ref,
-			score: score, totalConcepts: len(tax),
+			repoRef: formatBookshelfRepoDisplayRef(r),
+			score:   score, totalConcepts: len(tax),
 			matchedConcepts: matched,
 		})
 	}
 
 	if len(ranked) == 0 {
-		return readResult{Text: fmt.Sprintf("🎓 教程推荐：书架内无教程覆盖项目描述「%s」中的概念。可尝试 list_resources 查看可用教程，或用更通用的技术词重试。", desc)}
+		return readResult{Text: fmt.Sprintf("🎓 教程推荐：书架内无教程覆盖项目描述「%s」中的概念。可尝试 browse 查看可用教程，或用更通用的技术词重试。", desc)}
 	}
 
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -712,7 +902,7 @@ func (s *readService) runHubRecommend(ctx context.Context, userID, clientName, d
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("(对推荐教程调用 explore_concept(action='course_map') 看结构，read(target=Address, repository=...) 精读覆盖概念)")
+	b.WriteString(`(对推荐教程调用 browse(view="course_map") 看结构，read(target=Address, repository=...) 精读覆盖概念)`)
 	return readResult{Text: b.String()}
 }
 
@@ -840,6 +1030,35 @@ func extractTeachingChapters(navTree json.RawMessage) []chapterLite {
 		}
 	}
 	return chapters
+}
+
+func extractTopicTitles(chapters []chapterLite, limit int) []string {
+	var titles []string
+	for _, ch := range chapters {
+		if t := strings.TrimSpace(ch.Title); t != "" {
+			titles = append(titles, t)
+			if limit > 0 && len(titles) >= limit {
+				break
+			}
+		}
+	}
+	return titles
+}
+
+func isGenericBestUsedFor(items []string, displayName, owner, repo string, isWeb bool) bool {
+	if len(items) == 0 {
+		return true
+	}
+	tmpl := defaultBestUsedFor(displayName, owner, repo, isWeb)
+	if len(items) != len(tmpl) {
+		return false
+	}
+	for i := range items {
+		if strings.TrimSpace(items[i]) != tmpl[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func limitChapters(chs []chapterLite, n int) []chapterLite {

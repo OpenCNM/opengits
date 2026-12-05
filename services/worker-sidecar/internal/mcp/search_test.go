@@ -346,7 +346,7 @@ func TestNativeSearchDependencyHintInjection(t *testing.T) {
 	assert.Contains(t, text, "⚡ 依赖提示 (Prerequisite Hint)")
 	assert.Contains(t, text, "- 理解「deploy」建议先掌握:")
 	assert.Contains(t, text, "• 基础概念 (principle) [来源:教学顺序(确定) · w0.90]")
-	assert.Contains(t, text, "(可用 read 精读任一前置概念，或 explore_concept(action=\"path\") 获取完整递进链)")
+	assert.Contains(t, text, "(可用 read 精读任一前置概念，或 read(concept=..., action=\"path\") 获取完整递进链)")
 	assert.Contains(t, text, "(证据来源：共现/教学顺序/代码依赖=确定；LLM推断=可能幻觉)")
 }
 
@@ -422,7 +422,7 @@ func TestNativeBreakingChangesTemplates(t *testing.T) {
 		resp3, body3 := callRead(t, ts2, "/api/mcp/octo/kit", "check_breaking_changes", `{"query":"nothing"}`)
 		defer resp3.Body.Close()
 		text3, _ := parseResultText(t, body3)
-		assert.Equal(t, `No explicit breaking changes found for "nothing" in octo/kit.`, text3)
+		assert.Equal(t, `No explicit breaking changes or gotchas found for "nothing" in octo/kit. Try search(query="nothing") for general docs.`, text3)
 	})
 }
 
@@ -506,3 +506,190 @@ func TestLoadRSGArtifact_LRUCache(t *testing.T) {
 }
 
 func timeNowUTC() time.Time { return time.Now().UTC() }
+
+type gotchaContentTypeStore struct {
+	*readFakeStore
+	chunkTypes map[string]string
+	reqs       []SearchChunksRequest
+}
+
+func (s *gotchaContentTypeStore) SearchChunks(ctx context.Context, req SearchChunksRequest) ([]SearchChunkHit, error) {
+	s.mu.Lock()
+	s.reqs = append(s.reqs, req)
+	s.mu.Unlock()
+
+	hits, err := s.readFakeStore.SearchChunks(ctx, req)
+	if err != nil || len(req.ContentTypes) == 0 {
+		return hits, err
+	}
+	allowed := make(map[string]bool, len(req.ContentTypes))
+	for _, ct := range req.ContentTypes {
+		allowed[ct] = true
+	}
+	filtered := make([]SearchChunkHit, 0, len(hits))
+	for _, h := range hits {
+		if allowed[s.chunkTypes[h.ChunkID]] {
+			filtered = append(filtered, h)
+		}
+	}
+	return filtered, nil
+}
+
+func TestHasGotchaSignalAndFilters(t *testing.T) {
+	t.Run("hasGotchaSignal detects admonitions and risk terms while rejecting generic intro", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			title   string
+			heading string
+			text    string
+			want    bool
+		}{
+			{name: "warning admonition", text: "> [!WARNING]\n> Do not mutate state.", want: true},
+			{name: "caution admonition", text: "> [!CAUTION]\n> Data loss risk.", want: true},
+			{name: "docusaurus warning", text: ":::warning\nDeprecated option.\n:::", want: true},
+			{name: "english breaking keyword in heading", heading: "v2 Breaking Changes", text: "API signature changed.", want: true},
+			{name: "english anti-pattern keyword", text: "This is an anti-pattern in concurrent code.", want: true},
+			{name: "english pitfall and caveat", title: "Common Pitfalls", text: "Watch out for this caveat.", want: true},
+			{name: "chinese risk keywords", heading: "常见踩坑与避坑指南", text: "注意不兼容变更。", want: true},
+			{name: "chinese caution keywords", text: "破坏性变更需慎用。", want: true},
+			{name: "generic intro prose returns false", title: "Getting Started", heading: "Overview", text: "Welcome to this fast framework for building APIs.", want: false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assert.Equal(t, tt.want, hasGotchaSignal(tt.title, tt.heading, tt.text))
+			})
+		}
+	})
+
+	t.Run("filterGotcha helpers keep signaled hits and drop intro prose", func(t *testing.T) {
+		proseHit := LocatorHit{ID: "p1", Title: "Introduction", Heading: str("Quick Start"), Snippet: "Install the package and start coding."}
+		gotchaHit := LocatorHit{ID: "g1", Title: "Upgrade Guide", Heading: str("Common Pitfalls"), Snippet: "Avoid synchronous calls."}
+		headingPathHit := LocatorHit{ID: "g2", Title: "Guide", Heading: str("Details"), HeadingPath: str("Guide > 反模式"), Snippet: "Plain text."}
+
+		filteredLoc := filterGotchaLocatorHits([]LocatorHit{proseHit, gotchaHit, headingPathHit})
+		require.Len(t, filteredLoc, 2)
+		assert.Equal(t, []string{"g1", "g2"}, []string{filteredLoc[0].ID, filteredLoc[1].ID})
+
+		filteredFan := filterGotchaFanoutHits([]FanoutLocatorHit{
+			{LocatorHit: proseHit, Owner: "octo", Repo: "kit"},
+			{LocatorHit: gotchaHit, Owner: "octo", Repo: "kit"},
+		})
+		require.Len(t, filteredFan, 1)
+		assert.Equal(t, "g1", filteredFan[0].ID)
+
+		filteredChunks := filterGotchaChunkResults([]ChunkSearchResult{
+			{ID: "c-prose", Title: "Intro", Heading: str("Welcome"), Content: "Generic overview text."},
+			{ID: "c-warn", Title: "Notes", Heading: str("Config"), Content: ":::warning\nOld flag is deprecated.\n:::"},
+		})
+		require.Len(t, filteredChunks, 1)
+		assert.Equal(t, "c-warn", filteredChunks[0].ID)
+	})
+}
+
+func TestRunBreakingChangesTwoStageAndFailClosed(t *testing.T) {
+	tests := []struct {
+		name              string
+		detail            string
+		query             string
+		chunks            []rawChunkRow
+		chunkTypes        map[string]string
+		wantReqCount      int
+		wantFirstTypes    []string
+		wantContains      []string
+		wantNotContains   []string
+		wantFailClosedMsg bool
+	}{
+		{
+			name:   "step 1 warning contentType hit skips fallback and uses clean query",
+			detail: "locator",
+			query:  "async headers",
+			chunks: []rawChunkRow{
+				{ChunkID: "intro", DocID: "doc-1", Heading: str("Overview"), Content: str("async headers introduction and basic usage"), Title: str("Intro"), Path: str("README.md")},
+				{ChunkID: "warn", DocID: "doc-2", Heading: str("Async Headers Caution"), Content: str("> [!WARNING]\n> async headers must be awaited in v15"), Title: str("Guide"), Path: str("docs/guide.md")},
+			},
+			chunkTypes:      map[string]string{"intro": "prose", "warn": "warning"},
+			wantReqCount:    1,
+			wantFirstTypes:  []string{"warning"},
+			wantContains:    []string{"Async Headers Caution", "docs/guide.md"},
+			wantNotContains: []string{"README.md"},
+		},
+		{
+			name:   "step 2 structured gate fallback filters out generic intro prose in locator mode",
+			detail: "locator",
+			query:  "router",
+			chunks: []rawChunkRow{
+				{ChunkID: "intro", DocID: "doc-1", Heading: str("Router Overview"), Content: str("router quick start guide for beginners"), Title: str("Getting Started"), Path: str("README.md")},
+				{ChunkID: "gotcha", DocID: "doc-2", Heading: str("Router Pitfalls"), Content: str("router caveat: do not mutate route params directly"), Title: str("Guide"), Path: str("docs/guide.md")},
+			},
+			chunkTypes:      map[string]string{"intro": "prose", "gotcha": "prose"},
+			wantReqCount:    2,
+			wantFirstTypes:  []string{"warning"},
+			wantContains:    []string{"Router Pitfalls", "docs/guide.md"},
+			wantNotContains: []string{"Router Overview", "README.md"},
+		},
+		{
+			name:   "step 2 structured gate fallback filters chunks in full detail mode",
+			detail: "full",
+			query:  "router",
+			chunks: []rawChunkRow{
+				{ChunkID: "intro", DocID: "doc-1", Heading: str("Router Overview"), Content: str("router quick start guide for beginners"), Title: str("Getting Started"), Path: str("README.md")},
+				{ChunkID: "gotcha", DocID: "doc-2", Heading: str("Router Migration"), Content: str("router deprecated v1 hook removed in v2"), Title: str("Guide"), Path: str("docs/guide.md")},
+			},
+			chunkTypes:      map[string]string{"intro": "prose", "gotcha": "prose"},
+			wantReqCount:    2,
+			wantFirstTypes:  []string{"warning"},
+			wantContains:    []string{"🚨 Breaking Changes in octo/kit:", "Router Migration", "router deprecated v1 hook"},
+			wantNotContains: []string{"Router Overview", "quick start guide"},
+		},
+		{
+			name:   "fails closed when no warning type and no gotcha signal match",
+			detail: "locator",
+			query:  "React",
+			chunks: []rawChunkRow{
+				{ChunkID: "intro", DocID: "doc-1", Heading: str("Welcome to React"), Content: str("React is a library for building user interfaces."), Title: str("Intro"), Path: str("README.md")},
+			},
+			chunkTypes:        map[string]string{"intro": "prose"},
+			wantReqCount:      2,
+			wantFirstTypes:    []string{"warning"},
+			wantNotContains:   []string{"Welcome to React", "user interfaces"},
+			wantFailClosedMsg: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := newReadFakeStore()
+			seedAuth(t, base)
+			base.chunksIndex = tt.chunks
+			store := &gotchaContentTypeStore{readFakeStore: base, chunkTypes: tt.chunkTypes}
+			svc := &readService{store: store}
+			resolved := base.resolved["octo/kit"]
+			require.NotNil(t, resolved)
+
+			filter := "gotchas"
+			detail := tt.detail
+			res := svc.runSearch(context.Background(), resolved, "u1", "test-client", searchCallArgs{
+				Query:  &tt.query,
+				Filter: &filter,
+				Detail: &detail,
+			})
+			require.False(t, res.IsError)
+			require.Len(t, store.reqs, tt.wantReqCount)
+			assert.Equal(t, tt.query, store.reqs[0].Query, "must pass clean query without suffix dilution")
+			assert.Equal(t, tt.wantFirstTypes, store.reqs[0].ContentTypes)
+			if tt.wantReqCount > 1 {
+				assert.Equal(t, tt.query, store.reqs[1].Query)
+				assert.Nil(t, store.reqs[1].ContentTypes)
+			}
+			for _, want := range tt.wantContains {
+				assert.Contains(t, res.Text, want)
+			}
+			for _, forbid := range tt.wantNotContains {
+				assert.NotContains(t, res.Text, forbid)
+			}
+			if tt.wantFailClosedMsg {
+				assert.Equal(t, formatGotchaNoResult(tt.query, "octo/kit"), res.Text)
+			}
+		})
+	}
+}

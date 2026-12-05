@@ -31,6 +31,20 @@ describe('mcp-edition-and-symbols', () => {
     expect(branches).toHaveLength(2);
     expect(branches.find((g) => g.key.includes('main'))!.rows).toHaveLength(2);
     expect(branches.find((g) => g.key.includes('v15'))!.rows).toHaveLength(1);
+
+    const thematicRows = [
+      { id: 't1', owner: 'o', repo: 'r', branch: 'main', edition: 'ed_fq_rollout' },
+      { id: 't2', owner: 'o', repo: 'r', branch: 'main', edition: 'ed_fq_workflows' },
+      { id: 't3', owner: 'o', repo: 'r', branch: 'main', edition: 'ed_custom_auth', repoProfile: { intentMode: 'thematic_slice' } },
+      { id: 'f1', owner: 'o', repo: 'r', branch: 'main', edition: '', repoProfile: { intentMode: 'full_repo' } },
+      { id: 'f2', owner: 'o', repo: 'r', branch: 'main', edition: 'ed_deep', repoProfile: { intentMode: 'full_repo' } },
+    ];
+    const thematicGroups = foldScopeRows(thematicRows);
+    expect(thematicGroups).toHaveLength(4);
+    expect(thematicGroups.find((g) => g.preferred.id === 'f1')!.rows).toHaveLength(2);
+    expect(thematicGroups.find((g) => g.preferred.id === 't1')!.key).toBe('o/r@main#ed_fq_rollout');
+    expect(thematicGroups.find((g) => g.preferred.id === 't3')!.key).toBe('o/r@main#ed_custom_auth');
+    expect(buildEditionHint(thematicGroups.filter((g) => g.preferred.id.startsWith('t')))).toBe('');
   });
 
   it('parseHubRef / editionAttribution / buildEditionHint 引用解析与归因指引', () => {

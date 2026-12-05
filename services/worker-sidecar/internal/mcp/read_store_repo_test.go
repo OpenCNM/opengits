@@ -791,3 +791,36 @@ func TestGeneratedRepoLookupSQL_NoHardcodedMain(t *testing.T) {
 		})
 	}
 }
+
+func TestPgxStore_LoadLatestSemanticGraph(t *testing.T) {
+	var _ LatestSemanticGraphLoader = (*pgxStore)(nil)
+
+	tests := []struct {
+		name  string
+		store *pgxStore
+		owner string
+		repo  string
+	}{
+		{
+			name:  "nil pgxStore returns nil without error",
+			store: nil,
+			owner: "acme",
+			repo:  "app",
+		},
+		{
+			name:  "pgxStore without pool returns nil without error",
+			store: &pgxStore{},
+			owner: "acme",
+			repo:  "app",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var loader LatestSemanticGraphLoader = tt.store
+			art, err := loader.LoadLatestSemanticGraph(context.Background(), tt.owner, tt.repo)
+			require.NoError(t, err)
+			assert.Nil(t, art)
+		})
+	}
+}
