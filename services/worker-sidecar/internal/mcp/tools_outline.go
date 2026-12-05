@@ -332,6 +332,23 @@ func RenderOutlineFromResolved(repo RepoRow, docs []DocMeta, taxonomy []taxonomy
 	return b.String()
 }
 
+func isEmptyNavTreeJSON(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed == "" || trimmed == "null" || trimmed == "[]" || trimmed == "{}"
+}
+
+func (s *readService) hydrateNavTreeFromOutline(ctx context.Context, repo *RepoRow, preferOutline bool) {
+	if s == nil || s.store == nil || repo == nil || repo.ID == "" {
+		return
+	}
+	if !preferOutline && !isEmptyNavTreeJSON(repo.NavTree) {
+		return
+	}
+	if outlineInfo, err := s.store.GetActiveOutline(ctx, repo.ID); err == nil && outlineInfo != nil && !isEmptyNavTreeJSON(outlineInfo.NavTree) {
+		repo.NavTree = outlineInfo.NavTree
+	}
+}
+
 func (s *readService) runOutline(ctx context.Context, resolved *ResolvedRepo, userID, clientName, path string) readResult {
 	startTime := time.Now()
 	repo := resolved.Repository
@@ -340,11 +357,7 @@ func (s *readService) runOutline(ctx context.Context, resolved *ResolvedRepo, us
 		return s.runOutlineDocMode(ctx, resolved, userID, clientName, path, startTime)
 	}
 
-	if s.store != nil {
-		if outlineInfo, _ := s.store.GetActiveOutline(ctx, repo.ID); outlineInfo != nil && len(outlineInfo.NavTree) > 0 {
-			repo.NavTree = outlineInfo.NavTree
-		}
-	}
+	s.hydrateNavTreeFromOutline(ctx, &repo, true)
 
 	taxonomy := s.buildConceptTaxonomy(ctx, repo.ID)
 	text := RenderOutlineFromResolved(repo, resolved.Documents, taxonomy)

@@ -183,7 +183,17 @@ func (s *readService) executeScopedHubSearch(
 	userID, searchQuery, rawQuery string,
 	contentTypes []string,
 ) []FanoutLocatorHit {
-	allHits := s.collectScopedHubHits(ctx, targets, userID, searchQuery, rawQuery, contentTypes)
+	return s.executeScopedHubSearchWithOpts(ctx, targets, userID, searchQuery, rawQuery, contentTypes, false)
+}
+
+func (s *readService) executeScopedHubSearchWithOpts(
+	ctx context.Context,
+	targets []ScopeGroup,
+	userID, searchQuery, rawQuery string,
+	contentTypes []string,
+	gotchasOnly bool,
+) []FanoutLocatorHit {
+	allHits := s.collectScopedHubHitsWithOpts(ctx, targets, userID, searchQuery, rawQuery, contentTypes, gotchasOnly)
 	if len(allHits) == 0 {
 		return nil
 	}
@@ -195,6 +205,16 @@ func (s *readService) collectScopedHubHits(
 	targets []ScopeGroup,
 	userID, searchQuery, rawQuery string,
 	contentTypes []string,
+) []FanoutLocatorHit {
+	return s.collectScopedHubHitsWithOpts(ctx, targets, userID, searchQuery, rawQuery, contentTypes, false)
+}
+
+func (s *readService) collectScopedHubHitsWithOpts(
+	ctx context.Context,
+	targets []ScopeGroup,
+	userID, searchQuery, rawQuery string,
+	contentTypes []string,
+	gotchasOnly bool,
 ) []FanoutLocatorHit {
 	if len(targets) == 0 || strings.TrimSpace(searchQuery) == "" {
 		return nil
@@ -223,6 +243,7 @@ func (s *readService) collectScopedHubHits(
 		Query:          searchQuery,
 		RawQuery:       rawQuery,
 		ContentTypes:   contentTypes,
+		GotchasOnly:    gotchasOnly,
 		UserID:         uidPtr,
 		IncludeContent: false,
 	}
@@ -470,12 +491,7 @@ func (s *readService) runHubBreakingChanges(ctx context.Context, userID, clientN
 	}
 
 	groups := foldScopeRows(repos)
-	allHits := s.executeScopedHubSearch(ctx, groups, userID, query, query, gotchaContentTypes)
-	if len(allHits) == 0 {
-		// Fall back to unfiltered search gated by explicit admonition/risk signals when warning chunks are absent.
-		unfiltered := s.collectScopedHubHits(ctx, groups, userID, query, query, nil)
-		allHits = selectDiverseTopHits(filterGotchaFanoutHits(unfiltered), hubSearchTopHitsLimit, hubSearchMaxHitsPerRepo)
-	}
+	allHits := s.executeScopedHubSearchWithOpts(ctx, groups, userID, query, query, nil, true)
 
 	if len(allHits) == 0 {
 		return readResult{

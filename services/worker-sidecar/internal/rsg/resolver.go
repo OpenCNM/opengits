@@ -74,7 +74,7 @@ func (d *LanguageDefinitions) ResolveImportTarget(
 	psr4Aliases []Psr4Alias,
 	tsAliases ...[]TsAlias,
 ) string {
-	return d.resolveImportTarget(importStr, currentFilePath, filePathSet, nil, psr4Aliases, tsAliases...)
+	return d.resolveImportTargetWithCargo(importStr, currentFilePath, filePathSet, nil, nil, psr4Aliases, tsAliases...)
 }
 
 func BuildBasenameIndex(sortedPaths []string) map[string][]string {
@@ -98,6 +98,18 @@ func (d *LanguageDefinitions) resolveImportTarget(
 	psr4Aliases []Psr4Alias,
 	tsAliases ...[]TsAlias,
 ) string {
+	return d.resolveImportTargetWithCargo(importStr, currentFilePath, filePathSet, basenameIdx, nil, psr4Aliases, tsAliases...)
+}
+
+func (d *LanguageDefinitions) resolveImportTargetWithCargo(
+	importStr string,
+	currentFilePath string,
+	filePathSet map[string]bool,
+	basenameIdx map[string][]string,
+	cargoIdx *CargoWorkspaceIndex,
+	psr4Aliases []Psr4Alias,
+	tsAliases ...[]TsAlias,
+) string {
 	var ts []TsAlias
 	for _, group := range tsAliases {
 		ts = append(ts, group...)
@@ -106,11 +118,16 @@ func (d *LanguageDefinitions) resolveImportTarget(
 		return ""
 	}
 
+	normalizedCurrent := strings.ReplaceAll(currentFilePath, "\\", "/")
+	if strings.HasSuffix(strings.ToLower(normalizedCurrent), ".rs") {
+		if resolved, handled := cargoIdx.ResolveRustImport(importStr, normalizedCurrent, filePathSet); handled {
+			return resolved
+		}
+	}
+
 	normalizedImport := strings.ReplaceAll(importStr, "\\", "/")
 	normalizedImport = strings.ReplaceAll(normalizedImport, "::", "/")
 	normalizedImport = strings.TrimSuffix(normalizedImport, "*")
-
-	normalizedCurrent := strings.ReplaceAll(currentFilePath, "\\", "/")
 	currentDir := ""
 	if idx := strings.LastIndex(normalizedCurrent, "/"); idx >= 0 {
 		currentDir = normalizedCurrent[:idx]

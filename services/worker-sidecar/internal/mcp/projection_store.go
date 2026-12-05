@@ -112,7 +112,22 @@ func (ps *ProjectionStore) Set(proj *RepoStructuralProjection) {
 	if ps == nil || proj == nil {
 		return
 	}
-	key := projectionKey(proj.Owner, proj.Repo, proj.Edition)
+	ps.setAtKey(projectionKey(proj.Owner, proj.Repo, proj.Edition), proj)
+}
+
+// SetResolved caches proj under its canonical edition key and, when an omitted edition
+// auto-resolved to a single non-empty edition (e.g. ed_fq_*), also indexes the empty-edition lookup key.
+func (ps *ProjectionStore) SetResolved(proj *RepoStructuralProjection, requestedEdition string) {
+	if ps == nil || proj == nil {
+		return
+	}
+	ps.Set(proj)
+	if strings.TrimSpace(requestedEdition) == "" && strings.TrimSpace(proj.Edition) != "" {
+		ps.setAtKey(projectionKey(proj.Owner, proj.Repo, ""), proj)
+	}
+}
+
+func (ps *ProjectionStore) setAtKey(key string, proj *RepoStructuralProjection) {
 	if proj.BuiltAt.IsZero() {
 		proj.BuiltAt = time.Now()
 	}

@@ -37,17 +37,19 @@ WHERE d."repositoryId" = $1
 LIMIT 1;
 
 -- name: MCPListChunksByDoc :many
-SELECT heading, "headingPath", content, "semVerLabel"
-FROM "DocumentChunk"
-WHERE "documentId" = $1
-ORDER BY id ASC;
+SELECT dc.heading, dc."headingPath", dc.content, dc."semVerLabel"
+FROM "DocumentChunk" dc
+JOIN "Document" d ON (dc."documentId" = d.id OR (dc."contentId" IS NOT NULL AND dc."contentId" = d."contentId"))
+WHERE d.id = sqlc.narg('documentId')::text
+ORDER BY dc."order" ASC NULLS LAST, dc.id ASC;
 
 -- name: MCPListChunkHeadings :many
-SELECT heading, "headingPath", "contentType"
-FROM "DocumentChunk"
-WHERE "documentId" = $1
-ORDER BY id ASC
-LIMIT $2;
+SELECT dc.heading, dc."headingPath", dc."contentType"
+FROM "DocumentChunk" dc
+JOIN "Document" d ON (dc."documentId" = d.id OR (dc."contentId" IS NOT NULL AND dc."contentId" = d."contentId"))
+WHERE d.id = sqlc.narg('documentId')::text
+ORDER BY dc."order" ASC NULLS LAST, dc.id ASC
+LIMIT sqlc.arg('limit')::int;
 
 -- name: MCPGetRepoGitSha :one
 SELECT owner, repo, "gitSha" FROM "Repository" WHERE id = $1;
@@ -273,3 +275,39 @@ FROM jsonb_array_elements(sqlc.arg('entries')::jsonb) AS e;
 UPDATE "Repository" r SET "mcpCallCount" = r."mcpCallCount" + (inc->>'n')::int
 FROM jsonb_array_elements(sqlc.arg('increments')::jsonb) AS inc
 WHERE r.id = inc->>'id';
+
+-- name: MCPListActiveOutlinesByRepoIDs :many
+WITH active_outlines AS (
+  SELECT DISTINCT ON (o."repositoryId") o.id, o."repositoryId", o.mode, o.version
+  FROM "TutorialOutline" o
+  WHERE o."repositoryId" = ANY(sqlc.arg('repositoryIds')::text[])
+    AND o."isActive" = TRUE
+  ORDER BY o."repositoryId", o.version DESC
+)
+SELECT
+  ao."repositoryId",
+  ao.id AS outline_id,
+  ao.mode AS outline_mode,
+  ao.version AS outline_version,
+  c.id AS chapter_id,
+  c."partId" AS part_id,
+  p.title AS part_title,
+  p."teachingOrder" AS part_order,
+  c.title AS chapter_title,
+  c.summary AS chapter_summary,
+  c."chapterType" AS chapter_type,
+  c."moduleName" AS module_name,
+  c."teachingOrder" AS chapter_order,
+  n.id AS node_id,
+  n.title AS node_title,
+  n."nodeType" AS node_type,
+  n."headingPath" AS heading_path,
+  n."documentId" AS document_id,
+  d.path AS doc_path,
+  n."teachingOrder" AS node_order
+FROM active_outlines ao
+JOIN "OutlineChapter" c ON c."outlineId" = ao.id
+LEFT JOIN "OutlinePart" p ON p.id = c."partId"
+LEFT JOIN "OutlineNode" n ON n."chapterId" = c.id
+LEFT JOIN "Document" d ON d.id = n."documentId"
+ORDER BY ao."repositoryId" ASC, c."teachingOrder" ASC, n."teachingOrder" ASC NULLS LAST, c.id ASC, n.id ASC;

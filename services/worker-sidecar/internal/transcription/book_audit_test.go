@@ -507,3 +507,154 @@ func TestEnrichChapterCode_CappedSlotsRankedMenuAndExplanations(t *testing.T) {
 		})
 	}
 }
+
+type fakeReanchorAuditCommitStore struct {
+	*fakeBookAuditCommitStore
+	reanchorErr error
+}
+
+func (f *fakeReanchorAuditCommitStore) ReanchorConceptChunks(_ context.Context, docID string) error {
+	f.note("reanchor:" + docID)
+	return f.reanchorErr
+}
+
+func TestBookAuditUngroundedSourceSelectionGate_TableDriven(t *testing.T) {
+	t.Helper()
+
+	tests := []struct {
+		name           string
+		ingestMode     string
+		ch2Files       []string
+		archiveStubDoc string
+		wantStatus     string
+		wantDefect     bool
+	}{
+		{
+			name:       "100% test files on non-overview chapter emits ungrounded_source_selection and refuses done",
+			ingestMode: "code_only",
+			ch2Files:   []string{"codex-rs/core/src/session/tests.rs", "codex-rs/core/src/connection_manager_tests.rs"},
+			wantStatus: bookAuditStatusFailed,
+			wantDefect: true,
+		},
+		{
+			name:           "<30 LOC stub markdown doc on code_only non-overview chapter emits ungrounded_source_selection and refuses done",
+			ingestMode:     "code_only",
+			ch2Files:       []string{"docs/open-source-fund.md"},
+			archiveStubDoc: "# Open Source Fund\n\nShort announcement.\n",
+			wantStatus:     bookAuditStatusFailed,
+			wantDefect:     true,
+		},
+		{
+			name:           "pure-doc text_only repository never falsely flagged as ungrounded_source_selection",
+			ingestMode:     "text_only",
+			ch2Files:       []string{"docs/open-source-fund.md"},
+			archiveStubDoc: "# Open Source Fund\n\nShort announcement.\n",
+			wantStatus:     bookAuditStatusDone,
+			wantDefect:     false,
+		},
+		{
+			name:       "production source file passes source-relevance gate cleanly",
+			ingestMode: "code_only",
+			ch2Files:   []string{"src/main.ts"},
+			wantStatus: bookAuditStatusDone,
+			wantDefect: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, prep := auditTestPrep(t)
+			sha := *prep.Doc.Repository.GitSha
+			if tt.archiveStubDoc != "" {
+				docPath := filepath.Join(cfg.ArchiveRoot, prep.Doc.Repository.Owner, prep.Doc.Repository.Repo, sha, tt.ch2Files[0])
+				require.NoError(t, os.MkdirAll(filepath.Dir(docPath), 0o755))
+				require.NoError(t, os.WriteFile(docPath, []byte(tt.archiveStubDoc), 0o644))
+			}
+
+			prep.Doc.RepoProfile = map[string]any{
+				"ingestMode": tt.ingestMode,
+				"codeClusters": []map[string]any{
+					{
+						"teachingOrder": 1, "chapterNo": 1, "title": "全景概览", "summary": "s",
+						"files": []string{"README.md"},
+					},
+					{
+						"teachingOrder": 2, "chapterNo": 2, "title": "核心实现", "summary": "s",
+						"files": tt.ch2Files,
+					},
+				},
+			}
+
+			docs := []BookAuditDoc{
+				{ID: "d1", Path: "chapters/01.mdx", Title: "全景概览", Content: "# 全景概览\n\n```ts // src/main.ts#start\nexport function start() {}\n```\n\n```ts // src/main.ts#start\nexport function start() {}\n```\n", GitSha: &sha, UpdatedAt: fixedAuditTime},
+				{ID: "d2", Path: "chapters/02.mdx", Title: "核心实现", Content: "## 核心实现\n\n```ts // src/main.ts#start\nexport function start() {}\n```\n\n```ts // src/main.ts#start\nexport function start() {}\n```\n", GitSha: &sha, UpdatedAt: fixedAuditTime},
+			}
+			filesByPath := map[string][]string{
+				"chapters/01.mdx": {"README.md"},
+				"chapters/02.mdx": tt.ch2Files,
+			}
+			fileLOC := collectAllocatedDocLOCs(cfg, prep, docs, filesByPath)
+			digests, forced, _ := bookAuditHealthCheckWithScope(docs, filesByPath, fileLOC, auditRepoHasProductionCode(prep, filesByPath), len(docs))
+
+			hasDefect := hasUngroundedSourceDefect(forced)
+			assert.Equal(t, tt.wantDefect, hasDefect)
+			if tt.wantDefect {
+				require.Len(t, digests, 2)
+				assert.Contains(t, strings.Join(digests[1].Candidates, ","), bookDefectUngroundedSource)
+			}
+
+			store := &fakeBookAuditCommitStore{swapOK: true}
+			store.docs = docs
+			llm := &codeChapterMockLlm{
+				fn: func(purpose string, _ map[string]any) (LlmTextResult, error) {
+					if purpose == "book_final_audit" {
+						return LlmTextResult{Text: `{"defects":[]}`, FinishReason: "stop"}, nil
+					}
+					t.Fatalf("unexpected llm call %s", purpose)
+					return LlmTextResult{}, nil
+				},
+			}
+
+			status, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: llm}, store, prep, "user-1")
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantStatus, status)
+		})
+	}
+}
+
+func TestCommitAuditedChapter_CallsReanchorConceptChunks(t *testing.T) {
+	t.Helper()
+
+	tests := []struct {
+		name      string
+		dualWrite bool
+		wantOrder []string
+	}{
+		{
+			name:      "standard mode reanchors concepts after swap and legacy cleanup",
+			dualWrite: false,
+			wantOrder: []string{"chunks", "upsert", "attach", "swap", "deleteLegacy", "reanchor:d1"},
+		},
+		{
+			name:      "dual write mode still reanchors concepts after swap",
+			dualWrite: true,
+			wantOrder: []string{"chunks", "upsert", "attach", "swap", "reanchor:d1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, prep := auditTestPrep(t)
+			cfg.ContentDualWrite = tt.dualWrite
+			base := &fakeBookAuditCommitStore{swapOK: true}
+			store := &fakeReanchorAuditCommitStore{fakeBookAuditCommitStore: base}
+			doc := auditBookFixture()[0]
+			patched := "## 修复章\n\n```ts // src/main.ts#start\nexport function start() {}\n```\n"
+
+			swapped, err := commitAuditedChapter(context.Background(), cfg, store, prep, doc, []string{"src/main.ts"}, patched, "user-1", nil)
+			require.NoError(t, err)
+			require.True(t, swapped)
+			assert.Equal(t, tt.wantOrder, store.notes())
+		})
+	}
+}

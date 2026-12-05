@@ -52,8 +52,9 @@ type readFakeStore struct {
 	bookshelfResolved map[string]*ResolvedRepo
 	crossConceptHits  []CrossRepoConceptHit
 	globalConcepts    map[string]GlobalConceptMeta
-	bundleDocs        map[string]bundleDocTestItem
-	activeOutline     *ActiveOutlineInfo
+	bundleDocs           map[string]bundleDocTestItem
+	activeOutline        *ActiveOutlineInfo
+	activeOutlinesByRepo map[string]*ActiveOutlineInfo
 
 	mu           sync.Mutex
 	callLogs     []CallLogEntry
@@ -84,8 +85,9 @@ func newReadFakeStore() *readFakeStore {
 
 		bookshelfRepos:    map[string][]BookshelfRepoRow{},
 		bookshelfResolved: map[string]*ResolvedRepo{},
-		globalConcepts:    map[string]GlobalConceptMeta{},
-		bundleDocs:        map[string]bundleDocTestItem{},
+		globalConcepts:       map[string]GlobalConceptMeta{},
+		bundleDocs:           map[string]bundleDocTestItem{},
+		activeOutlinesByRepo: map[string]*ActiveOutlineInfo{},
 
 		chunkHeadings: map[string][]ChunkHeading{},
 		docConcepts:   map[string][]ConceptNodeLite{},
@@ -276,6 +278,21 @@ func (f *readFakeStore) GetActiveOutline(_ context.Context, _ string) (*ActiveOu
 		return f.activeOutline, nil
 	}
 	return nil, nil
+}
+
+func (f *readFakeStore) ListActiveOutlinesByRepoIDs(_ context.Context, repositoryIDs []string) (map[string]*ActiveOutlineInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(repositoryIDs) == 0 || len(f.activeOutlinesByRepo) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]*ActiveOutlineInfo, len(repositoryIDs))
+	for _, id := range repositoryIDs {
+		if info, ok := f.activeOutlinesByRepo[id]; ok && info != nil {
+			out[id] = info
+		}
+	}
+	return out, nil
 }
 
 func (f *readFakeStore) HasPrivateDocs(_ context.Context, _ string, userID string) bool {
@@ -1101,6 +1118,11 @@ func (f *readFakeStore) SearchChunks(_ context.Context, req SearchChunksRequest)
 		}
 
 		content := deref(r.Content)
+		title := deref(r.Title)
+		path := deref(r.Path)
+		if req.GotchasOnly && !hasGotchaSignal(title, deref(r.Heading), content) && !hasGotchaSignal("", deref(r.HeadingPath), path) {
+			continue
+		}
 		textLen := len([]rune(content))
 		estTokens := int(math.Ceil(float64(textLen) * 0.25))
 		if req.TokenBudget > 0 && cumulativeTokens+estTokens > req.TokenBudget && len(hits) > 0 {
@@ -1108,8 +1130,6 @@ func (f *readFakeStore) SearchChunks(_ context.Context, req SearchChunksRequest)
 		}
 		cumulativeTokens += estTokens
 
-		title := deref(r.Title)
-		path := deref(r.Path)
 		var sim float64 = 0.5
 		if r.FtsRank != nil {
 			sim = *r.FtsRank
@@ -1283,4 +1303,70 @@ func (f *readFakeStore) CountCanonicalMembers(_ context.Context, _, canonicalKey
 		return 1
 	}
 	return count
+}
+
+func TestResolveDocLiveURL_AndOutlineHydration(t *testing.T) {
+	t.Run("resolveDocLiveURL parses array, nested children, and single-object shapes", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			navTree  json.RawMessage
+			docPath  string
+			fallback string
+			want     string
+		}{
+			{
+				name:     "top-level array with nested file matches ignoring .md suffix",
+				navTree:  json.RawMessage(`[{"type":"directory","title":"Hooks","children":[{"type":"file","path":"reference/useState.md","sourceUrl":"https://react.dev/reference/react/useState"}]}]`),
+				docPath:  "reference/useState",
+				fallback: "https://react.dev",
+				want:     "https://react.dev/reference/react/useState",
+			},
+			{
+				name:     "single root object still resolves",
+				navTree:  json.RawMessage(`{"title":"Root","children":[{"path":"docs/intro.mdx","sourceUrl":"https://docs.example.com/intro"}]}`),
+				docPath:  "/docs/intro.md",
+				fallback: "https://docs.example.com",
+				want:     "https://docs.example.com/intro",
+			},
+			{
+				name:     "null or empty navTree returns fallback root URL",
+				navTree:  json.RawMessage(`null`),
+				docPath:  "docs/intro.md",
+				fallback: "https://docs.example.com",
+				want:     "https://docs.example.com",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assert.Equal(t, tt.want, resolveDocLiveURL(tt.navTree, tt.docPath, tt.fallback))
+			})
+		}
+	})
+
+	t.Run("runRead hydrates empty NavTree from GetActiveOutline for web-docs", func(t *testing.T) {
+		store := newReadFakeStore()
+		seedAuth(t, store)
+		res := store.resolved["octo/kit"]
+		res.Repository.Owner = "web-docs"
+		res.Repository.Category = "Web Docs"
+		res.Repository.NavTree = nil
+		res.Repository.RepoProfile = json.RawMessage(`{"sourceType":"web","originalUrl":"https://react.dev"}`)
+		res.Documents = []DocMeta{{ID: "doc-hooks", Path: "hooks/state.md", Title: "useState"}}
+		store.repos["web-docs/kit"] = &res.Repository
+		store.resolved["web-docs/kit"] = res
+		store.docContent["doc-hooks"] = str("# useState\n\nHook docs")
+		store.activeOutline = &ActiveOutlineInfo{
+			OutlineID: "ol-1",
+			Version:   1,
+			NavTree:   json.RawMessage(`[{"type":"file","title":"useState","path":"hooks/state.md","sourceUrl":"https://react.dev/reference/react/useState"}]`),
+		}
+
+		ts := readTestServer(t, store, nil)
+		resp, body := callRead(t, ts, "/api/mcp/web-docs/kit", "read", `{"target":"hooks/state.md"}`)
+		defer resp.Body.Close()
+		text, isErr := parseResultText(t, body)
+		require.False(t, isErr)
+		assert.Contains(t, text, "Live URL: https://react.dev/reference/react/useState")
+	})
 }

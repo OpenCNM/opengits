@@ -160,6 +160,47 @@ func formatEditionSuffix(r BookshelfRepoRow) string {
 	return ""
 }
 
+func (s *readService) hydrateBookshelfOutlines(ctx context.Context, repos []BookshelfRepoRow) {
+	if s == nil || s.store == nil || len(repos) == 0 {
+		return
+	}
+	missingIDs := make([]string, 0, len(repos))
+	seen := make(map[string]bool, len(repos))
+	for _, r := range repos {
+		if r.ID == "" || seen[r.ID] || !isEmptyNavTreeJSON(r.NavTree) {
+			continue
+		}
+		seen[r.ID] = true
+		missingIDs = append(missingIDs, r.ID)
+	}
+	if len(missingIDs) == 0 {
+		return
+	}
+	outlines, err := s.store.ListActiveOutlinesByRepoIDs(ctx, missingIDs)
+	if err != nil || len(outlines) == 0 {
+		return
+	}
+	for i := range repos {
+		if !isEmptyNavTreeJSON(repos[i].NavTree) {
+			continue
+		}
+		if info := outlines[repos[i].ID]; info != nil && !isEmptyNavTreeJSON(info.NavTree) {
+			repos[i].NavTree = info.NavTree
+		}
+	}
+}
+
+func resolveBookshelfSummaryAndChapters(r BookshelfRepoRow) (preferredLang, focusSummary string, chapters []chapterLite) {
+	chapters = extractTeachingChapters(r.NavTree)
+	preferredLang = storeutil.ResolveProfileLanguage(r.RepoProfile, "")
+	focusSummary = storeutil.ExtractRepositorySummaryWithOptions(r.RepoProfile, r.ReviewLlm, storeutil.SummaryProjectionOptions{
+		Edition:       r.Edition,
+		PreferredLang: preferredLang,
+		ChapterTitles: extractTopicTitles(chapters, hubListTopicsLimit),
+	})
+	return preferredLang, focusSummary, chapters
+}
+
 func formatCompactRepoLine(r BookshelfRepoRow) string {
 	isWeb := isWebDocRepo(r.Repo, r.RepoProfile)
 	icon := "🐙"
@@ -180,11 +221,11 @@ func formatCompactRepoLine(r BookshelfRepoRow) string {
 		metaParts = append(metaParts, strings.TrimPrefix(ts, "Tech Stack: "))
 	}
 	repoRef := formatBookshelfRepoRef(r)
-	summary := storeutil.ExtractRepositorySummary(r.RepoProfile, r.ReviewLlm, "")
+	_, summary, _ := resolveBookshelfSummaryAndChapters(r)
 	if summary == "" {
 		summary = getProfileString(r.RepoProfile, "description", "")
 	}
-	if summary == "" && len(r.BestUsedFor) > 0 {
+	if summary == "" && len(r.BestUsedFor) > 0 && !isGenericBestUsedFor(r.BestUsedFor, displayName, r.Owner, r.Repo, isWeb) {
 		summary = r.BestUsedFor[0]
 	}
 	if summary != "" {
@@ -234,6 +275,7 @@ func (s *readService) buildHubOverview(ctx context.Context, userID string) strin
 	if err != nil || len(repos) == 0 {
 		return "# OpenGits Hub Capability Manifest Overview\n\nTotal Tutorials on Hub: 0\n\n"
 	}
+	s.hydrateBookshelfOutlines(ctx, repos)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# OpenGits Hub Capability Manifest Overview\n\nTotal Tutorials on Hub: %d\n\n", len(repos))
 
@@ -265,15 +307,12 @@ func (s *readService) buildHubOverview(ctx context.Context, userID string) strin
 			if ts := formatTechStack(r.RepoProfile); ts != "" {
 				b.WriteString(ts + "\n")
 			}
+			preferredLang, focusSummary, chapters := resolveBookshelfSummaryAndChapters(r)
 			b.WriteString("\n**Best Used For:**\n")
-			bestUsed := r.BestUsedFor
-			if len(bestUsed) == 0 {
-				bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWeb)
-			}
+			bestUsed := projectBestUsedFor(r, displayName, isWeb, focusSummary, chapters, preferredLang)
 			for _, pt := range bestUsed {
 				fmt.Fprintf(&b, "- %s\n", pt)
 			}
-			chapters := extractTeachingChapters(r.NavTree)
 			fmt.Fprintf(&b, "\n**Teaching Chapters (%d chapters):**\n", len(chapters))
 			for _, ch := range limitChapters(chapters, 8) {
 				fmt.Fprintf(&b, "  - **%s**: %s\n", ch.Title, ch.Summary)
@@ -333,6 +372,7 @@ func (s *readService) buildHubManifestsUncached(ctx context.Context, userID stri
 	if err != nil || len(repos) == 0 {
 		return []map[string]any{}
 	}
+	s.hydrateBookshelfOutlines(ctx, repos)
 	manifests := make([]map[string]any, 0, len(repos))
 	for _, r := range repos {
 		isWeb := isWebDocRepo(r.Repo, r.RepoProfile)
@@ -351,11 +391,8 @@ func (s *readService) buildHubManifestsUncached(ctx context.Context, userID stri
 			category = "General"
 		}
 		lastSyncedAt := r.UpdatedAt.Format(time.RFC3339)
-		bestUsed := r.BestUsedFor
-		if len(bestUsed) == 0 {
-			bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWeb)
-		}
-		chapters := extractTeachingChapters(r.NavTree)
+		preferredLang, focusSummary, chapters := resolveBookshelfSummaryAndChapters(r)
+		bestUsed := projectBestUsedFor(r, displayName, isWeb, focusSummary, chapters, preferredLang)
 		editionLabel := deriveRepoEditionLabel(r.RepoRow)
 		identity := map[string]any{
 			"id":           r.ID,
@@ -399,6 +436,7 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 		return readResult{Text: "Error: failed to fetch bookshelf", IsError: true}
 	}
 	repos = excludeTranslatedBookshelfRepos(repos)
+	s.hydrateBookshelfOutlines(ctx, repos)
 
 	var filtered []BookshelfRepoRow
 	catFilter := strings.ToLower(deref(category))
@@ -413,8 +451,7 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 		if qFilter != "" {
 			displayName := strings.ToLower(resolveRepoDisplayName(r.Owner, r.Repo, r.RepoProfile))
 			isWeb := isWebDocRepo(r.Repo, r.RepoProfile)
-			focusSummary := storeutil.ExtractRepositorySummary(r.RepoProfile, r.ReviewLlm, "")
-			chapters := extractTeachingChapters(r.NavTree)
+			preferredLang, focusSummary, chapters := resolveBookshelfSummaryAndChapters(r)
 			matchName := strings.Contains(displayName, qFilter) ||
 				strings.Contains(strings.ToLower(r.Owner+"/"+r.Repo), qFilter) ||
 				strings.Contains(strings.ToLower(r.Edition), qFilter) ||
@@ -423,7 +460,7 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 				strings.Contains(strings.ToLower(focusSummary), qFilter)
 			matchTopics := false
 			for _, ch := range chapters {
-				if strings.Contains(strings.ToLower(ch.Title), qFilter) {
+				if strings.Contains(strings.ToLower(ch.Title), qFilter) || strings.Contains(strings.ToLower(ch.Summary), qFilter) {
 					matchTopics = true
 					break
 				}
@@ -437,8 +474,12 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 			}
 			matchBest := false
 			bestUsed := r.BestUsedFor
-			if len(bestUsed) == 0 && focusSummary == "" && len(chapters) == 0 {
-				bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWeb)
+			if isGenericBestUsedFor(bestUsed, displayName, r.Owner, r.Repo, isWeb) {
+				if focusSummary != "" || len(chapters) > 0 {
+					bestUsed = nil
+				} else {
+					bestUsed = defaultBestUsedForForLang(displayName, r.Owner, r.Repo, isWeb, preferredLang)
+				}
 			}
 			for _, bu := range bestUsed {
 				if strings.Contains(strings.ToLower(bu), qFilter) {
@@ -503,22 +544,22 @@ func (s *readService) runHubListResources(ctx context.Context, userID string, ca
 		if ts := formatTechStack(r.RepoProfile); ts != "" {
 			b.WriteString("- " + ts + "\n")
 		}
-		focus := storeutil.ExtractRepositorySummary(r.RepoProfile, r.ReviewLlm, "")
+		preferredLang, focus, chapters := resolveBookshelfSummaryAndChapters(r)
 		if focus != "" {
 			fmt.Fprintf(&b, "- Focus: %s\n", focus)
 		}
-		topicTitles := extractTopicTitles(extractTeachingChapters(r.NavTree), hubListTopicsLimit)
+		topicTitles := extractTopicTitles(chapters, hubListTopicsLimit)
 		if len(topicTitles) > 0 {
 			fmt.Fprintf(&b, "- Topics: %s\n", strings.Join(topicTitles, " | "))
 		}
 		bestUsed := r.BestUsedFor
 		hasContext := focus != "" || len(topicTitles) > 0
-		// Suppress generic template boilerplate once discriminative focus or topic headings exist.
+		// Suppress generic English/Chinese boilerplate once discriminative focus or topic headings exist.
 		if isGenericBestUsedFor(bestUsed, displayName, r.Owner, r.Repo, isWeb) {
 			if hasContext {
 				bestUsed = nil
-			} else if len(bestUsed) == 0 {
-				bestUsed = defaultBestUsedFor(displayName, r.Owner, r.Repo, isWeb)
+			} else {
+				bestUsed = defaultBestUsedForForLang(displayName, r.Owner, r.Repo, isWeb, preferredLang)
 			}
 		}
 		if len(bestUsed) > 0 {
@@ -988,47 +1029,128 @@ func formatTechStack(repoProfile json.RawMessage) string {
 	return fmt.Sprintf("Tech Stack: %s (%s)", langs, fw)
 }
 
+func isZhLanguage(lang string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh")
+}
+
+type bestUsedForTemplateSpec struct {
+	pattern string
+	argKind string
+	isZh    bool
+	isWeb   bool
+}
+
+var bestUsedForTemplates = []bestUsedForTemplateSpec{
+	{pattern: "Consult official %s API reference, configuration, and guides", argKind: "display", isWeb: true},
+	{pattern: "Verify accurate usage patterns and official best practices for %s", argKind: "display", isWeb: true},
+	{pattern: "Search documentation and tutorials for %s", argKind: "display", isWeb: true},
+	{pattern: "Learn %s architectural patterns and concepts", argKind: "ownerRepo"},
+	{pattern: "Reference code examples and API usage for %s", argKind: "repo"},
+	{pattern: "Understand project structure and key features", argKind: "none"},
+	{pattern: "查阅 %s 官方 API 参考、配置说明与开发指南", argKind: "display", isZh: true, isWeb: true},
+	{pattern: "核对 %s 的标准用法与官方最佳实践", argKind: "display", isZh: true, isWeb: true},
+	{pattern: "检索 %s 相关官方文档与教程章节", argKind: "display", isZh: true, isWeb: true},
+	{pattern: "学习 %s 的核心架构设计与基本概念", argKind: "ownerRepo", isZh: true},
+	{pattern: "参考 %s 的代码示例与 API 使用方法", argKind: "repo", isZh: true},
+	{pattern: "了解 %s 的模块结构与项目配置", argKind: "ownerRepo", isZh: true},
+}
+
 func defaultBestUsedFor(displayName, owner, repo string, isWeb bool) []string {
-	if isWeb {
-		return []string{
-			fmt.Sprintf("Consult official %s API reference, configuration, and guides", displayName),
-			fmt.Sprintf("Verify accurate usage patterns and official best practices for %s", displayName),
-			fmt.Sprintf("Search documentation and tutorials for %s", displayName),
+	return defaultBestUsedForForLang(displayName, owner, repo, isWeb, "")
+}
+
+func defaultBestUsedForForLang(displayName, owner, repo string, isWeb bool, preferredLang string) []string {
+	isZh := isZhLanguage(preferredLang)
+	out := make([]string, 0, 3)
+	for _, spec := range bestUsedForTemplates {
+		if spec.isWeb != isWeb || spec.isZh != isZh {
+			continue
+		}
+		switch spec.argKind {
+		case "display":
+			out = append(out, fmt.Sprintf(spec.pattern, displayName))
+		case "ownerRepo":
+			out = append(out, fmt.Sprintf(spec.pattern, owner+"/"+repo))
+		case "repo":
+			out = append(out, fmt.Sprintf(spec.pattern, repo))
+		default:
+			out = append(out, spec.pattern)
 		}
 	}
-	return []string{
-		fmt.Sprintf("Learn %s/%s architectural patterns and concepts", owner, repo),
-		fmt.Sprintf("Reference code examples and API usage for %s", repo),
-		"Understand project structure and key features",
+	return out
+}
+
+func projectBestUsedFor(r BookshelfRepoRow, displayName string, isWeb bool, focusSummary string, chapters []chapterLite, preferredLang string) []string {
+	if len(r.BestUsedFor) > 0 && !isGenericBestUsedFor(r.BestUsedFor, displayName, r.Owner, r.Repo, isWeb) {
+		return r.BestUsedFor
 	}
+	var projected []string
+	if focusSummary != "" {
+		projected = append(projected, truncateRunes(focusSummary, 140))
+	}
+	titles := extractTopicTitles(chapters, 4)
+	if len(titles) > 0 && focusSummary != strings.Join(titles, " → ") {
+		if isZhLanguage(preferredLang) {
+			projected = append(projected, "核心章节涵盖："+strings.Join(titles, "、"))
+		} else {
+			projected = append(projected, "Covers key topics: "+strings.Join(titles, ", "))
+		}
+	}
+	for _, ch := range chapters {
+		if len(projected) >= 3 {
+			break
+		}
+		if s := strings.TrimSpace(ch.Summary); s != "" && s != focusSummary {
+			projected = append(projected, ch.Title+": "+truncateRunes(s, 90))
+		}
+	}
+	if len(projected) > 0 {
+		return projected
+	}
+	return defaultBestUsedForForLang(displayName, r.Owner, r.Repo, isWeb, preferredLang)
 }
 
 func extractTeachingChapters(navTree json.RawMessage) []chapterLite {
-	if len(navTree) == 0 {
+	if isEmptyNavTreeJSON(navTree) {
 		return nil
 	}
-	var nodes []struct {
-		Title    string `json:"title"`
-		Summary  string `json:"summary"`
-		Children []struct {
-			Title   string `json:"title"`
-			Summary string `json:"summary"`
-		} `json:"children"`
+	type navNodeRaw struct {
+		Type     string       `json:"type"`
+		Kind     string       `json:"kind"`
+		Title    string       `json:"title"`
+		Summary  string       `json:"summary"`
+		Children []navNodeRaw `json:"children"`
 	}
+	var nodes []navNodeRaw
 	if err := json.Unmarshal(navTree, &nodes); err != nil {
 		return nil
 	}
 	var chapters []chapterLite
-	for _, n := range nodes {
-		if n.Title != "" {
-			chapters = append(chapters, chapterLite{Title: n.Title, Summary: n.Summary})
-		}
-		for _, c := range n.Children {
-			if c.Title != "" {
-				chapters = append(chapters, chapterLite{Title: c.Title, Summary: c.Summary})
+	var walk func(ns []navNodeRaw)
+	walk = func(ns []navNodeRaw) {
+		for _, n := range ns {
+			switch n.Kind {
+			case "part":
+				if len(n.Children) > 0 {
+					walk(n.Children)
+				}
+			case "chapter":
+				if n.Title != "" {
+					chapters = append(chapters, chapterLite{Title: n.Title, Summary: n.Summary})
+				}
+			default:
+				if n.Title != "" {
+					chapters = append(chapters, chapterLite{Title: n.Title, Summary: n.Summary})
+				}
+				for _, c := range n.Children {
+					if c.Title != "" {
+						chapters = append(chapters, chapterLite{Title: c.Title, Summary: c.Summary})
+					}
+				}
 			}
 		}
 	}
+	walk(nodes)
 	return chapters
 }
 
@@ -1045,16 +1167,36 @@ func extractTopicTitles(chapters []chapterLite, limit int) []string {
 	return titles
 }
 
-func isGenericBestUsedFor(items []string, displayName, owner, repo string, isWeb bool) bool {
+func matchesTemplatePattern(itemLower, patternLower string) bool {
+	prefix, suffix, hasPlaceholder := strings.Cut(patternLower, "%s")
+	if !hasPlaceholder {
+		return itemLower == patternLower
+	}
+	return strings.HasPrefix(itemLower, prefix) &&
+		strings.HasSuffix(itemLower, suffix) &&
+		len(itemLower) >= len(prefix)+len(suffix)
+}
+
+func isBoilerplateBestUsedForItem(item string) bool {
+	trimmed := strings.TrimSpace(item)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	for _, spec := range bestUsedForTemplates {
+		if matchesTemplatePattern(lower, strings.ToLower(spec.pattern)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGenericBestUsedFor(items []string, _, _, _ string, _ bool) bool {
 	if len(items) == 0 {
 		return true
 	}
-	tmpl := defaultBestUsedFor(displayName, owner, repo, isWeb)
-	if len(items) != len(tmpl) {
-		return false
-	}
-	for i := range items {
-		if strings.TrimSpace(items[i]) != tmpl[i] {
+	for _, it := range items {
+		if !isBoilerplateBestUsedForItem(it) {
 			return false
 		}
 	}

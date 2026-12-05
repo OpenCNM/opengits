@@ -16,28 +16,45 @@ import (
 	"github.com/opengits/worker-sidecar/internal/archive"
 )
 
-// Round-robin parse budget across top-level directories so lexicographically late subsystems are not starved.
+// Round-robin parse budget across top-level directories, subdividing monorepo workspaces by crate/package dir.
 func selectParseBudget(sortedFiles []SourceFileInput, d *LanguageDefinitions, budget int, maxBytes int) map[string]bool {
-	byTop := map[string][]SourceFileInput{}
-	var order []string
+	parseable := make([]SourceFileInput, 0, len(sortedFiles))
+	topCounts := make(map[string]int)
 	for _, f := range sortedFiles {
 		if d.DetectLanguage(f.Path) == nil || len(f.Content) > maxBytes {
 			continue
 		}
+		parseable = append(parseable, f)
 		top := f.Path
 		if i := strings.IndexByte(f.Path, '/'); i >= 0 {
 			top = f.Path[:i]
 		}
-		if _, ok := byTop[top]; !ok {
-			order = append(order, top)
+		topCounts[top]++
+	}
+
+	subdivideThreshold := budget / 2
+	if subdivideThreshold < 1 {
+		subdivideThreshold = 1
+	}
+
+	byBucket := make(map[string][]SourceFileInput)
+	var order []string
+	for _, f := range parseable {
+		parts := strings.SplitN(f.Path, "/", 3)
+		bucket := parts[0]
+		if len(parts) >= 2 && topCounts[parts[0]] > subdivideThreshold {
+			bucket = parts[0] + "/" + parts[1]
 		}
-		byTop[top] = append(byTop[top], f)
+		if _, ok := byBucket[bucket]; !ok {
+			order = append(order, bucket)
+		}
+		byBucket[bucket] = append(byBucket[bucket], f)
 	}
 	selected := make(map[string]bool, budget)
 	for idx := 0; len(selected) < budget; idx++ {
 		progressed := false
-		for _, top := range order {
-			list := byTop[top]
+		for _, bucket := range order {
+			list := byBucket[bucket]
 			if idx < len(list) {
 				selected[list[idx].Path] = true
 				progressed = true
@@ -59,8 +76,15 @@ func (d *LanguageDefinitions) BuildSemanticGraph(files []SourceFileInput) (*Repo
 }
 
 func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, files []SourceFileInput) (*RepositorySemanticGraph, []extractionSnapshot, error) {
-	sortedFiles := make([]SourceFileInput, len(files))
-	copy(sortedFiles, files)
+	var cargoFiles []SourceFileInput
+	sortedFiles := make([]SourceFileInput, 0, len(files))
+	for _, f := range files {
+		if path.Base(strings.ReplaceAll(f.Path, "\\", "/")) == "Cargo.toml" {
+			cargoFiles = append(cargoFiles, f)
+			continue
+		}
+		sortedFiles = append(sortedFiles, f)
+	}
 	sort.Slice(sortedFiles, func(i, j int) bool {
 		return sortedFiles[i].Path < sortedFiles[j].Path
 	})
@@ -87,6 +111,7 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 
 	psr4Aliases := ParsePsr4Aliases(composerFiles)
 	tsAliases := ParseTsConfigAliases(composerFiles)
+	cargoIdx := ParseCargoWorkspaces(cargoFiles)
 
 	basenameIdx := BuildBasenameIndex(allPaths)
 
@@ -97,7 +122,7 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 		if t, ok := resolveMemo[key]; ok {
 			return t
 		}
-		t := d.resolveImportTarget(importStr, currentPath, filePathSet, basenameIdx, psr4Aliases, tsAliases)
+		t := d.resolveImportTargetWithCargo(importStr, currentPath, filePathSet, basenameIdx, cargoIdx, psr4Aliases, tsAliases)
 		resolveMemo[key] = t
 		return t
 	}
@@ -214,6 +239,9 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 	for _, fi := range fileInfos {
 		if d.Config.ExcludeTestsFromEdges && fi.isTest {
 			droppedTestEdges += len(fi.imports)
+			if fi.ast != nil {
+				droppedTestEdges += len(fi.ast.ModDecls)
+			}
 			continue
 		}
 
@@ -224,6 +252,13 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 				resolvedTargetSet[target] = true
 			} else if target == "" {
 				unresolvedImportCount++
+			}
+		}
+		if fi.ast != nil && fi.lang == "rust" {
+			for _, modName := range fi.ast.ModDecls {
+				if target := ResolveRustModDecl(modName, fi.path, filePathSet); target != "" && target != fi.path {
+					resolvedTargetSet[target] = true
+				}
 			}
 		}
 
@@ -267,14 +302,40 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 	)
 
 	symbolsByFile := make(map[string][]SymbolEntry, len(allPaths))
+	traitMethodLinesByFile := make(map[string]map[int]bool)
 	importedBindings := make(map[string]map[string]map[string]bool)
 	bindingTargetsBySource := make(map[string]map[string]string)
+	bindingAliasesBySource := make(map[string]map[string]string)
+	moduleTargetsBySource := make(map[string]map[string]string)
 
 	for _, fi := range fileInfos {
 		if fi.ast != nil && len(fi.ast.Symbols) > 0 {
 			symbolsByFile[fi.path] = fi.ast.Symbols
 		}
-		if fi.ast != nil && len(fi.ast.Imports) > 0 {
+		if fi.ast != nil && len(fi.ast.TraitMethodLines) > 0 {
+			tl := make(map[int]bool, len(fi.ast.TraitMethodLines))
+			for _, ln := range fi.ast.TraitMethodLines {
+				tl[ln] = true
+			}
+			traitMethodLinesByFile[fi.path] = tl
+		}
+		if fi.ast == nil {
+			continue
+		}
+		if d.Config.ExcludeTestsFromEdges && fi.isTest {
+			continue
+		}
+		if fi.lang == "rust" && len(fi.ast.ModDecls) > 0 {
+			for _, modName := range fi.ast.ModDecls {
+				if target := ResolveRustModDecl(modName, fi.path, filePathSet); target != "" && target != fi.path {
+					if moduleTargetsBySource[fi.path] == nil {
+						moduleTargetsBySource[fi.path] = make(map[string]string)
+					}
+					moduleTargetsBySource[fi.path][modName] = target
+				}
+			}
+		}
+		if len(fi.ast.Imports) > 0 {
 			for _, imp := range fi.ast.Imports {
 				target := resolveImport(imp.Module, fi.path)
 				if target != "" && target != fi.path {
@@ -284,12 +345,31 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 					if importedBindings[target] == nil {
 						importedBindings[target] = make(map[string]map[string]bool)
 					}
+					modStem := imp.Module
+					if idx := strings.LastIndex(modStem, "::"); idx >= 0 {
+						modStem = modStem[idx+2:]
+					} else if idx := strings.LastIndex(modStem, "/"); idx >= 0 {
+						modStem = modStem[idx+1:]
+					}
+					if modStem != "" {
+						if moduleTargetsBySource[fi.path] == nil {
+							moduleTargetsBySource[fi.path] = make(map[string]string)
+						}
+						moduleTargetsBySource[fi.path][modStem] = target
+					}
 					for _, b := range imp.Bindings {
 						bindingTargetsBySource[fi.path][b] = target
 						if importedBindings[target][b] == nil {
 							importedBindings[target][b] = make(map[string]bool)
 						}
 						importedBindings[target][b][fi.path] = true
+					}
+					for localAlias, origName := range imp.Aliases {
+						bindingTargetsBySource[fi.path][localAlias] = target
+						if bindingAliasesBySource[fi.path] == nil {
+							bindingAliasesBySource[fi.path] = make(map[string]string)
+						}
+						bindingAliasesBySource[fi.path][localAlias] = origName
 					}
 				}
 			}
@@ -341,6 +421,189 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 		}
 	}
 
+	var callEdges []CallEdge
+	unresolvedCallSites := 0
+	for _, fi := range fileInfos {
+		if fi.ast == nil || len(fi.ast.CallSites) == 0 {
+			continue
+		}
+		if d.Config.ExcludeTestsFromEdges && fi.isTest {
+			continue
+		}
+		fileSyms := symbolsByFile[fi.path]
+		var funcs []SymbolEntry
+		sameFileFuncs := make(map[string]bool)
+		sameFileTypes := make(map[string]bool)
+		for _, s := range fileSyms {
+			if s.Kind == "function" {
+				funcs = append(funcs, s)
+				sameFileFuncs[s.Name] = true
+			} else {
+				sameFileTypes[s.Name] = true
+			}
+		}
+
+		for _, cs := range fi.ast.CallSites {
+			var callerFunc *SymbolEntry
+			for _, fn := range funcs {
+				if fn.StartLine <= cs.Line && cs.Line <= fn.EndLine {
+					if callerFunc == nil || fn.StartLine > callerFunc.StartLine {
+						f := fn
+						callerFunc = &f
+					}
+				}
+			}
+			if callerFunc == nil {
+				continue
+			}
+
+			if callerFunc.Name == cs.Name && cs.Line == callerFunc.StartLine {
+				continue
+			}
+
+			if fi.lang == "go" {
+				if resolvedEdges, ok := goPkgIdx.resolveGoCallEdges(fi.path, callerFunc.Name, cs, sameFileFuncs, symbolsByFile); ok {
+					callEdges = append(callEdges, resolvedEdges...)
+					continue
+				}
+				unresolvedCallSites++
+				continue
+			}
+
+			if !cs.IsSelector {
+				if targetFile := bindingTargetsBySource[fi.path][cs.Name]; targetFile != "" {
+					calleeName := cs.Name
+					if orig := bindingAliasesBySource[fi.path][cs.Name]; orig != "" && orig != "*" {
+						calleeName = orig
+					}
+					if hasCallableSymbol(symbolsByFile[targetFile], calleeName) {
+						callEdges = append(callEdges, CallEdge{
+							CallerFile:   fi.path,
+							CallerSymbol: callerFunc.Name,
+							CalleeFile:   targetFile,
+							CalleeSymbol: calleeName,
+							Line:         cs.Line,
+						})
+						continue
+					}
+				}
+				if sameFileFuncs[cs.Name] {
+					callEdges = append(callEdges, CallEdge{
+						CallerFile:   fi.path,
+						CallerSymbol: callerFunc.Name,
+						CalleeFile:   fi.path,
+						CalleeSymbol: cs.Name,
+						Line:         cs.Line,
+					})
+					continue
+				}
+				unresolvedCallSites++
+				continue
+			}
+
+			// Enforce qualifier ownership on selector calls across all languages so prelude/trait methods
+			// like Default::default(), Other::from_str(), s.as_str(), or v.is_empty() never create false edges.
+			qual := cs.Qualifier
+			if qual == "" {
+				unresolvedCallSites++
+				continue
+			}
+			if qual == "self" || qual == "Self" || qual == "this" || sameFileTypes[qual] {
+				if sameFileFuncs[cs.Name] {
+					callEdges = append(callEdges, CallEdge{
+						CallerFile:   fi.path,
+						CallerSymbol: callerFunc.Name,
+						CalleeFile:   fi.path,
+						CalleeSymbol: cs.Name,
+						Line:         cs.Line,
+					})
+					continue
+				}
+				unresolvedCallSites++
+				continue
+			}
+
+			if targetFile := resolveQualifiedImportTarget(fi.path, qual, bindingTargetsBySource[fi.path], moduleTargetsBySource[fi.path], resolveImport); targetFile != "" && targetFile != fi.path {
+				calleeName := cs.Name
+				if orig := bindingAliasesBySource[fi.path][cs.Name]; orig != "" && orig != "*" {
+					calleeName = orig
+				}
+				if hasCallableSymbol(symbolsByFile[targetFile], calleeName) {
+					callEdges = append(callEdges, CallEdge{
+						CallerFile:   fi.path,
+						CallerSymbol: callerFunc.Name,
+						CalleeFile:   targetFile,
+						CalleeSymbol: calleeName,
+						Line:         cs.Line,
+					})
+					continue
+				}
+			}
+			unresolvedCallSites++
+		}
+	}
+
+	symbolDefiners := make(map[string][]string)
+	for p, syms := range symbolsByFile {
+		for _, s := range syms {
+			if s.Kind == "type" && s.Exported {
+				symbolDefiners[s.Name] = append(symbolDefiners[s.Name], p)
+			}
+		}
+	}
+	var softEdges []SoftGraphEdge
+	softRefHitByTarget := make(map[string]map[string]map[string]bool)
+	ambiguousSoftRefs := 0
+	seenSoftPairs := make(map[string]bool)
+	for _, fi := range fileInfos {
+		if fi.ast == nil || len(fi.ast.ReferencedConstants) == 0 {
+			continue
+		}
+		if d.Config.ExcludeTestsFromEdges && fi.isTest {
+			continue
+		}
+		ownNames := make(map[string]bool)
+		for _, s := range symbolsByFile[fi.path] {
+			ownNames[s.Name] = true
+		}
+		for _, constant := range fi.ast.ReferencedConstants {
+			if ownNames[constant] {
+				continue
+			}
+			candidates := symbolDefiners[constant]
+			var filtered []string
+			for _, cand := range candidates {
+				if cand != fi.path {
+					filtered = append(filtered, cand)
+				}
+			}
+			if len(filtered) == 0 {
+				continue
+			}
+			if len(filtered) > 1 {
+				ambiguousSoftRefs++
+				continue
+			}
+			targetPath := filtered[0]
+			pairKey := fi.path + "->" + targetPath + ":" + constant
+			if !seenSoftPairs[pairKey] {
+				seenSoftPairs[pairKey] = true
+				softEdges = append(softEdges, SoftGraphEdge{
+					Source: fi.path,
+					Target: targetPath,
+					Kind:   "symbol_reference",
+				})
+				if softRefHitByTarget[targetPath] == nil {
+					softRefHitByTarget[targetPath] = make(map[string]map[string]bool)
+				}
+				if softRefHitByTarget[targetPath][constant] == nil {
+					softRefHitByTarget[targetPath][constant] = make(map[string]bool)
+				}
+				softRefHitByTarget[targetPath][constant][fi.path] = true
+			}
+		}
+	}
+
 	goldenRatio := d.Config.GoldenSymbolRatio
 	if goldenRatio <= 0 {
 		goldenRatio = 0.15
@@ -386,9 +649,81 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 		}
 	}
 
+	// When explicit multi-file import bindings are absent or sparse, supplement from resolved
+	// cross-file CallEdges, SoftEdges, and single-importer bindings weighted by caller PageRank.
+	if len(candidates) == 0 {
+		supportersByTarget := make(map[string]map[string]bool)
+		addSupporter := func(file, sym, caller string) {
+			if file == "" || sym == "" || caller == "" || file == caller {
+				return
+			}
+			key := file + "::" + sym
+			if supportersByTarget[key] == nil {
+				supportersByTarget[key] = make(map[string]bool)
+			}
+			supportersByTarget[key][caller] = true
+		}
+		for _, ce := range callEdges {
+			if ce.CallerFile != ce.CalleeFile {
+				addSupporter(ce.CalleeFile, ce.CalleeSymbol, ce.CallerFile)
+			}
+		}
+		for targetFile, symMap := range importedBindings {
+			for symName, importersSet := range symMap {
+				for imp := range importersSet {
+					addSupporter(targetFile, symName, imp)
+				}
+			}
+		}
+		for targetFile, symMap := range softRefHitByTarget {
+			for symName, refs := range symMap {
+				for ref := range refs {
+					addSupporter(targetFile, symName, ref)
+				}
+			}
+		}
+
+		for targetKey, supSet := range supportersByTarget {
+			idx := strings.Index(targetKey, "::")
+			if idx <= 0 {
+				continue
+			}
+			targetFile := targetKey[:idx]
+			symName := targetKey[idx+2:]
+			var symDef *SymbolEntry
+			for i := range symbolsByFile[targetFile] {
+				if symbolsByFile[targetFile][i].Name == symName {
+					symDef = &symbolsByFile[targetFile][i]
+					break
+				}
+			}
+			if symDef == nil {
+				continue
+			}
+			// Skip AST-marked trait-impl boilerplate in sparse GoldenSymbols supplement when non-trait domain symbols exist.
+			if traitMethodLinesByFile[targetFile][symDef.StartLine] && len(supportersByTarget) > 1 {
+				continue
+			}
+			score := pageRankMap[targetFile] * 0.5
+			for sup := range supSet {
+				score += pageRankMap[sup]
+			}
+			candidates = append(candidates, goldenCandidate{
+				targetFile: targetFile,
+				name:       symName,
+				kind:       symDef.Kind,
+				score:      score,
+				importers:  len(supSet),
+			})
+		}
+	}
+
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].score != candidates[j].score {
 			return candidates[i].score > candidates[j].score
+		}
+		if candidates[i].targetFile != candidates[j].targetFile {
+			return candidates[i].targetFile < candidates[j].targetFile
 		}
 		return candidates[i].name < candidates[j].name
 	})
@@ -424,135 +759,6 @@ func (d *LanguageDefinitions) buildSemanticGraphCollecting(ctx context.Context, 
 			decorated[idx] = s
 		}
 		symbolsByFile[path] = decorated
-	}
-
-	var callEdges []CallEdge
-	unresolvedCallSites := 0
-	for _, fi := range fileInfos {
-		if fi.ast == nil || len(fi.ast.CallSites) == 0 {
-			continue
-		}
-		fileSyms := symbolsByFile[fi.path]
-		var funcs []SymbolEntry
-		sameFileSyms := make(map[string]bool)
-		for _, s := range fileSyms {
-			if s.Kind == "function" {
-				funcs = append(funcs, s)
-			}
-			sameFileSyms[s.Name] = true
-		}
-
-		for _, cs := range fi.ast.CallSites {
-			var callerFunc *SymbolEntry
-			for _, fn := range funcs {
-				if fn.StartLine <= cs.Line && cs.Line <= fn.EndLine {
-					if callerFunc == nil || fn.StartLine > callerFunc.StartLine {
-						f := fn
-						callerFunc = &f
-					}
-				}
-			}
-			if callerFunc == nil {
-				continue
-			}
-
-			if callerFunc.Name == cs.Name && cs.Line == callerFunc.StartLine {
-				continue
-			}
-
-			if fi.lang == "go" {
-				if resolvedEdges, ok := goPkgIdx.resolveGoCallEdges(fi.path, callerFunc.Name, cs, sameFileSyms, symbolsByFile); ok {
-					callEdges = append(callEdges, resolvedEdges...)
-					continue
-				}
-				unresolvedCallSites++
-				continue
-			}
-
-			if sameFileSyms[cs.Name] {
-				callEdges = append(callEdges, CallEdge{
-					CallerFile:   fi.path,
-					CallerSymbol: callerFunc.Name,
-					CalleeFile:   fi.path,
-					CalleeSymbol: cs.Name,
-					Line:         cs.Line,
-				})
-				continue
-			}
-
-			if targets, ok := bindingTargetsBySource[fi.path]; ok {
-				if targetFile, exists := targets[cs.Name]; exists {
-					targetSyms := symbolsByFile[targetFile]
-					found := false
-					for _, ts := range targetSyms {
-						if ts.Name == cs.Name {
-							found = true
-							break
-						}
-					}
-					if found {
-						callEdges = append(callEdges, CallEdge{
-							CallerFile:   fi.path,
-							CallerSymbol: callerFunc.Name,
-							CalleeFile:   targetFile,
-							CalleeSymbol: cs.Name,
-							Line:         cs.Line,
-						})
-						continue
-					}
-				}
-			}
-			unresolvedCallSites++
-		}
-	}
-
-	symbolDefiners := make(map[string][]string)
-	for p, syms := range symbolsByFile {
-		for _, s := range syms {
-			if s.Kind == "type" && s.Exported {
-				symbolDefiners[s.Name] = append(symbolDefiners[s.Name], p)
-			}
-		}
-	}
-	var softEdges []SoftGraphEdge
-	ambiguousSoftRefs := 0
-	seenSoftPairs := make(map[string]bool)
-	for _, fi := range fileInfos {
-		if fi.ast == nil || len(fi.ast.ReferencedConstants) == 0 {
-			continue
-		}
-		ownNames := make(map[string]bool)
-		for _, s := range symbolsByFile[fi.path] {
-			ownNames[s.Name] = true
-		}
-		for _, constant := range fi.ast.ReferencedConstants {
-			if ownNames[constant] {
-				continue
-			}
-			candidates := symbolDefiners[constant]
-			var filtered []string
-			for _, cand := range candidates {
-				if cand != fi.path {
-					filtered = append(filtered, cand)
-				}
-			}
-			if len(filtered) == 0 {
-				continue
-			}
-			if len(filtered) > 1 {
-				ambiguousSoftRefs++
-				continue
-			}
-			pairKey := fi.path + "->" + filtered[0] + ":" + constant
-			if !seenSoftPairs[pairKey] {
-				seenSoftPairs[pairKey] = true
-				softEdges = append(softEdges, SoftGraphEdge{
-					Source: fi.path,
-					Target: filtered[0],
-					Kind:   "symbol_reference",
-				})
-			}
-		}
 	}
 
 	nodesRecord := make(map[string]*SemanticGraphNode, len(allPaths))
@@ -734,7 +940,7 @@ func BuildRepoSemanticGraph(
 		if patterns != nil && (patterns.IsNonContentDir(node.Path) || patterns.IsNonContentFile(node.Path)) {
 			continue
 		}
-		if defs.DetectLanguage(node.Path) == nil {
+		if defs.DetectLanguage(node.Path) == nil && path.Base(node.Path) != "Cargo.toml" && !strings.HasSuffix(node.Path, "composer.json") && !isTsConfigPath(node.Path) {
 			continue
 		}
 		if node.Size > int64(maxBytes) {
@@ -1213,4 +1419,42 @@ func (g *goPkgIndex) isReceiverMethod(filePath string, ts SymbolEntry) bool {
 		return false
 	}
 	return g.methodLinesByFile[filePath][ts.StartLine]
+}
+
+func hasCallableSymbol(syms []SymbolEntry, name string) bool {
+	for _, s := range syms {
+		if s.Kind == "function" && s.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveQualifiedImportTarget(
+	currentPath, qual string,
+	bindings, modTargets map[string]string,
+	resolveImport func(string, string) string,
+) string {
+	if qual == "" {
+		return ""
+	}
+	if tf := bindings[qual]; tf != "" {
+		return tf
+	}
+	if tf := modTargets[qual]; tf != "" {
+		return tf
+	}
+	if strings.Contains(qual, "::") {
+		if tf := resolveImport(qual, currentPath); tf != "" {
+			return tf
+		}
+		lastSeg := qual[strings.LastIndex(qual, "::")+2:]
+		if tf := bindings[lastSeg]; tf != "" {
+			return tf
+		}
+		if tf := modTargets[lastSeg]; tf != "" {
+			return tf
+		}
+	}
+	return ""
 }

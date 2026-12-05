@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { REVIEW_THRESHOLDS } from './config';
@@ -274,9 +275,14 @@ export interface ReviewContext {
 
 export async function gatherReviewContext(
   repositoryId: string,
-  historicalContext?: HistoricalReviewContext
+  historicalContext?: HistoricalReviewContext,
+  dbClient?: PrismaClient
 ): Promise<ReviewContext | null> {
-  const repo = await prisma.repository.findUnique({
+  const db = dbClient ?? prisma;
+  if (typeof db.repository?.findUnique !== 'function') {
+    return null;
+  }
+  const repo = await db.repository.findUnique({
     where: { id: repositoryId },
     select: {
       owner: true,
@@ -302,7 +308,7 @@ export async function gatherReviewContext(
       },
     },
   });
-  if (!repo) {
+  if (!repo || typeof repo.owner !== 'string' || typeof repo.repo !== 'string') {
     return null;
   }
 
@@ -313,22 +319,25 @@ export async function gatherReviewContext(
   });
   const coreRepoFiles = extractCoreRepoFiles(repo.skeleton, repo.repoProfile);
 
-  const rawDocs = await prisma.document.findMany({
-    where: {
-      repositoryId,
-      status: 'PROCESSED',
-      OR: [{ content: { not: null } }, { contentId: { not: null } }],
-    },
-    select: {
-      id: true,
-      title: true,
-      path: true,
-      ownerUserId: true,
-      content: true,
-      contentRef: { select: { content: true } },
-    },
-    orderBy: { path: 'asc' },
-  });
+  const rawDocs =
+    typeof db.document?.findMany === 'function'
+      ? await db.document.findMany({
+          where: {
+            repositoryId,
+            status: 'PROCESSED',
+            OR: [{ content: { not: null } }, { contentId: { not: null } }],
+          },
+          select: {
+            id: true,
+            title: true,
+            path: true,
+            ownerUserId: true,
+            content: true,
+            contentRef: { select: { content: true } },
+          },
+          orderBy: { path: 'asc' },
+        })
+      : [];
 
   const docsById = new Map(rawDocs.map((d) => [d.id, d]));
   const outlineChapters = repo.outlines?.[0]?.chapters ?? [];

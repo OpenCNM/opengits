@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/opengits/worker-sidecar/internal/archive"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/platform/client"
 	"github.com/opengits/worker-sidecar/internal/rsg"
@@ -73,12 +76,14 @@ func (h *Handler) enrichMapWithThematicSampling(ctx context.Context, m *RepoMap,
 	}
 
 	sampler := h.samplerForReq(req.UserID, req.CustomPrompt, req.TeachingDepth, req.LearnerArchetype, req.TranscriptionPreset)
-	if (sampler == nil && len(explicitUnparsed) == 0) || h.concurrentBlobFetcher == nil {
+	if sampler == nil && len(explicitUnparsed) == 0 {
 		return m
 	}
 	token := h.resolveOutlineToken(req)
-	if token == "" || req.Owner == "" || req.Repo == "" || req.SHA == "" {
-		log.Printf("[pipelineb] thematic enrich skipped: no remote git context (owner/repo/sha/token)")
+	hasRemote := token != "" && req.Owner != "" && req.Repo != "" && req.SHA != "" && h.concurrentBlobFetcher != nil
+	hasLocal := h.hasLocalArchiveSource(req)
+	if !hasRemote && !hasLocal {
+		log.Printf("[pipelineb] thematic enrich skipped: no remote git context or local archive")
 		return m
 	}
 	defs := (*rsg.LanguageDefinitions)(nil)
@@ -150,18 +155,7 @@ func (h *Handler) enrichMapWithThematicSampling(ctx context.Context, m *RepoMap,
 		return m
 	}
 
-	apiBase := h.GitHubAPIBase
-	if apiBase == "" {
-		apiBase = "https://api.github.com"
-	}
-	ua := h.UserAgent
-	if ua == "" {
-		ua = "OpenGits-Engine/1.0"
-	}
-
-	fetchCtx, cancel := context.WithTimeout(ctx, thematicFetchTimeout)
-	defer cancel()
-	contents, truncated, err := h.concurrentBlobFetcher(fetchCtx, apiBase, req.Owner, req.Repo, req.SHA, toFetch, token, ua)
+	contents, truncated, err := h.fetchThematicBlobs(ctx, req, toFetch, token, hasRemote, hasLocal)
 	if err != nil {
 		log.Printf("[pipelineb] thematic enrich blob fetch failed (requested=%d): %v", len(toFetch), err)
 		return m
@@ -174,62 +168,7 @@ func (h *Handler) enrichMapWithThematicSampling(ctx context.Context, m *RepoMap,
 		return m
 	}
 
-	// Leave multiply-exported symbol names unlinked to avoid polluting Hotness and CallEdges with false edges.
-	exportOwner := make(map[string]string, len(m.Files)*4)
-	ambiguous := make(map[string]bool)
-	for i := range m.Files {
-		for _, e := range m.Files[i].Exports {
-			if prev, dup := exportOwner[e]; dup && prev != m.Files[i].Path {
-				ambiguous[e] = true
-			} else if !dup {
-				exportOwner[e] = m.Files[i].Path
-			}
-		}
-	}
-
-	enriched := make([]FileMap, 0, len(contents))
-	newEdges := make([]ASTCallEdge, 0)
-	for _, path := range toFetch {
-		content, ok := contents[path]
-		if !ok || content == "" {
-			continue
-		}
-		fm := FileMap{
-			Path:     path,
-			LOC:      strings.Count(content, "\n") + 1,
-			IsDoc:    patterns != nil && patterns.IsDocFile(path),
-			IsTest:   patterns != nil && patterns.IsTestFile(path),
-			IsConfig: patterns != nil && (patterns.IsConfigFile(path) || isMainConfigFile(strings.ToLower(filepath.Base(path)))),
-		}
-		ext := defs.ExtractFileAst(content, path)
-		if ext != nil {
-			for _, s := range ext.Symbols {
-				if s.Exported && len(fm.Exports) < MaxExportsPerFile {
-					fm.Exports = append(fm.Exports, s.Name)
-				}
-			}
-			fm.TopSymbols = collectFallbackTopSymbols(ext, len(fm.Exports) > 0)
-			for _, imp := range ext.Imports {
-				if len(fm.Imports) < MaxImportsPerFile {
-					fm.Imports = append(fm.Imports, imp.Module)
-				}
-			}
-			localNames := make(map[string]bool, len(ext.Symbols))
-			for _, sym := range ext.Symbols {
-				localNames[sym.Name] = true
-			}
-			for _, cs := range ext.CallSites {
-				if ambiguous[cs.Name] || localNames[cs.Name] {
-					continue
-				}
-				if owner, ok := exportOwner[cs.Name]; ok && owner != path {
-					fm.Hotness++
-					newEdges = append(newEdges, ASTCallEdge{Caller: path, Callee: owner, Symbol: cs.Name})
-				}
-			}
-		}
-		enriched = append(enriched, fm)
-	}
+	enriched, newEdges := extractBlobsWithAST(toFetch, contents, m.Files, defs, patterns)
 	if len(enriched) == 0 {
 		log.Printf("[pipelineb] thematic enrich skipped: 0/%d fetched files parsed", len(toFetch))
 		return m
@@ -265,4 +204,278 @@ func (h *Handler) enrichMapWithThematicSampling(ctx context.Context, m *RepoMap,
 	}
 	log.Printf("[pipelineb] thematic enrich done: upgraded=%d sampled=%d leaves=%d", len(enriched), len(toFetch), len(old))
 	return m
+}
+
+func (h *Handler) archiveRootDir() string {
+	for _, v := range []string{h.ArchiveRoot, os.Getenv("ARCHIVE_ROOT"), os.Getenv("TARBALL_CACHE_DIR")} {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func (h *Handler) hasLocalArchiveSource(req TreeOutlineRequest) bool {
+	if req.RepoDir != "" {
+		if st, err := os.Stat(req.RepoDir); err == nil && st.IsDir() {
+			return true
+		}
+	}
+	if req.Owner == "" || req.Repo == "" || req.SHA == "" {
+		return false
+	}
+	if h.statDir != nil && h.statDir(req.Owner, req.Repo, req.SHA) && h.ensureDir != nil {
+		return true
+	}
+	if h.statDir == nil && h.ensureDir != nil {
+		return true
+	}
+	if root := h.archiveRootDir(); root != "" && archive.AssertSafeArchiveSegments(req.Owner, req.Repo, req.SHA) == nil {
+		if st, err := os.Stat(archive.ArchiveDirFor(root, req.Owner, req.Repo, req.SHA)); err == nil && st.IsDir() {
+			return true
+		}
+		if _, err := os.Stat(archive.CompactArchivePathFor(root, req.Owner, req.Repo, req.SHA)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handler) fetchThematicBlobs(ctx context.Context, req TreeOutlineRequest, paths []string, token string, hasRemote, hasLocal bool) (map[string]string, bool, error) {
+	if hasLocal && (!hasRemote || req.RepoDir != "") {
+		contents, err := h.readLocalArchiveBlobs(ctx, req, paths)
+		if err == nil && len(contents) > 0 {
+			return contents, len(contents) < len(paths), nil
+		}
+		if !hasRemote {
+			return nil, false, err
+		}
+	}
+	if !hasRemote {
+		return nil, false, os.ErrNotExist
+	}
+	apiBase := h.GitHubAPIBase
+	if apiBase == "" {
+		apiBase = "https://api.github.com"
+	}
+	ua := h.UserAgent
+	if ua == "" {
+		ua = "OpenGits-Engine/1.0"
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, thematicFetchTimeout)
+	defer cancel()
+	contents, truncated, err := h.concurrentBlobFetcher(fetchCtx, apiBase, req.Owner, req.Repo, req.SHA, paths, token, ua)
+	if (err != nil || len(contents) == 0) && hasLocal {
+		if localContents, localErr := h.readLocalArchiveBlobs(ctx, req, paths); localErr == nil && len(localContents) > 0 {
+			return localContents, len(localContents) < len(paths), nil
+		}
+	}
+	return contents, truncated, err
+}
+
+func (h *Handler) readLocalArchiveBlobs(ctx context.Context, req TreeOutlineRequest, paths []string) (map[string]string, error) {
+	if req.RepoDir != "" {
+		if contents, err := readLocalRepoFiles(req.RepoDir, paths); err == nil {
+			return contents, nil
+		}
+	}
+	if req.Owner != "" && req.Repo != "" && req.SHA != "" {
+		if h.ensureDir != nil && (h.statDir == nil || h.statDir(req.Owner, req.Repo, req.SHA)) {
+			dirCtx, cancel := context.WithTimeout(ctx, thematicFetchTimeout)
+			defer cancel()
+			if dir, err := h.ensureDir(dirCtx, req.Owner, req.Repo, req.SHA); err == nil && dir != "" {
+				if contents, readErr := readLocalRepoFiles(dir, paths); readErr == nil {
+					return contents, nil
+				}
+			}
+		}
+		if root := h.archiveRootDir(); root != "" && archive.AssertSafeArchiveSegments(req.Owner, req.Repo, req.SHA) == nil {
+			dir := archive.ArchiveDirFor(root, req.Owner, req.Repo, req.SHA)
+			if contents, err := readLocalRepoFiles(dir, paths); err == nil {
+				return contents, nil
+			}
+			compact := archive.CompactArchivePathFor(root, req.Owner, req.Repo, req.SHA)
+			if _, err := os.Stat(compact); err == nil {
+				return archive.ReadFilesFromCompactArchive(compact, paths, 1<<20)
+			}
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+func readLocalRepoFiles(root string, paths []string) (map[string]string, error) {
+	cleanRoot := filepath.Clean(root)
+	out := make(map[string]string, len(paths))
+	for _, p := range paths {
+		cleanRel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(p)), "/")
+		if cleanRel == "" {
+			continue
+		}
+		full := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(cleanRel)))
+		rel, err := filepath.Rel(cleanRoot, full)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		content, err := readFileLimited(full, 1<<20)
+		if err != nil {
+			continue
+		}
+		out[cleanRel] = content
+	}
+	if len(out) == 0 {
+		return nil, os.ErrNotExist
+	}
+	return out, nil
+}
+
+func extractBlobsWithAST(
+	paths []string,
+	contents map[string]string,
+	referenceFiles []FileMap,
+	defs *rsg.LanguageDefinitions,
+	patterns cognitive.Patterns,
+) ([]FileMap, []ASTCallEdge) {
+	if defs == nil {
+		return nil, nil
+	}
+	// Leave multiply-exported symbol names unlinked to avoid polluting Hotness and CallEdges with false edges.
+	exportOwner := make(map[string]string, len(referenceFiles)*4)
+	ambiguous := make(map[string]bool)
+	recordExport := func(name, owner string) {
+		if prev, dup := exportOwner[name]; dup && prev != owner {
+			ambiguous[name] = true
+		} else if !dup {
+			exportOwner[name] = owner
+		}
+	}
+	for i := range referenceFiles {
+		for _, e := range referenceFiles[i].Exports {
+			recordExport(e, referenceFiles[i].Path)
+		}
+	}
+
+	type parsedItem struct {
+		fm  FileMap
+		ext *rsg.FileAstExtraction
+	}
+	parsed := make([]parsedItem, 0, len(contents))
+	for _, p := range paths {
+		content, ok := contents[p]
+		if !ok || content == "" {
+			continue
+		}
+		fm := FileMap{
+			Path:     p,
+			LOC:      strings.Count(content, "\n") + 1,
+			IsDoc:    patterns != nil && patterns.IsDocFile(p),
+			IsTest:   patterns != nil && patterns.IsTestFile(p),
+			IsConfig: patterns != nil && (patterns.IsConfigFile(p) || isMainConfigFile(strings.ToLower(filepath.Base(p)))),
+		}
+		ext := defs.ExtractFileAst(content, p)
+		if ext != nil {
+			for _, s := range ext.Symbols {
+				if s.Exported && len(fm.Exports) < MaxExportsPerFile {
+					fm.Exports = append(fm.Exports, s.Name)
+					recordExport(s.Name, p)
+				}
+			}
+			fm.TopSymbols = collectFallbackTopSymbols(ext, len(fm.Exports) > 0)
+			for _, imp := range ext.Imports {
+				if len(fm.Imports) < MaxImportsPerFile {
+					fm.Imports = append(fm.Imports, imp.Module)
+				}
+			}
+		}
+		parsed = append(parsed, parsedItem{fm: fm, ext: ext})
+	}
+
+	enriched := make([]FileMap, 0, len(parsed))
+	var newEdges []ASTCallEdge
+	for _, item := range parsed {
+		fm := item.fm
+		if item.ext != nil {
+			localNames := make(map[string]bool, len(item.ext.Symbols))
+			for _, sym := range item.ext.Symbols {
+				localNames[sym.Name] = true
+			}
+			for _, cs := range item.ext.CallSites {
+				if ambiguous[cs.Name] || localNames[cs.Name] {
+					continue
+				}
+				if owner, ok := exportOwner[cs.Name]; ok && owner != fm.Path {
+					fm.Hotness++
+					newEdges = append(newEdges, ASTCallEdge{Caller: fm.Path, Callee: owner, Symbol: cs.Name})
+				}
+			}
+		}
+		enriched = append(enriched, fm)
+	}
+	return enriched, newEdges
+}
+
+func (h *Handler) makeSubtreeEnricher(req TreeOutlineRequest, patterns cognitive.Patterns) SubtreeEnricherFunc {
+	return func(ctx context.Context, subLeaves []FileMap) ([]FileMap, []ASTCallEdge) {
+		if h == nil || h.defsFn == nil {
+			return nil, nil
+		}
+		defs := h.defsFn()
+		if defs == nil {
+			return nil, nil
+		}
+		candidates := make([]FileMap, 0, len(subLeaves))
+		for _, f := range subLeaves {
+			if f.IsTest || f.IsConfig || f.IsDoc {
+				continue
+			}
+			if len(f.Exports) == 0 && len(f.TopSymbols) == 0 {
+				candidates = append(candidates, f)
+			}
+		}
+		if len(candidates) == 0 {
+			return nil, nil
+		}
+		sort.SliceStable(candidates, func(i, j int) bool {
+			if candidates[i].LOC != candidates[j].LOC {
+				return candidates[i].LOC > candidates[j].LOC
+			}
+			return candidates[i].Path < candidates[j].Path
+		})
+		if len(candidates) > onDemandSubtreeASTMaxFiles {
+			candidates = candidates[:onDemandSubtreeASTMaxFiles]
+		}
+		toFetch := make([]string, len(candidates))
+		for i := range candidates {
+			toFetch[i] = candidates[i].Path
+		}
+
+		token := h.resolveOutlineToken(req)
+		hasRemote := token != "" && req.Owner != "" && req.Repo != "" && req.SHA != "" && h.concurrentBlobFetcher != nil
+		hasLocal := h.hasLocalArchiveSource(req)
+		if !hasRemote && !hasLocal {
+			return nil, nil
+		}
+		contents, _, err := h.fetchThematicBlobs(ctx, req, toFetch, token, hasRemote, hasLocal)
+		if err != nil || len(contents) == 0 {
+			return nil, nil
+		}
+		enriched, edges := extractBlobsWithAST(toFetch, contents, subLeaves, defs, patterns)
+		if len(enriched) == 0 {
+			return nil, nil
+		}
+		edgePairs := make([][2]string, len(edges))
+		for i, e := range edges {
+			edgePairs[i] = [2]string{e.Caller, e.Callee}
+		}
+		hot := ComputeHotnessPageRank(enriched, edgePairs)
+		layers := ComputeTopologicalLayers(enriched, edgePairs, patterns)
+		for i := range enriched {
+			if hVal := hot[enriched[i].Path]; hVal > enriched[i].Hotness {
+				enriched[i].Hotness = hVal
+			}
+			if layer := layers[enriched[i].Path]; layer != 0 {
+				enriched[i].Layer = layer
+			}
+		}
+		return enriched, edges
+	}
 }

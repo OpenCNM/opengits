@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/opengits/worker-sidecar/internal/chunker"
+	"github.com/opengits/worker-sidecar/internal/cognitive"
 )
 
 func TestFormatQuizzesAndTakeaways(t *testing.T) {
@@ -530,4 +531,201 @@ func TestFinalizeTranscriptionFailClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrepareManifestConcepts_CleanAndUntruncated(t *testing.T) {
+	tests := []struct {
+		name     string
+		concepts []ExtractedConcept
+		verify   func(t *testing.T, got []ExtractedConcept)
+	}{
+		{
+			name: "strips legacy quiz and takeaway blocks without truncating beyond 5",
+			concepts: []ExtractedConcept{
+				{ConceptName: "C1", AuthorReflections: "【核心要点】\n- x\n\nReal design insight\n\n【测验 1】Q?\n选项: A | B"},
+				{ConceptName: "C2"},
+				{ConceptName: "C3"},
+				{ConceptName: "C4"},
+				{ConceptName: "C5"},
+				{ConceptName: "C6"},
+				{ConceptName: "C7"},
+			},
+			verify: func(t *testing.T, got []ExtractedConcept) {
+				require.Len(t, got, 7)
+				assert.Equal(t, "Real design insight", got[0].AuthorReflections)
+				assert.Equal(t, "C7", got[6].ConceptName)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := PrepareManifestConcepts(tt.concepts)
+			tt.verify(t, got)
+		})
+	}
+}
+
+func TestResolveConceptChunkAnchorWithFallback(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	chunks := []DocChunkRow{
+		{ID: "c-intro", Heading: strPtr("General"), HeadingPath: strPtr("doc.md#General"), Content: "Overview of this chapter."},
+		{ID: "c-cas", Heading: strPtr("Content-Addressed Chunk Storage"), HeadingPath: strPtr("doc.md#cas"), Content: "Immutable contentId chunks prevent duplicate storage."},
+		{ID: "c-zh", Heading: strPtr("异步事件循环与任务调度"), HeadingPath: strPtr("doc.md#loop"), Content: "后台事件循环协调器分配调度并发任务。"},
+	}
+
+	tests := []struct {
+		name     string
+		item     ExtractedConcept
+		chunks   []DocChunkRow
+		wantID   string
+		wantPath string
+	}{
+		{
+			name:     "exact MatchChunkAnchor wins when sourceHeading matches",
+			item:     ExtractedConcept{ConceptName: "Chunk CAS", SourceHeading: "Content-Addressed Chunk Storage"},
+			chunks:   chunks,
+			wantID:   "c-cas",
+			wantPath: "doc.md#cas",
+		},
+		{
+			name:     "token overlap matches shifted English heading via camelCase/keywords",
+			item:     ExtractedConcept{ConceptName: "ChunkStorageDeduplication", SourceHeading: "Duplicate Storage Architecture"},
+			chunks:   chunks,
+			wantID:   "c-cas",
+			wantPath: "doc.md#cas",
+		},
+		{
+			name:     "CJK bigram overlap matches shifted Chinese heading",
+			item:     ExtractedConcept{ConceptName: "事件循环调度器", SourceHeading: "并发任务调度机制"},
+			chunks:   chunks,
+			wantID:   "c-zh",
+			wantPath: "doc.md#loop",
+		},
+		{
+			name:     "disjoint conceptual heading still anchors non-nil to real chunk when chunks exist",
+			item:     ExtractedConcept{ConceptName: "Philosophy", SourceHeading: "Architectural Ethos"},
+			chunks:   chunks,
+			wantID:   "c-intro",
+			wantPath: "doc.md#General",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cid, hp, mc := ResolveConceptChunkAnchorWithFallback(tt.item, tt.chunks)
+			require.NotNil(t, cid)
+			require.NotNil(t, hp)
+			require.NotNil(t, mc)
+			assert.Equal(t, tt.wantID, *cid)
+			assert.Equal(t, tt.wantPath, *hp)
+		})
+	}
+}
+
+func TestDeriveEdges_CurriculumManifestAndCodeDep(t *testing.T) {
+	t.Run("rich curriculum linking connects multiple earlier concepts without cycles", func(t *testing.T) {
+		edges := DeriveRichCurriculumOrderEdges([]string{"c2", "c1", "c3"}, []string{"d2", "d1"})
+		sources := make(map[string]int)
+		for _, e := range edges {
+			assert.Equal(t, "curriculum_order", e.Source)
+			assert.Equal(t, "successor", e.Type)
+			sources[e.SourceID]++
+		}
+		assert.Equal(t, 2, sources["c1"], "primary earlier concept links to all later concepts")
+		assert.Equal(t, 1, sources["c2"], "secondary earlier concepts participate")
+		assert.Equal(t, 1, sources["c3"])
+	})
+
+	t.Run("manifest explicit prerequisites and relations resolve across aliases and slugs", func(t *testing.T) {
+		saved := []SavedConceptNode{
+			{ID: "n1", Slug: "queue", ConceptName: "Work Queue"},
+			{ID: "n2", Slug: "worker", ConceptName: "Worker Pool"},
+		}
+		concepts := []ExtractedConcept{
+			{Slug: "queue", ConceptName: "Work Queue", CanonicalTerm: "Job Queue", Aliases: []string{"TaskQueue"}},
+			{Slug: "worker", ConceptName: "Worker Pool", Prerequisites: []string{"TaskQueue"}},
+		}
+		rels := []ConceptRelation{
+			{From: "Worker Pool", To: "Job Queue", Type: "depends_on", Evidence: "pulls from queue", Weight: 0.88},
+		}
+		out := BuildManifestConceptEdges(saved, concepts, rels)
+		require.Len(t, out, 2)
+		assert.Equal(t, "n1", out[0].FromID)
+		assert.Equal(t, "n2", out[0].ToID)
+		assert.Equal(t, "prerequisite", out[0].Type)
+		assert.Equal(t, "n2", out[1].FromID)
+		assert.Equal(t, "n1", out[1].ToID)
+		assert.Equal(t, "depends_on", out[1].Type)
+	})
+
+	t.Run("code_dep edges connect chapters via RSG CallEdges ImportEdges and shared cluster", func(t *testing.T) {
+		docFiles := map[string]CodeDepDocFiles{
+			"doc-a": {DocumentID: "doc-a", DocPath: "01-api.md", ClusterKey: "runtime", Files: []string{"src/api.rs"}},
+			"doc-b": {DocumentID: "doc-b", DocPath: "02-engine.md", ClusterKey: "runtime", Files: []string{"src/engine.rs"}},
+			"doc-c": {DocumentID: "doc-c", DocPath: "03-store.md", ClusterKey: "storage", Files: []string{"src/store.rs"}},
+		}
+		concepts := []CodeDepConcept{
+			{ID: "ca-1", DocumentID: "doc-a", ConceptName: "API Handler", HeadingPath: "01-api.md#api"},
+			{ID: "cb-1", DocumentID: "doc-b", ConceptName: "Execution Engine", HeadingPath: "src/engine.rs#run"},
+			{ID: "cc-1", DocumentID: "doc-c", ConceptName: "Storage Layer", HeadingPath: "03-store.md#store"},
+		}
+		graph := CodeDepArtifactInput{
+			CallEdges: []cognitive.CallEdge{
+				{CallerFile: "src/api.rs", CallerSymbol: "serve", CalleeFile: "src/engine.rs", CalleeSymbol: "run"},
+			},
+			Edges: []cognitive.SemanticGraphEdge{
+				{Source: "src/engine.rs", Target: "src/store.rs"},
+			},
+		}
+		out := DeriveCodeDepConceptEdges("doc-b", docFiles, concepts, graph)
+		require.Len(t, out, 3)
+		assert.Equal(t, "code_dep", out[0].Source)
+		assert.Equal(t, "ca-1", out[0].SourceID)
+		assert.Equal(t, "cb-1", out[0].TargetID)
+		assert.Equal(t, "depends_on", out[0].Type)
+		assert.Equal(t, "cb-1", out[1].SourceID)
+		assert.Equal(t, "cc-1", out[1].TargetID)
+		assert.Equal(t, "related", out[2].Type)
+	})
+}
+
+type mockReanchorFinalizeStore struct {
+	mockFinalizeStore
+	order []string
+}
+
+func (m *mockReanchorFinalizeStore) AttachContentChunks(_ context.Context, contentId, _ string) error {
+	m.order = append(m.order, "attach")
+	m.attached = append(m.attached, contentId)
+	return nil
+}
+
+func (m *mockReanchorFinalizeStore) DeleteLegacyChunks(_ context.Context, _ string) error {
+	m.order = append(m.order, "deleteLegacy")
+	return nil
+}
+
+func (m *mockReanchorFinalizeStore) StampProcessed(_ context.Context, _, _ string, _ *string, _ *string, _, _ string, _ bool) (bool, error) {
+	m.order = append(m.order, "stamp")
+	m.stamped = true
+	return true, nil
+}
+
+func (m *mockReanchorFinalizeStore) ReanchorConceptChunks(_ context.Context, docID string) error {
+	m.order = append(m.order, "reanchor:"+docID)
+	return nil
+}
+
+func TestFinalizeCallsReanchorAfterStampAndDeleteLegacy(t *testing.T) {
+	p := &PrepareResult{}
+	p.Doc.ID = "doc-reanchor"
+	p.Doc.Path = "docs/reanchor.md"
+	p.Doc.RepositoryID = "repo-1"
+	p.Chunker.MaxTokens = 1000
+	p.Chunker.Overlap = 100
+
+	store := &mockReanchorFinalizeStore{}
+	err := finalizeTranscription(context.Background(), Config{DefaultBranch: "main"}, store, p, "# Title\n\nBody content", "u1", "m1")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"attach", "stamp", "deleteLegacy", "reanchor:doc-reanchor"}, store.order)
 }

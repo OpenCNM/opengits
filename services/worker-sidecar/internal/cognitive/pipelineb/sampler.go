@@ -33,6 +33,8 @@ const (
 	stratifiedCapFloor        = 25
 	stratifiedCapCeiling      = 50
 	stratifiedCapPerSubsystem = 3
+	// Exceeds gateway's 5000ms outline_sampler_v1 timeout so HTTP roundtrip latency does not truncate valid responses.
+	defaultSamplerTimeout     = 12 * time.Second
 )
 
 func stratifiedSampleCap(subsystemCount int) int {
@@ -225,7 +227,7 @@ func SampleOrFallbackCoreFiles(
 
 	var sampled []string
 	if sampler != nil {
-		sampleCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		sampleCtx, cancel := context.WithTimeout(ctx, defaultSamplerTimeout)
 		defer cancel()
 
 		res, err := sampler.SampleCoreFiles(sampleCtx, sreq)

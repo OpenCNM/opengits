@@ -283,6 +283,23 @@ func TestCourseMapNavTreeFallbackAndEmpty(t *testing.T) {
 			},
 		},
 		{
+			name: "hydrates active TutorialOutline when Repository.NavTree is NULL",
+			setupStore: func(store *readFakeStore) {
+				seedAuth(t, store)
+				res := store.resolved["octo/kit"]
+				res.Repository.NavTree = nil
+				store.activeOutline = &ActiveOutlineInfo{
+					OutlineID: "ol-web",
+					Version:   2,
+					NavTree:   json.RawMessage(`[{"type":"directory","title":"Hooks","children":[{"type":"file","title":"useEffect","path":"hooks/use-effect.md"}]}]`),
+				}
+			},
+			checkOutput: func(t *testing.T, text string) {
+				assert.Contains(t, text, "🗺️ Course Map（文档大纲兜底，1 篇）")
+				assert.Contains(t, text, "1. useEffect [Path: hooks/use-effect.md]")
+			},
+		},
+		{
 			name: "empty codeClusters and empty navTree returns message",
 			setupStore: func(store *readFakeStore) {
 				seedAuth(t, store)
@@ -509,4 +526,34 @@ func TestResolveConceptNodeTwoStage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConceptDetails_WebDocsLiveURLOutlineHydration(t *testing.T) {
+	store := newReadFakeStore()
+	seedAuth(t, store)
+	res := store.resolved["octo/kit"]
+	res.Repository.Owner = "web-docs"
+	res.Repository.Category = "Web Docs"
+	res.Repository.NavTree = nil
+	res.Repository.RepoProfile = json.RawMessage(`{"sourceType":"web","originalUrl":"https://react.dev"}`)
+	store.repos["web-docs/kit"] = &res.Repository
+	store.resolved["web-docs/kit"] = res
+	store.conceptRich = []ConceptRichNode{
+		{
+			ID: "cc-web", ConceptName: "useState", Category: "api", Slug: "usestate",
+			DocumentPath: str("reference/useState.md"), HeadingPath: str("reference/useState.md#Usage"),
+		},
+	}
+	store.activeOutline = &ActiveOutlineInfo{
+		OutlineID: "ol-web-1",
+		Version:   1,
+		NavTree:   json.RawMessage(`[{"type":"directory","title":"Hooks","children":[{"type":"file","path":"reference/useState.md","sourceUrl":"https://react.dev/reference/react/useState"}]}]`),
+	}
+
+	ts := readTestServer(t, store, nil)
+	resp, body := callRead(t, ts, "/api/mcp/web-docs/kit", "read", `{"concept":"usestate","action":"details"}`)
+	defer resp.Body.Close()
+	text, isErr := parseResultText(t, body)
+	require.False(t, isErr)
+	assert.Contains(t, text, "- 原站链接 (Live URL): https://react.dev/reference/react/useState")
 }

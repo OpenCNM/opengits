@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/opengits/worker-sidecar/internal/concept"
@@ -14,11 +16,16 @@ import (
 
 type CompanionQuiz = concept.CompanionQuiz
 type ExtractedConcept = concept.ExtractedConcept
+type ConceptRelation = concept.ConceptRelation
 type ExtractedManifestResult = concept.ExtractedManifestResult
 type ConceptSeed = concept.ConceptSeed
 type DerivedEdge = concept.DerivedEdge
 type ChunkAnchorCandidate = concept.ChunkAnchorCandidate
 type ChunkAnchorMatch = concept.ChunkAnchorMatch
+
+type ConceptReanchorStore interface {
+	ReanchorConceptChunks(ctx context.Context, documentID string) error
+}
 
 func SlugifyConcept(name string) string      { return concept.SlugifyConcept(name) }
 func NormalizeHeadingKey(text string) string { return concept.NormalizeHeadingKey(text) }
@@ -55,6 +62,11 @@ type DocStore interface {
 	GetDocumentRepositoryInfo(ctx context.Context, docId string) (repoId, docPath, branch string, err error)
 }
 
+const (
+	legacyTakeawayPrefix = "【核心要点】"
+	legacyQuizPrefix     = "【测验 "
+)
+
 func FormatQuizzes(quizzes []CompanionQuiz) string {
 	if len(quizzes) == 0 {
 		return ""
@@ -65,7 +77,7 @@ func FormatQuizzes(quizzes []CompanionQuiz) string {
 		if explanation == "" {
 			explanation = fmt.Sprintf("答案序号: %d", q.CorrectIndex)
 		}
-		parts[idx] = fmt.Sprintf("【测验 %d】%s\n选项: %s\n解析: %s",
+		parts[idx] = fmt.Sprintf(legacyQuizPrefix+"%d】%s\n选项: %s\n解析: %s",
 			idx+1, q.Question, strings.Join(q.Options, " | "), explanation)
 	}
 	return strings.Join(parts, "\n\n")
@@ -75,7 +87,7 @@ func FormatTakeaways(takeaways []string) string {
 	if len(takeaways) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("【核心要点】\n- %s", strings.Join(takeaways, "\n- "))
+	return fmt.Sprintf(legacyTakeawayPrefix+"\n- %s", strings.Join(takeaways, "\n- "))
 }
 
 func ApplyQuizzesAndTakeaways(concepts []ExtractedConcept, quizzes []CompanionQuiz, takeaways []string, docPath string) []ExtractedConcept {
@@ -147,6 +159,40 @@ func ApplyQuizzesAndTakeaways(concepts []ExtractedConcept, quizzes []CompanionQu
 	}
 
 	return manifestConcepts
+}
+
+func stripLegacyReflectionBlocks(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, "\n\n")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		s := strings.TrimSpace(p)
+		if s == "" || strings.HasPrefix(s, legacyTakeawayPrefix) || strings.HasPrefix(s, legacyQuizPrefix) {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return strings.Join(kept, "\n\n")
+}
+
+// PrepareManifestConcepts normalizes concept copies for DB persistence without injecting
+// quiz/takeaway blocks into authorReflections or truncating beyond 5 items.
+func PrepareManifestConcepts(concepts []ExtractedConcept) []ExtractedConcept {
+	out := make([]ExtractedConcept, 0, len(concepts))
+	for _, c := range concepts {
+		cp := c
+		cp.AuthorReflections = stripLegacyReflectionBlocks(c.AuthorReflections)
+		cp.SopSteps = slices.Clone(c.SopSteps)
+		cp.SubTopics = slices.Clone(c.SubTopics)
+		cp.Tags = slices.Clone(c.Tags)
+		cp.Aliases = slices.Clone(c.Aliases)
+		cp.Prerequisites = slices.Clone(c.Prerequisites)
+		out = append(out, cp)
+	}
+	return out
 }
 
 type DocChunkRow struct {
@@ -223,6 +269,189 @@ func ResolveConceptChunkAnchor(item ExtractedConcept, chunks []DocChunkRow) (chu
 	return nil, nil, nil
 }
 
+func effectiveChunkHeadingPath(c *DocChunkRow) *string {
+	if c == nil {
+		return nil
+	}
+	if c.HeadingPath != nil && strings.TrimSpace(*c.HeadingPath) != "" {
+		return c.HeadingPath
+	}
+	if c.Heading != nil && strings.TrimSpace(*c.Heading) != "" {
+		h := strings.TrimSpace(*c.Heading)
+		return &h
+	}
+	return nil
+}
+
+func isCJKScriptRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r)
+}
+
+func flushWordTokens(word []rune, dst map[string]struct{}) {
+	if len(word) < 2 {
+		return
+	}
+	full := strings.ToLower(string(word))
+	dst[full] = struct{}{}
+	// Split camelCase/PascalCase runs into sub-tokens so symbol concepts match prose headings.
+	start := 0
+	for i := 1; i < len(word); i++ {
+		prevLower := unicode.IsLower(word[i-1]) || unicode.IsDigit(word[i-1])
+		curUpper := unicode.IsUpper(word[i])
+		nextLower := i+1 < len(word) && unicode.IsLower(word[i+1])
+		acronymsBreak := unicode.IsUpper(word[i-1]) && curUpper && nextLower
+		if (prevLower && curUpper) || acronymsBreak {
+			if i-start >= 2 {
+				dst[strings.ToLower(string(word[start:i]))] = struct{}{}
+			}
+			start = i
+		}
+	}
+	if start > 0 && len(word)-start >= 2 {
+		dst[strings.ToLower(string(word[start:]))] = struct{}{}
+	}
+}
+
+func flushCJKTokens(run []rune, dst map[string]struct{}) {
+	if len(run) == 0 {
+		return
+	}
+	if len(run) == 1 {
+		dst[string(run)] = struct{}{}
+		return
+	}
+	for i := 0; i+1 < len(run); i++ {
+		dst[string(run[i:i+2])] = struct{}{}
+	}
+}
+
+func extractConceptMatchTokens(text string) map[string]struct{} {
+	tokens := make(map[string]struct{})
+	var wordRun []rune
+	var cjkRun []rune
+	for _, r := range text {
+		switch {
+		case isCJKScriptRune(r):
+			flushWordTokens(wordRun, tokens)
+			wordRun = wordRun[:0]
+			cjkRun = append(cjkRun, r)
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			flushCJKTokens(cjkRun, tokens)
+			cjkRun = cjkRun[:0]
+			wordRun = append(wordRun, r)
+		default:
+			flushWordTokens(wordRun, tokens)
+			wordRun = wordRun[:0]
+			flushCJKTokens(cjkRun, tokens)
+			cjkRun = cjkRun[:0]
+		}
+	}
+	flushWordTokens(wordRun, tokens)
+	flushCJKTokens(cjkRun, tokens)
+	return tokens
+}
+
+func countTokenOverlap(query, target map[string]struct{}) int {
+	if len(query) == 0 || len(target) == 0 {
+		return 0
+	}
+	hits := 0
+	for tok := range query {
+		if _, ok := target[tok]; ok {
+			hits++
+		}
+	}
+	return hits
+}
+
+func scoreChunkOverlap(item ExtractedConcept, chunk DocChunkRow) int {
+	anchorParts := []string{item.SourceHeading, item.ConceptName, item.CanonicalTerm}
+	anchorParts = append(anchorParts, item.Aliases...)
+	anchorTokens := extractConceptMatchTokens(strings.Join(anchorParts, " "))
+
+	contextParts := []string{item.Summary}
+	contextParts = append(contextParts, item.SubTopics...)
+	contextParts = append(contextParts, item.Tags...)
+	contextTokens := extractConceptMatchTokens(strings.Join(contextParts, " "))
+
+	var headingParts []string
+	rawHeading := ""
+	if chunk.Heading != nil {
+		rawHeading = *chunk.Heading
+		headingParts = append(headingParts, rawHeading)
+	}
+	if chunk.HeadingPath != nil {
+		headingParts = append(headingParts, *chunk.HeadingPath)
+	}
+	headingText := strings.Join(headingParts, " ")
+	headingTokens := extractConceptMatchTokens(headingText)
+	contentTokens := extractConceptMatchTokens(chunk.Content)
+
+	score := countTokenOverlap(anchorTokens, headingTokens)*5 +
+		countTokenOverlap(contextTokens, headingTokens)*2 +
+		countTokenOverlap(anchorTokens, contentTokens)*2 +
+		countTokenOverlap(contextTokens, contentTokens)
+
+	// Guard normalized key checks against empty strings so empty NormalizeHeadingKey never matches everything.
+	headingNorm := NormalizeHeadingKey(headingText)
+	contentNorm := NormalizeHeadingKey(chunk.Content)
+	for _, needle := range []string{item.SourceHeading, item.ConceptName, item.CanonicalTerm} {
+		nk := NormalizeHeadingKey(needle)
+		if len([]rune(nk)) < 2 {
+			continue
+		}
+		if headingNorm != "" && (strings.Contains(headingNorm, nk) || strings.Contains(nk, headingNorm)) {
+			score += 8
+		} else if contentNorm != "" && strings.Contains(contentNorm, nk) {
+			score += 4
+		}
+	}
+
+	if score > 0 && NormalizeHeadingKey(rawHeading) != "general" {
+		score++
+	}
+	return score
+}
+
+// ResolveConceptChunkAnchorWithFallback keeps exact MatchChunkAnchor precedence and falls back
+// deterministically via token overlap (and first real chunk) when chunks exist so chunkId is not orphaned.
+func ResolveConceptChunkAnchorWithFallback(item ExtractedConcept, chunks []DocChunkRow) (chunkID *string, headingPath *string, matchedChunk *DocChunkRow) {
+	if cid, hp, mc := ResolveConceptChunkAnchor(item, chunks); cid != nil {
+		if hp == nil {
+			hp = effectiveChunkHeadingPath(mc)
+		}
+		return cid, hp, mc
+	}
+	if len(chunks) == 0 {
+		return nil, nil, nil
+	}
+
+	bestIdx := -1
+	bestScore := 0
+	for i := range chunks {
+		if score := scoreChunkOverlap(item, chunks[i]); score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		chosen := &chunks[bestIdx]
+		return &chosen.ID, effectiveChunkHeadingPath(chosen), chosen
+	}
+
+	if strings.TrimSpace(item.ConceptName) == "" && strings.TrimSpace(item.SourceHeading) == "" {
+		return nil, nil, nil
+	}
+	for i := range chunks {
+		if strings.TrimSpace(chunks[i].Content) != "" {
+			chosen := &chunks[i]
+			return &chosen.ID, effectiveChunkHeadingPath(chosen), chosen
+		}
+	}
+	chosen := &chunks[0]
+	return &chosen.ID, effectiveChunkHeadingPath(chosen), chosen
+}
+
 func EnrichPrinciplesText(item ExtractedConcept, chunkID *string, matchedChunk *DocChunkRow) string {
 	principlesText := item.PrinciplesText
 	if chunkID != nil && (principlesText == "" || principlesText == item.Summary) {
@@ -272,6 +501,9 @@ func (s *PgxStore) StoreDocumentMetadata(ctx context.Context, repositoryId, docI
 	}
 	if err := s.SyncDocumentCurriculumEdge(ctx, repositoryId, docId); err != nil {
 		log.Printf("[store-ext] SyncDocumentCurriculumEdge warning for %s: %v", docId, err)
+	}
+	if err := s.SyncDocumentCodeDepEdges(ctx, repositoryId, docId); err != nil {
+		log.Printf("[store-ext] SyncDocumentCodeDepEdges warning for %s: %v", docId, err)
 	}
 	if err := s.SaveDocumentQuizzes(ctx, repositoryId, docId, manifest.Quizzes); err != nil {
 		log.Printf("[store-ext] SaveDocumentQuizzes warning for %s: %v", docId, err)

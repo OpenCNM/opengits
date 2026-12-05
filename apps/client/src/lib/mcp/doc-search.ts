@@ -37,6 +37,8 @@ export interface LocatorHit {
 
 export interface SearchRepositoryDocsOptions {
   includeContent?: boolean;
+  gotchasOnly?: boolean;
+  snippetMaxLen?: number;
 }
 
 // Fail-closed on backend outage so infrastructure failures never pollute BLIND_SPOT metrics.
@@ -74,7 +76,10 @@ export async function searchRepositoryDocs(
       userId,
       locale,
       version,
-      contentTypes: contentTypes as string[] | undefined,
+      contentTypes: options?.gotchasOnly ? undefined : (contentTypes as string[] | undefined),
+      gotchasOnly: options?.gotchasOnly,
+      isGlobal: false,
+      snippetMaxLen: options?.snippetMaxLen ?? (options?.gotchasOnly ? 320 : undefined),
       includeContent,
       tokenBudget,
     });
@@ -226,7 +231,8 @@ export async function locateRepositorySections(
   contentTypes?: string[],
   locale?: string,
   rawQuery?: string,
-  userId?: string | null
+  userId?: string | null,
+  options?: { gotchasOnly?: boolean; snippetMaxLen?: number }
 ): Promise<LocatorHit[]> {
   try {
     if (!repositoryId || typeof repositoryId !== 'string' || !query || typeof query !== 'string' || !query.trim()) {
@@ -245,7 +251,11 @@ export async function locateRepositorySections(
       locale,
       fallbackQuery,
       userId,
-      { includeContent: false }
+      {
+        includeContent: false,
+        gotchasOnly: options?.gotchasOnly,
+        snippetMaxLen: options?.snippetMaxLen,
+      }
     );
     if (candidates.length === 0) return [];
 
@@ -265,13 +275,17 @@ export async function locateRepositorySections(
       const dedupeKey = hit.id || `${hit.path}::${hit.headingPath || hit.heading || ''}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
+      // Preserve warning-centered snippets computed by the sidecar rather than re-cropping around query tokens.
+      const snippet = options?.gotchasOnly && hit.snippet
+        ? hit.snippet
+        : buildLocatorSnippet(hit.snippet || hit.content, fallbackKeywords);
       hits.push({
         id: hit.id,
         path: hit.path,
         title: hit.title,
         heading: hit.heading,
         headingPath: hit.headingPath,
-        snippet: buildLocatorSnippet(hit.snippet || hit.content, fallbackKeywords),
+        snippet,
         similarity: Math.min(1, Math.max(0, score)),
         editionLabel: hit.editionLabel,
       });

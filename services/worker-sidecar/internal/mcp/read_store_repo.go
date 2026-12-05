@@ -1,18 +1,22 @@
 package mcp
 
 import (
-	"time"
-
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/opengits/worker-sidecar/internal/platform/db"
 	"github.com/opengits/worker-sidecar/internal/rsg"
 )
+
+// ErrEditionNotFound indicates an explicitly requested edition does not exist for a repository.
+var ErrEditionNotFound = errors.New("requested edition not found")
 
 func toRepoRow(id, owner, repo, branch, edition string, semVerLabel pgtype.Text, mcpStatus string, category pgtype.Text, isPublic bool, navTree, repoProfile []byte) *RepoRow {
 	var sv *string
@@ -85,9 +89,10 @@ func (s *pgxStore) HasSavedRepoAccess(ctx context.Context, repositoryID, userID 
 var resolveCache = newTTLCache(60*time.Second, 1024)
 
 func (s *pgxStore) ResolveSingleRepo(ctx context.Context, owner, repo, defaultBranch, edition, userID string) (*ResolvedRepo, error) {
-	cacheKey := strings.ToLower(owner) + "|" + strings.ToLower(repo) + "|" + defaultBranch + "|" + edition + "|" + userID
+	wantedEdition := trimSpace(edition)
+	cacheKey := strings.ToLower(owner) + "|" + strings.ToLower(repo) + "|" + defaultBranch + "|" + wantedEdition + "|" + userID
 	v, err := resolveCache.getOrLoadWithCustomTTL(cacheKey, func() (any, time.Duration, error) {
-		resolved, qerr := s.resolveSingleRepoUncached(ctx, owner, repo, defaultBranch, edition, userID)
+		resolved, qerr := s.resolveSingleRepoUncached(ctx, owner, repo, defaultBranch, wantedEdition, userID)
 		if qerr != nil {
 			return nil, 0, qerr
 		}
@@ -108,7 +113,7 @@ func (s *pgxStore) ResolveSingleRepo(ctx context.Context, owner, repo, defaultBr
 func (s *pgxStore) resolveSingleRepoUncached(ctx context.Context, owner, repo, defaultBranch, edition, userID string) (*ResolvedRepo, error) {
 
 	ownerT, repoT := strings.ToLower(trimSpace(owner)), strings.ToLower(trimSpace(repo))
-	wantedEdition := edition
+	wantedEdition := trimSpace(edition)
 
 	var row *RepoRow
 	var err error
@@ -151,8 +156,9 @@ func (s *pgxStore) resolveSingleRepoUncached(ctx context.Context, owner, repo, d
 	if err != nil {
 		return nil, err
 	}
+	// Fail closed when an explicit edition is requested so typos never silently serve another edition.
 	if row == nil && wantedEdition != "" {
-		return s.ResolveSingleRepo(ctx, owner, repo, defaultBranch, "", userID)
+		return nil, fmt.Errorf("%w: %q for %s/%s", ErrEditionNotFound, wantedEdition, ownerT, repoT)
 	}
 	if row == nil && ownerT != "personal" && ownerT != "default" {
 		// Fall back to the canonical repository row so single-edition repos (e.g. ed_fq_* on non-main branches) resolve when no edition is specified.
@@ -342,4 +348,215 @@ func (s *pgxStore) HasPrivateDocs(ctx context.Context, repositoryID, userID stri
 		OwnerUserId:  pgtype.Text{String: userID, Valid: true},
 	})
 	return err == nil && one == 1
+}
+
+type outlineProjectedNode struct {
+	Type     string                 `json:"type"`
+	Kind     string                 `json:"kind,omitempty"`
+	Title    string                 `json:"title"`
+	Summary  string                 `json:"summary,omitempty"`
+	Path     string                 `json:"path,omitempty"`
+	Children []outlineProjectedNode `json:"children,omitempty"`
+}
+
+// ListActiveOutlinesByRepoIDs batch-projects active TutorialOutline parts/chapters into NavTree JSON
+// so Hub overviews, manifests, and resource listings avoid N+1 queries and stale NULL Repository.navTree.
+func (s *pgxStore) ListActiveOutlinesByRepoIDs(ctx context.Context, repositoryIDs []string) (map[string]*ActiveOutlineInfo, error) {
+	if len(repositoryIDs) == 0 || s == nil || (s.pool == nil && s.querier == nil) {
+		return nil, nil
+	}
+	rows, err := s.repoQueries().MCPListActiveOutlinesByRepoIDs(ctx, repositoryIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+
+	type chapterAccum struct {
+		id        string
+		partID    string
+		partTitle string
+		partOrder int
+		title     string
+		summary   string
+		order     int
+		firstPath string
+		children  []outlineProjectedNode
+		seenNodes map[string]bool
+	}
+	type repoAccum struct {
+		outlineID  string
+		mode       string
+		version    int
+		chapters   []*chapterAccum
+		chapterMap map[string]*chapterAccum
+	}
+
+	repoOrder := make([]string, 0, len(repositoryIDs))
+	byRepo := make(map[string]*repoAccum, len(repositoryIDs))
+
+	for _, r := range rows {
+		acc, ok := byRepo[r.RepositoryId]
+		if !ok {
+			acc = &repoAccum{
+				outlineID:  r.OutlineID,
+				mode:       r.OutlineMode,
+				version:    int(r.OutlineVersion),
+				chapterMap: make(map[string]*chapterAccum),
+			}
+			byRepo[r.RepositoryId] = acc
+			repoOrder = append(repoOrder, r.RepositoryId)
+		}
+
+		ch, chOK := acc.chapterMap[r.ChapterID]
+		if !chOK {
+			ch = &chapterAccum{
+				id:        r.ChapterID,
+				partID:    r.PartID.String,
+				partTitle: r.PartTitle.String,
+				partOrder: int(r.PartOrder.Int32),
+				title:     strings.TrimSpace(r.ChapterTitle),
+				summary:   strings.TrimSpace(r.ChapterSummary.String),
+				order:     int(r.ChapterOrder),
+				seenNodes: make(map[string]bool),
+			}
+			acc.chapterMap[r.ChapterID] = ch
+			acc.chapters = append(acc.chapters, ch)
+		}
+
+		if r.NodeID.Valid && r.NodeID.String != "" && !ch.seenNodes[r.NodeID.String] {
+			ch.seenNodes[r.NodeID.String] = true
+			docPath := strings.TrimSpace(r.DocPath.String)
+			if ch.firstPath == "" && docPath != "" {
+				ch.firstPath = docPath
+			}
+			nodeTitle := strings.TrimSpace(r.NodeTitle.String)
+			if nodeTitle != "" || docPath != "" {
+				if nodeTitle == "" {
+					nodeTitle = docPath
+				}
+				ch.children = append(ch.children, outlineProjectedNode{
+					Type:  "file",
+					Title: nodeTitle,
+					Path:  docPath,
+				})
+			}
+		}
+	}
+
+	out := make(map[string]*ActiveOutlineInfo, len(byRepo))
+	for _, repoID := range repoOrder {
+		acc := byRepo[repoID]
+		type partGroup struct {
+			id            string
+			title         string
+			order         int
+			firstSubOrder int
+			chapters      []outlineProjectedNode
+		}
+		type rootItem struct {
+			order    int
+			subOrder int
+			title    string
+			node     outlineProjectedNode
+		}
+
+		partOrder := make([]string, 0)
+		parts := make(map[string]*partGroup)
+		var rootItems []rootItem
+
+		for _, ch := range acc.chapters {
+			if ch.title == "" {
+				continue
+			}
+			chNode := outlineProjectedNode{
+				Type:    "file",
+				Kind:    "chapter",
+				Title:   ch.title,
+				Summary: ch.summary,
+				Path:    ch.firstPath,
+			}
+			if len(ch.children) > 1 {
+				chNode.Type = "directory"
+				chNode.Path = ""
+				chNode.Children = ch.children
+			}
+
+			if ch.partID != "" && ch.partTitle != "" {
+				pg, exists := parts[ch.partID]
+				if !exists {
+					pg = &partGroup{
+						id:            ch.partID,
+						title:         ch.partTitle,
+						order:         ch.partOrder,
+						firstSubOrder: ch.order,
+					}
+					parts[ch.partID] = pg
+					partOrder = append(partOrder, ch.partID)
+				}
+				pg.chapters = append(pg.chapters, chNode)
+				continue
+			}
+
+			rootItems = append(rootItems, rootItem{
+				order:    ch.order,
+				subOrder: ch.order,
+				title:    ch.title,
+				node:     chNode,
+			})
+		}
+
+		for _, pid := range partOrder {
+			pg := parts[pid]
+			if len(pg.chapters) == 0 {
+				continue
+			}
+			order := pg.order
+			if order == 0 {
+				order = pg.firstSubOrder
+			}
+			rootItems = append(rootItems, rootItem{
+				order:    order,
+				subOrder: pg.firstSubOrder,
+				title:    pg.title,
+				node: outlineProjectedNode{
+					Type:     "directory",
+					Kind:     "part",
+					Title:    pg.title,
+					Children: pg.chapters,
+				},
+			})
+		}
+
+		sort.SliceStable(rootItems, func(i, j int) bool {
+			if rootItems[i].order != rootItems[j].order {
+				return rootItems[i].order < rootItems[j].order
+			}
+			if rootItems[i].subOrder != rootItems[j].subOrder {
+				return rootItems[i].subOrder < rootItems[j].subOrder
+			}
+			return rootItems[i].title < rootItems[j].title
+		})
+
+		nodes := make([]outlineProjectedNode, 0, len(rootItems))
+		for _, item := range rootItems {
+			nodes = append(nodes, item.node)
+		}
+		if len(nodes) == 0 {
+			continue
+		}
+		navJSON, marshalErr := json.Marshal(nodes)
+		if marshalErr != nil {
+			continue
+		}
+		out[repoID] = &ActiveOutlineInfo{
+			OutlineID: acc.outlineID,
+			Mode:      acc.mode,
+			Version:   acc.version,
+			NavTree:   navJSON,
+		}
+	}
+
+	return out, nil
 }

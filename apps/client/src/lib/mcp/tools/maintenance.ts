@@ -69,8 +69,33 @@ async function runBreakingChangesInner(args: BreakingChangesArgs, extra: any, ru
     const ctx = targets[0];
     const locatorMode = detail === 'locator';
 
-    const docsResults = locatorMode ? [] : await searchRepositoryDocs(ctx.repository.id, `${query} breaking change migration`, takeLimit, undefined, undefined, undefined, undefined, query, runtime.userId);
-    const locatorHits = locatorMode ? await locateRepositorySections(ctx.repository.id, `${query} breaking change migration`, Math.max(takeLimit, 5), undefined, undefined, undefined, query, runtime.userId) : [];
+    const docsResults = locatorMode
+      ? []
+      : await searchRepositoryDocs(
+          ctx.repository.id,
+          query,
+          takeLimit,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          query,
+          runtime.userId,
+          { gotchasOnly: true, snippetMaxLen: 320 }
+        );
+    const locatorHits = locatorMode
+      ? await locateRepositorySections(
+          ctx.repository.id,
+          query,
+          Math.max(takeLimit, 5),
+          undefined,
+          undefined,
+          undefined,
+          query,
+          runtime.userId,
+          { gotchasOnly: true, snippetMaxLen: 320 }
+        )
+      : [];
     const breakingCount = locatorMode ? locatorHits.length : docsResults.length;
 
 if (breakingCount === 0) {
@@ -114,7 +139,17 @@ if (breakingCount === 0) {
     async (ctx) => {
       try {
         const hits = await withTimeout(
-          locateRepositorySections(ctx.repository.id, `${query} breaking change migration`, Math.max(takeLimit, 5), undefined, undefined, undefined, query, runtime.userId),
+          locateRepositorySections(
+            ctx.repository.id,
+            query,
+            Math.max(takeLimit, 5),
+            undefined,
+            undefined,
+            undefined,
+            query,
+            runtime.userId,
+            { gotchasOnly: true, snippetMaxLen: 320 }
+          ),
           MCP_FANOUT_PER_REPO_TIMEOUT_MS,
           [] as LocatorHit[]
         );
@@ -161,7 +196,7 @@ if (breakingCount === 0) {
   if (detail === 'full') {
     const detailBlocks = await buildFanoutDetailBlocks({
       perRepoHits,
-      expandedQuery: `${query} breaking change migration`,
+      expandedQuery: query,
       rawQuery: query,
       detail: 'full',
       tokenBudget: tokenBudget,

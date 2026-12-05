@@ -357,6 +357,7 @@ func (s *readService) runRead(ctx context.Context, resolved *ResolvedRepo, userI
 	originalURL, _ := profile["originalUrl"].(string)
 	liveURL := ""
 	if isWeb {
+		s.hydrateNavTreeFromOutline(ctx, &repo, false)
 		liveURL = resolveDocLiveURL(repo.NavTree, doc.Path, originalURL)
 	}
 	liveURLLine := ""
@@ -599,37 +600,62 @@ type navTreeNode struct {
 	Children  []navTreeNode `json:"children"`
 }
 
+func normalizeDocURLPath(p string) string {
+	norm := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(p), "/"))
+	norm = strings.TrimSuffix(strings.TrimSuffix(norm, ".mdx"), ".md")
+	return norm
+}
+
+func parseNavTreeRoots(navTree json.RawMessage) []navTreeNode {
+	if isEmptyNavTreeJSON(navTree) {
+		return nil
+	}
+	var nodes []navTreeNode
+	if err := json.Unmarshal(navTree, &nodes); err == nil {
+		return nodes
+	}
+	var wrapper struct {
+		navTreeNode
+		Nodes   []navTreeNode `json:"nodes"`
+		NavTree []navTreeNode `json:"navTree"`
+		Items   []navTreeNode `json:"items"`
+	}
+	if err := json.Unmarshal(navTree, &wrapper); err != nil {
+		return nil
+	}
+	switch {
+	case len(wrapper.Nodes) > 0:
+		return wrapper.Nodes
+	case len(wrapper.NavTree) > 0:
+		return wrapper.NavTree
+	case len(wrapper.Items) > 0:
+		return wrapper.Items
+	default:
+		return []navTreeNode{wrapper.navTreeNode}
+	}
+}
+
 func resolveDocLiveURL(navTree json.RawMessage, docPath, fallbackRootURL string) string {
-	if len(navTree) == 0 {
+	roots := parseNavTreeRoots(navTree)
+	if len(roots) == 0 || strings.TrimSpace(docPath) == "" {
 		return fallbackRootURL
 	}
-	var root navTreeNode
-	if err := json.Unmarshal(navTree, &root); err != nil {
-		return fallbackRootURL
-	}
-	target := strings.ToLower(docPath)
-	target = strings.TrimSuffix(strings.TrimSuffix(target, ".mdx"), ".md")
-	var found string
-	var walk func(node navTreeNode)
-	walk = func(node navTreeNode) {
-		if found != "" {
-			return
-		}
-		nodePath := strings.ToLower(node.Path)
-		nodePath = strings.TrimSuffix(strings.TrimSuffix(nodePath, ".mdx"), ".md")
-		if nodePath != "" && nodePath == target && node.SourceURL != "" {
-			found = node.SourceURL
-			return
-		}
-		for _, child := range node.Children {
-			walk(child)
-			if found != "" {
-				return
+	target := normalizeDocURLPath(docPath)
+	var walk func(nodes []navTreeNode) string
+	walk = func(nodes []navTreeNode) string {
+		for _, node := range nodes {
+			if node.Path != "" && normalizeDocURLPath(node.Path) == target && strings.TrimSpace(node.SourceURL) != "" {
+				return strings.TrimSpace(node.SourceURL)
+			}
+			if len(node.Children) > 0 {
+				if hit := walk(node.Children); hit != "" {
+					return hit
+				}
 			}
 		}
+		return ""
 	}
-	walk(root)
-	if found != "" {
+	if found := walk(roots); found != "" {
 		return found
 	}
 	return fallbackRootURL

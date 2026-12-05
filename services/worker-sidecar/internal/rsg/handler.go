@@ -7,9 +7,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -58,6 +60,14 @@ type ArchiveEnsurer func(ctx context.Context, owner, repo, sha string) (string, 
 
 type CuratedFileLoader interface {
 	LoadCuratedPaths(ctx context.Context, owner, repo string) ([]string, error)
+}
+
+type CuratedFileLoaderForSha interface {
+	LoadCuratedPathsForSha(ctx context.Context, owner, repo, gitSha string) ([]string, error)
+}
+
+type GraphLockRepo interface {
+	WithGraphLock(ctx context.Context, owner, repo, sha string, fn func() error) error
 }
 
 type Handler struct {
@@ -229,15 +239,17 @@ func SelectBoundedNodesForGiantRepo(
 	}
 
 	curatedSet := make(map[string]bool, len(curatedPaths))
-	for _, p := range curatedPaths {
-		norm := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(p)), "./"))
-		if norm != "" {
+	curatedRank := make(map[string]int, len(curatedPaths))
+	for i, p := range curatedPaths {
+		norm := normalizeCuratedNodePath(p)
+		if norm != "" && !curatedSet[norm] {
 			curatedSet[norm] = true
+			curatedRank[norm] = i
 		}
 	}
 
-	var curatedNodes, configNodes, testNodes []GitNode
-	nonTestByTop := make(map[string][]GitNode)
+	var curatedNodes, configNodes, testNodes, nonTestNodes []GitNode
+	topCounts := make(map[string]int)
 
 	for _, n := range nodes {
 		if n.Type != "blob" {
@@ -247,7 +259,7 @@ func SelectBoundedNodesForGiantRepo(
 			continue
 		}
 		cleanPath := strings.TrimPrefix(filepath.ToSlash(n.Path), "./")
-		if strings.HasSuffix(cleanPath, "composer.json") || (strings.HasSuffix(cleanPath, ".json") && isTsConfigPath(cleanPath)) {
+		if isBoundedConfigNode(cleanPath) {
 			if n.Size <= int64(maxBytes) {
 				configNodes = append(configNodes, n)
 			}
@@ -266,11 +278,12 @@ func SelectBoundedNodesForGiantRepo(
 			}
 			continue
 		}
-		top := ""
+		nonTestNodes = append(nonTestNodes, n)
+		top := cleanPath
 		if idx := strings.IndexByte(cleanPath, '/'); idx >= 0 {
 			top = cleanPath[:idx]
 		}
-		nonTestByTop[top] = append(nonTestByTop[top], n)
+		topCounts[top]++
 	}
 
 	sortByDepthThenPath := func(s []GitNode) {
@@ -283,19 +296,69 @@ func SelectBoundedNodesForGiantRepo(
 			return s[i].Path < s[j].Path
 		})
 	}
-	sortByDepthThenPath(curatedNodes)
+	// Preserve caller priority order on curatedPaths before depth tie-breaking so newly added edition paths are not crowded out.
+	sort.Slice(curatedNodes, func(i, j int) bool {
+		ni := normalizeCuratedNodePath(curatedNodes[i].Path)
+		nj := normalizeCuratedNodePath(curatedNodes[j].Path)
+		ri, okI := curatedRank[ni]
+		rj, okJ := curatedRank[nj]
+		if okI && okJ && ri != rj {
+			return ri < rj
+		}
+		di := strings.Count(curatedNodes[i].Path, "/")
+		dj := strings.Count(curatedNodes[j].Path, "/")
+		if di != dj {
+			return di < dj
+		}
+		return curatedNodes[i].Path < curatedNodes[j].Path
+	})
 	sortByDepthThenPath(configNodes)
-	if len(configNodes) > 20 {
-		configNodes = configNodes[:20]
+	maxConfigNodes := maxFiles / 5
+	if maxConfigNodes > 24 {
+		maxConfigNodes = 24
+	}
+	if maxConfigNodes < 4 && maxFiles >= 4 {
+		maxConfigNodes = 4
+	}
+	if len(configNodes) > maxConfigNodes {
+		configNodes = configNodes[:maxConfigNodes]
 	}
 
-	topDirs := make([]string, 0, len(nonTestByTop))
-	for top, bucket := range nonTestByTop {
-		sortByDepthThenPath(bucket)
-		nonTestByTop[top] = bucket
-		topDirs = append(topDirs, top)
+	// Subdivide workspace monorepo roots (e.g. codex-rs/<crate>) by 2-level subdir so crates g..z are never starved alphabetically.
+	subdivideThreshold := len(nonTestNodes) / 3
+	if subdivideThreshold < 20 {
+		subdivideThreshold = 20
 	}
-	sort.Strings(topDirs)
+	nonTestByBucket := make(map[string][]GitNode)
+	for _, n := range nonTestNodes {
+		cleanPath := strings.TrimPrefix(filepath.ToSlash(n.Path), "./")
+		parts := strings.SplitN(cleanPath, "/", 3)
+		bucket := parts[0]
+		if len(parts) >= 3 && topCounts[parts[0]] > subdivideThreshold {
+			bucket = parts[0] + "/" + parts[1]
+		}
+		nonTestByBucket[bucket] = append(nonTestByBucket[bucket], n)
+	}
+
+	bucketKeys := make([]string, 0, len(nonTestByBucket))
+	for key, bucket := range nonTestByBucket {
+		sort.Slice(bucket, func(i, j int) bool {
+			ei := defs.entryPointFilesSet[strings.ToLower(path.Base(bucket[i].Path))]
+			ej := defs.entryPointFilesSet[strings.ToLower(path.Base(bucket[j].Path))]
+			if ei != ej {
+				return ei
+			}
+			di := strings.Count(bucket[i].Path, "/")
+			dj := strings.Count(bucket[j].Path, "/")
+			if di != dj {
+				return di < dj
+			}
+			return bucket[i].Path < bucket[j].Path
+		})
+		nonTestByBucket[key] = bucket
+		bucketKeys = append(bucketKeys, key)
+	}
+	sort.Strings(bucketKeys)
 
 	selected := make([]GitNode, 0, maxFiles)
 	appendWithinBudget := func(n GitNode) bool {
@@ -319,8 +382,8 @@ func SelectBoundedNodesForGiantRepo(
 
 	for idx := 0; len(selected) < maxFiles; idx++ {
 		progressed := false
-		for _, top := range topDirs {
-			bucket := nonTestByTop[top]
+		for _, key := range bucketKeys {
+			bucket := nonTestByBucket[key]
 			if idx < len(bucket) {
 				progressed = true
 				if !appendWithinBudget(bucket[idx]) {
@@ -512,7 +575,11 @@ func (h *Handler) LoadOrBuildSemanticGraph(ctx context.Context, owner, repo, sha
 		art, berr := h.buildGraphArtifact(buildCtx, GraphBuildRequest{Owner: owner, Repo: repo, Sha: sha})
 		if errors.Is(berr, errGiantRepoBuild) {
 			var curated []string
-			if loader, ok := h.graphRepo.(CuratedFileLoader); ok {
+			if shaLoader, ok := h.graphRepo.(CuratedFileLoaderForSha); ok {
+				if paths, lerr := shaLoader.LoadCuratedPathsForSha(buildCtx, owner, repo, sha); lerr == nil {
+					curated = paths
+				}
+			} else if loader, ok := h.graphRepo.(CuratedFileLoader); ok {
 				if paths, lerr := loader.LoadCuratedPaths(buildCtx, owner, repo); lerr == nil {
 					curated = paths
 				}
@@ -550,6 +617,92 @@ func (h *Handler) LoadOrBuildSemanticGraph(ctx context.Context, owner, repo, sha
 	return art, nil
 }
 
+var (
+	ensureBoundedLocksMu sync.Mutex
+	ensureBoundedLocks   = make(map[string]*sync.Mutex)
+)
+
+func withEnsureGraphMutex(key string, fn func() error) error {
+	ensureBoundedLocksMu.Lock()
+	mu, ok := ensureBoundedLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		ensureBoundedLocks[key] = mu
+	}
+	ensureBoundedLocksMu.Unlock()
+
+	mu.Lock()
+	defer mu.Unlock()
+	return fn()
+}
+
+func isBoundedConfigNode(cleanPath string) bool {
+	return path.Base(cleanPath) == "Cargo.toml" ||
+		strings.HasSuffix(cleanPath, "composer.json") ||
+		(strings.HasSuffix(cleanPath, ".json") && isTsConfigPath(cleanPath))
+}
+
+func normalizeCuratedNodePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(s, '#'); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	s = strings.TrimPrefix(s, "./")
+	s = strings.TrimLeft(s, "/")
+	return strings.ToLower(s)
+}
+
+func unionRawPaths(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, group := range groups {
+		for _, p := range group {
+			norm := normalizeCuratedNodePath(p)
+			if norm == "" || seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			clean := strings.TrimSpace(p)
+			if idx := strings.IndexByte(clean, '#'); idx > 0 {
+				clean = strings.TrimSpace(clean[:idx])
+			}
+			clean = strings.TrimLeft(strings.TrimPrefix(strings.ReplaceAll(clean, "\\", "/"), "./"), "/")
+			if clean != "" {
+				out = append(out, clean)
+			}
+		}
+	}
+	return out
+}
+
+func filterUncoveredCuratedNodes(
+	curated []string,
+	existingNodes map[string]bool,
+	eligibleSet map[string]bool,
+	defs *LanguageDefinitions,
+	patterns Patterns,
+) []string {
+	var missing []string
+	for _, raw := range curated {
+		norm := normalizeCuratedNodePath(raw)
+		if norm == "" || existingNodes[norm] {
+			continue
+		}
+		if len(eligibleSet) > 0 && !eligibleSet[norm] {
+			continue
+		}
+		if patterns != nil && (patterns.IsNonContentDir(norm) || patterns.IsNonContentFile(norm)) {
+			continue
+		}
+		if defs != nil && defs.DetectLanguage(norm) == nil {
+			continue
+		}
+		missing = append(missing, raw)
+	}
+	return missing
+}
+
 func EnsureBoundedSemanticGraph(
 	ctx context.Context,
 	archiveRoot, graphDir, owner, repo, sha string,
@@ -582,54 +735,175 @@ func EnsureBoundedSemanticGraph(
 		}
 	}
 
-	if existing, err := LoadSemanticGraphArtifact(graphDir, owner, repo, sha); err == nil && existing != nil {
+	lockKey := strings.ToLower(strings.TrimSpace(owner)) + "/" + strings.ToLower(strings.TrimSpace(repo)) + "@" + strings.ToLower(strings.TrimSpace(sha))
+	var outArtifact *SemanticGraphArtifact
+	runLocked := func() error {
+		var dbCurated []string
+		if shaLoader, ok := graphRepo.(CuratedFileLoaderForSha); ok {
+			if paths, lerr := shaLoader.LoadCuratedPathsForSha(ctx, owner, repo, sha); lerr == nil {
+				dbCurated = paths
+			}
+		} else if loader, ok := graphRepo.(CuratedFileLoader); ok {
+			if paths, lerr := loader.LoadCuratedPaths(ctx, owner, repo); lerr == nil {
+				dbCurated = paths
+			}
+		}
+		allCurated := unionRawPaths(curatedPaths, dbCurated)
+
+		var existing *SemanticGraphArtifact
+		if diskArt, err := LoadSemanticGraphArtifact(graphDir, owner, repo, sha); err == nil && diskArt != nil {
+			existing = diskArt
+		}
 		if graphRepo != nil {
-			_ = graphRepo.SaveArtifact(ctx, owner, repo, sha, existing)
+			if persisted, err := graphRepo.LoadArtifact(ctx, owner, repo, sha); err == nil && persisted != nil {
+				if existing == nil || len(persisted.Nodes) > len(existing.Nodes) {
+					existing = persisted
+				}
+			}
 		}
-		return existing, nil
-	}
-	if graphRepo != nil {
-		if persisted, err := graphRepo.LoadArtifact(ctx, owner, repo, sha); err == nil && persisted != nil {
-			_, _ = SaveSemanticGraphArtifact(graphDir, owner, repo, sha, persisted)
-			return persisted, nil
+
+		// Fast path: reuse existing artifact only when all requested & DB curated code files are already covered.
+		if existing != nil {
+			existingNodeSet := make(map[string]bool, len(existing.Nodes))
+			existingPaths := make([]string, 0, len(existing.Nodes))
+			for _, n := range existing.Nodes {
+				norm := normalizeCuratedNodePath(n.Path)
+				if norm != "" {
+					existingNodeSet[norm] = true
+					existingPaths = append(existingPaths, n.Path)
+				}
+			}
+
+			var archiveNodes []GitNode
+			eligibleSet := make(map[string]bool)
+			if len(rawNodes) > 0 {
+				archiveNodes = rawNodes
+			} else if hasArchiveSource(archiveRoot, owner, repo, sha) {
+				archiveNodes = WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha)
+			}
+			maxBytes := defs.Config.MaxParseFileBytes
+			if maxBytes <= 0 {
+				maxBytes = 1024 * 1024
+			}
+			for _, n := range archiveNodes {
+				if n.Type == "blob" && n.Size <= int64(maxBytes) && defs.DetectLanguage(n.Path) != nil {
+					if patterns == nil || (!patterns.IsNonContentDir(n.Path) && !patterns.IsNonContentFile(n.Path)) {
+						eligibleSet[normalizeCuratedNodePath(n.Path)] = true
+					}
+				}
+			}
+
+			uncovered := filterUncoveredCuratedNodes(allCurated, existingNodeSet, eligibleSet, defs, patterns)
+			if len(uncovered) == 0 || (!hasArchiveSource(archiveRoot, owner, repo, sha) && len(rawNodes) == 0) {
+				_, _ = SaveSemanticGraphArtifact(graphDir, owner, repo, sha, existing)
+				if graphRepo != nil {
+					_ = graphRepo.SaveArtifact(ctx, owner, repo, sha, existing)
+				}
+				outArtifact = existing
+				return nil
+			}
+
+			if !hasArchiveSource(archiveRoot, owner, repo, sha) {
+				outArtifact = existing
+				return nil
+			}
+			// Rebuild over union(allCurated, existingNodes) keeping current curated paths highest priority.
+			if len(archiveNodes) == 0 {
+				archiveNodes = WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha)
+			}
+			unionPriorities := unionRawPaths(allCurated, existingPaths)
+			var buildNodes []GitNode
+			if countValidBlobs(archiveNodes, patterns) >= graphBuildMaxValidFiles {
+				buildNodes = SelectBoundedNodesForGiantRepo(archiveNodes, unionPriorities, defs, patterns, giantRepoScopedMaxFiles)
+			} else {
+				targetSet := make(map[string]bool, len(unionPriorities))
+				for _, p := range unionPriorities {
+					targetSet[normalizeCuratedNodePath(p)] = true
+				}
+				for _, n := range archiveNodes {
+					if n.Type != "blob" {
+						continue
+					}
+					cleanPath := strings.TrimPrefix(filepath.ToSlash(n.Path), "./")
+					if isBoundedConfigNode(cleanPath) || targetSet[normalizeCuratedNodePath(n.Path)] {
+						buildNodes = append(buildNodes, n)
+					}
+				}
+			}
+			if len(buildNodes) == 0 {
+				outArtifact = existing
+				return nil
+			}
+
+			if gate != nil {
+				weight := gate.CalculateJobWeight(len(buildNodes), true)
+				if err := gate.Acquire(ctx, weight); err != nil {
+					return err
+				}
+				defer gate.Release(weight)
+			}
+			rebuilt, err := BuildRepoSemanticGraph(ctx, archiveRoot, graphDir, owner, repo, sha, defs, patterns, buildNodes)
+			if err != nil {
+				return err
+			}
+			if rebuilt != nil && graphRepo != nil {
+				if serr := graphRepo.SaveArtifact(ctx, owner, repo, sha, rebuilt); serr != nil {
+					log.Printf("[rsg] persist multi-edition semantic graph failed (%s/%s@%s): %v", owner, repo, sha, serr)
+				}
+			}
+			outArtifact = rebuilt
+			return nil
 		}
+
+		if !hasArchiveSource(archiveRoot, owner, repo, sha) {
+			return os.ErrNotExist
+		}
+
+		buildNodes := rawNodes
+		if len(buildNodes) == 0 {
+			buildNodes = WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha)
+		}
+
+		if countValidBlobs(buildNodes, patterns) >= graphBuildMaxValidFiles {
+			allNodes := buildNodes
+			if len(rawNodes) > 0 && hasArchiveSource(archiveRoot, owner, repo, sha) {
+				if walked := WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha); len(walked) > len(allNodes) {
+					allNodes = walked
+				}
+			}
+			buildNodes = SelectBoundedNodesForGiantRepo(allNodes, allCurated, defs, patterns, giantRepoScopedMaxFiles)
+		}
+		if len(buildNodes) == 0 {
+			return fmt.Errorf("no eligible source files for semantic graph in %s/%s@%s", owner, repo, sha)
+		}
+
+		if gate != nil {
+			weight := gate.CalculateJobWeight(len(buildNodes), true)
+			if err := gate.Acquire(ctx, weight); err != nil {
+				return err
+			}
+			defer gate.Release(weight)
+		}
+
+		artifact, err := BuildRepoSemanticGraph(ctx, archiveRoot, graphDir, owner, repo, sha, defs, patterns, buildNodes)
+		if err == nil && artifact != nil && graphRepo != nil {
+			if serr := graphRepo.SaveArtifact(ctx, owner, repo, sha, artifact); serr != nil {
+				log.Printf("[rsg] persist bounded semantic graph to DB failed (%s/%s@%s): %v", owner, repo, sha, serr)
+			}
+		}
+		outArtifact = artifact
+		return err
 	}
 
-	if !hasArchiveSource(archiveRoot, owner, repo, sha) {
-		return nil, os.ErrNotExist
-	}
-
-	buildNodes := rawNodes
-	if len(buildNodes) == 0 {
-		buildNodes = WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha)
-	}
-
-	if countValidBlobs(buildNodes, patterns) >= graphBuildMaxValidFiles {
-		allNodes := buildNodes
-		if len(rawNodes) > 0 {
-			allNodes = WalkArchiveOrCompactNodes(archiveRoot, owner, repo, sha)
+	if err := withEnsureGraphMutex(lockKey, func() error {
+		if locker, ok := graphRepo.(GraphLockRepo); ok {
+			return locker.WithGraphLock(ctx, owner, repo, sha, runLocked)
 		}
-		buildNodes = SelectBoundedNodesForGiantRepo(allNodes, curatedPaths, defs, patterns, giantRepoScopedMaxFiles)
+		return runLocked()
+	}); err != nil {
+		return nil, err
 	}
-	if len(buildNodes) == 0 {
-		return nil, fmt.Errorf("no eligible source files for semantic graph in %s/%s@%s", owner, repo, sha)
-	}
-
-	if gate != nil {
-		weight := gate.CalculateJobWeight(len(buildNodes), true)
-		if err := gate.Acquire(ctx, weight); err != nil {
-			return nil, err
-		}
-		defer gate.Release(weight)
-	}
-
-	artifact, err := BuildRepoSemanticGraph(ctx, archiveRoot, graphDir, owner, repo, sha, defs, patterns, buildNodes)
-	if err == nil && artifact != nil && graphRepo != nil {
-		if serr := graphRepo.SaveArtifact(ctx, owner, repo, sha, artifact); serr != nil {
-			log.Printf("[rsg] persist bounded semantic graph to DB failed (%s/%s@%s): %v", owner, repo, sha, serr)
-		}
-	}
-	return artifact, err
+	return outArtifact, nil
 }
 
 func (h *Handler) HandleTopologySlice(w http.ResponseWriter, r *http.Request) {

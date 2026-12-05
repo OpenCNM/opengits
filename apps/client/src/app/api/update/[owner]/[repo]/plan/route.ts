@@ -131,8 +131,15 @@ export const POST = defineRoute<{ owner: string; repo: string }>({
         const allChapters = allChaptersInTeachingOrder(outline);
         existingChapterTitles.push(...allChapters.map((c) => c.title).filter(Boolean));
       } else {
-        const navTreeNodes = (repository.navTree as Array<{ title?: string; path?: string }> | null) ?? [];
-        existingChapterTitles.push(...navTreeNodes.filter((n) => n.title).map((n) => n.title as string));
+        const { resolveEffectiveNavTree } = await import('@/lib/mcp/outline-projector');
+        const navTreeNodes = await resolveEffectiveNavTree(repository.id, {
+          owner,
+          repo,
+          fallbackNavTree: repository.navTree,
+        });
+        existingChapterTitles.push(
+          ...navTreeNodes.map((n) => n.title || n.name).filter((t): t is string => Boolean(t))
+        );
       }
     }
 

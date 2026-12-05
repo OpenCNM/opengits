@@ -12,6 +12,7 @@ type SearchChunksRequest struct {
 	Locale         string   `json:"locale,omitempty"`
 	Version        string   `json:"version,omitempty"`
 	ContentTypes   []string `json:"contentTypes,omitempty"`
+	GotchasOnly    bool     `json:"gotchasOnly,omitempty"`
 	IsGlobal       bool     `json:"isGlobal,omitempty"`
 	SnippetMaxLen  int      `json:"snippetMaxLen,omitempty"`
 	IncludeContent bool     `json:"includeContent,omitempty"`

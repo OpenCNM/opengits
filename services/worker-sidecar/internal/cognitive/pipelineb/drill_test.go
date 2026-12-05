@@ -1497,3 +1497,169 @@ func TestCheatsheetScoringAndCoverageBypass(t *testing.T) {
 		assert.Equal(t, in, out, "cheatsheet must not force internal subsystem coverage revision")
 	})
 }
+
+func TestThematicConvergenceGate_TableDriven(t *testing.T) {
+	patterns := loadPatterns(t)
+
+	t.Run("broad workspace container >200 files without focusFiles triggers rollup and child subsystem feedback", func(t *testing.T) {
+		var files []FileMap
+		files = append(files,
+			FileMap{Path: "codex-rs/core/Cargo.toml", LOC: 20, IsConfig: true},
+			FileMap{Path: "codex-rs/tui/Cargo.toml", LOC: 20, IsConfig: true},
+		)
+		for i := 0; i < 150; i++ {
+			files = append(files, FileMap{Path: fmt.Sprintf("codex-rs/core/src/m_%03d.rs", i), LOC: 120})
+		}
+		for i := 0; i < 70; i++ {
+			files = append(files, FileMap{Path: fmt.Sprintf("codex-rs/tui/src/v_%03d.rs", i), LOC: 90})
+		}
+		m := &RepoMap{RepoName: "codex", Files: files}
+		m.Tree = BuildRepoTree(files, "codex")
+
+		p := &fakeContextPlanner{
+			customPrompt: "深入分析 codex-rs 执行主循环",
+			fakePlanner: fakePlanner{
+				first: `{"intentMode":"thematic_slice","chapters":[{"name":"第 1 章: 概览","summary":"s","targetPaths":["codex-rs"],"phase":"实战"}]}`,
+				feedbackPlan: `{"intentMode":"thematic_slice","chapters":[
+					{"name":"第 1 章: 核心运行循环","summary":"s","targetPaths":["codex-rs/core"],"phase":"实战"},
+					{"name":"第 2 章: 终端界面","summary":"s","targetPaths":["codex-rs/tui"],"phase":"实战"}
+				]}`,
+			},
+		}
+
+		resp, replanned, diag, err := obtainPlan(context.Background(), p, m.Tree, "zh-CN", 3, 1)
+		require.NoError(t, err)
+		assert.True(t, replanned)
+		assert.True(t, diag.PlanDegenerateTriggered)
+		assert.True(t, diag.PlanDegenerateRecovered)
+		require.Len(t, resp.Chapters, 2)
+		require.GreaterOrEqual(t, len(p.feedbacks), 2)
+		assert.Contains(t, p.feedbacks[1], "codex-rs/core")
+		assert.Contains(t, p.feedbacks[1], "codex-rs/tui")
+		require.NotNil(t, p.rollupsHistory[1])
+		assert.Contains(t, p.rollupsHistory[1], "codex-rs")
+		assert.Contains(t, p.rollupsHistory[1]["codex-rs"], "codex-rs/core")
+	})
+
+	t.Run("non-intro chapter with 100% test or stub md files is rejected and replanned", func(t *testing.T) {
+		files := []FileMap{
+			{Path: "README.md", LOC: 80, IsDoc: true},
+			{Path: "docs/open-source-fund.md", LOC: 12, IsDoc: true},
+			{Path: "core/tests/session_tests.rs", LOC: 200, IsTest: true},
+			{Path: "core/src/session.rs", LOC: 250, Exports: []string{"Session"}, Hotness: 40},
+		}
+		m := &RepoMap{RepoName: "demo", Files: files}
+		m.Tree = BuildRepoTree(files, "demo")
+
+		p := &fakeContextPlanner{
+			customPrompt: "分析 Session 生命周期",
+			fakePlanner: fakePlanner{
+				first: `{"intentMode":"thematic_slice","chapters":[
+					{"name":"第 1 章: 导论","summary":"s","targetPaths":["README.md"],"phase":"入门"},
+					{"name":"第 2 章: 基金说明桩","summary":"s","targetPaths":["docs"],"phase":"实战"},
+					{"name":"第 3 章: 会话纯测试","summary":"s","targetPaths":["core/tests"],"phase":"实战"}
+				]}`,
+				feedbackPlan: `{"intentMode":"thematic_slice","chapters":[
+					{"name":"第 1 章: 导论","summary":"s","targetPaths":["README.md"],"phase":"入门"},
+					{"name":"第 2 章: 会话主线","summary":"s","targetPaths":["core/src"],"phase":"实战"}
+				]}`,
+			},
+		}
+
+		resp, replanned, diag, err := obtainPlan(context.Background(), p, m.Tree, "zh-CN", 3, 1)
+		require.NoError(t, err)
+		assert.True(t, replanned)
+		assert.True(t, diag.PlanDegenerateTriggered)
+		assert.True(t, diag.PlanDegenerateRecovered)
+		require.Len(t, resp.Chapters, 2)
+		assert.Contains(t, p.feedbacks[1], "非导论章节仅命中测试文件或")
+	})
+
+	t.Run("pure-doc repo allows substantive non-opening doc chapters without production code", func(t *testing.T) {
+		files := []FileMap{
+			{Path: "README.md", LOC: 80, IsDoc: true},
+			{Path: "docs/concepts.md", LOC: 60, IsDoc: true},
+			{Path: "docs/patterns.md", LOC: 55, IsDoc: true},
+		}
+		m := &RepoMap{RepoName: "handbook", Files: files}
+		m.Tree = BuildRepoTree(files, "handbook")
+
+		p := &fakeContextPlanner{
+			customPrompt: "梳理核心概念",
+			fakePlanner: fakePlanner{
+				first: `{"intentMode":"thematic_slice","chapters":[
+					{"name":"第 1 章: 总览","summary":"s","targetPaths":["README.md"]},
+					{"name":"第 2 章: 核心概念","summary":"s","targetPaths":["docs"]}
+				]}`,
+			},
+		}
+
+		resp, replanned, diag, err := obtainPlan(context.Background(), p, m.Tree, "zh-CN", 3, 1)
+		require.NoError(t, err)
+		assert.False(t, replanned)
+		assert.False(t, diag.PlanDegenerateTriggered)
+		require.Len(t, resp.Chapters, 2)
+	})
+
+	t.Run("explicit focusFiles on doc or test files passes structural gate in code-bearing repo", func(t *testing.T) {
+		files := []FileMap{
+			{Path: "README.md", LOC: 80, IsDoc: true},
+			{Path: "docs/architecture.md", LOC: 60, IsDoc: true},
+			{Path: "core/src/session.rs", LOC: 200, Exports: []string{"Session"}},
+			{Path: "core/tests/session_tests.rs", LOC: 120, IsTest: true},
+		}
+		m := &RepoMap{RepoName: "codex", Files: files}
+		m.Tree = BuildRepoTree(files, "codex")
+
+		p := &fakeContextPlanner{
+			customPrompt: "分析架构文档与集成测试",
+			fakePlanner: fakePlanner{
+				first: `{"intentMode":"thematic_slice","chapters":[
+					{"name":"第 1 章: 架构概览","summary":"s","focusFiles":["docs/architecture.md"]},
+					{"name":"第 2 章: 会话集成测试","summary":"s","focusFiles":["core/tests/session_tests.rs"]}
+				]}`,
+			},
+		}
+
+		resp, replanned, diag, err := obtainPlan(context.Background(), p, m.Tree, "zh-CN", 3, 1)
+		require.NoError(t, err)
+		assert.False(t, replanned)
+		assert.False(t, diag.PlanDegenerateTriggered)
+		require.Len(t, resp.Chapters, 2)
+	})
+
+	t.Run("on-demand subtree AST enrich runs before sorting and suppresses doc stubs", func(t *testing.T) {
+		files := []FileMap{
+			{Path: "core/a_open_source_fund.md", LOC: 15, IsDoc: true},
+			{Path: "core/b_helper.rs", LOC: 40},
+			{Path: "core/z_engine.rs", LOC: 120},
+		}
+		m := &RepoMap{RepoName: "codex", Files: files}
+		m.Tree = BuildRepoTree(files, "codex")
+
+		enrichedCalled := false
+		ctx := WithSubtreeEnricher(context.Background(), func(_ context.Context, sub []FileMap) ([]FileMap, []ASTCallEdge) {
+			enrichedCalled = true
+			return []FileMap{
+				{Path: "core/z_engine.rs", LOC: 120, Exports: []string{"RunEngine", "StartLoop"}, Hotness: 95, Layer: LayerPipeline},
+			}, []ASTCallEdge{{Caller: "core/b_helper.rs", Callee: "core/z_engine.rs", Symbol: "RunEngine"}}
+		})
+
+		p := &fakeContextPlanner{
+			customPrompt: "剖析核心引擎",
+			fakePlanner: fakePlanner{
+				first: `{"intentMode":"thematic_slice","chapters":[{"name":"第 1 章: 核心引擎","summary":"s","targetPaths":["core"],"phase":"实战"}]}`,
+			},
+		}
+
+		res, err := RunDrill(ctx, m, p, subModel{}, patterns, "zh-CN", TeachingDepthDeep, 0)
+		require.NoError(t, err)
+		assert.True(t, enrichedCalled)
+		require.Len(t, res.Chapters, 1)
+		require.NotEmpty(t, res.Chapters[0].Files)
+		assert.Equal(t, "core/z_engine.rs", res.Chapters[0].Files[0].Path)
+		for _, f := range res.Chapters[0].Files {
+			assert.NotEqual(t, "core/a_open_source_fund.md", f.Path)
+		}
+	})
+}

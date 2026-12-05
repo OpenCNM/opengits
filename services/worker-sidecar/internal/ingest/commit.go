@@ -48,7 +48,8 @@ func commitIngest(
 	}
 	edition := envelope.Edition
 
-	draftContent, _ := parseDraftOutline(o.DraftOutline)
+	extras := extractEnvelopeNarrativeExtras(o)
+	draftContent := extras.Draft
 	category := o.Category
 	if category == "" && draftContent.Category != "" {
 		category = draftContent.Category
@@ -74,16 +75,26 @@ func commitIngest(
 	if plan.ScopePrefix != "" {
 		profileMap["ingestPrefix"] = plan.ScopePrefix
 	}
-	if existingFS, ok := profileMap["focusSummary"].(string); !ok || strings.TrimSpace(existingFS) == "" {
-		if fs := strings.TrimSpace(draftContent.FocusSummary); fs != "" {
-			profileMap["focusSummary"] = fs
+	if rawStringField(profileMap, "transcriptionPrompt") == "" && extras.CustomPrompt != "" {
+		profileMap["transcriptionPrompt"] = extras.CustomPrompt
+	}
+	if rawStringField(profileMap, "focusSummary") == "" && extras.FocusSummary != "" {
+		profileMap["focusSummary"] = extras.FocusSummary
+	}
+	intentMode := validIntentMode(rawStringField(profileMap, "intentMode"))
+	if intentMode == "" {
+		intentMode = extras.IntentMode
+	}
+	if intentMode == "" {
+		effectiveScope := firstTrimmedString(plan.ScopePrefix, resolveScopePrefix(o.PrefixFilter, o.Prefix))
+		effectivePrompt := firstTrimmedString(extras.CustomPrompt, rawStringField(profileMap, "transcriptionPrompt"))
+		if effectiveScope != "" || effectivePrompt != "" {
+			intentMode = "thematic_slice"
+		} else {
+			intentMode = "full_repo"
 		}
 	}
-	if existingIM, ok := profileMap["intentMode"].(string); !ok || strings.TrimSpace(existingIM) == "" {
-		if im := strings.TrimSpace(draftContent.IntentMode); im == "thematic_slice" || im == "full_repo" {
-			profileMap["intentMode"] = im
-		}
-	}
+	profileMap["intentMode"] = intentMode
 	profileJSON, err := json.Marshal(profileMap)
 	if err != nil {
 		profileJSON = []byte("{}")

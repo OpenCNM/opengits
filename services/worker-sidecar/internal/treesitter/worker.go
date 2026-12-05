@@ -540,12 +540,32 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 	}
 	type rawBinding struct {
 		name   string
+		alias  string
 		offset uint32
+	}
+	type rustUseScope struct {
+		prefix string
+		start  uint32
+		end    uint32
+	}
+	type rustUseLeaf struct {
+		path       string
+		binding    string
+		alias      string
+		isSelf     bool
+		isWildcard bool
+		start      uint32
+		end        uint32
 	}
 	var rawImports []rawImport
 	var rawBindings []rawBinding
 	var rawBlankOffsets []uint32
 	var rawDotOffsets []uint32
+	var rustUseScopes []rustUseScope
+	var rustUseLeaves []rustUseLeaf
+	var modDecls []string
+	seenModDecls := make(map[string]bool)
+	rustWildcardIdx := make(map[string]int)
 
 	lenBufMem, _ := w.malloc.Call(ctx, 4)
 	defer w.free.Call(ctx, lenBufMem[0])
@@ -570,6 +590,7 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 
 		var defKind string
 		var isMethod bool
+		var isTraitImpl bool
 		var defStart, defEnd uint32
 		var symName string
 		var isCall bool
@@ -582,11 +603,22 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 		var importSource string
 		var importStart, importEnd uint32
 		var importBinding string
+		var importAlias string
 		var bindingOffset uint32
 		var hasBlankImport bool
 		var blankOffset uint32
 		var hasDotImport bool
 		var dotOffset uint32
+		var ruPrefix string
+		var ruListStart, ruListEnd uint32
+		var hasRUList bool
+		var ruLeafPath string
+		var ruLeafBinding string
+		var ruLeafAlias string
+		var ruIsSelf bool
+		var ruIsWildcard bool
+		var ruLeafStart, ruLeafEnd uint32
+		var hasRULeaf bool
 
 		for i := uint16(0); i < captureCount; i++ {
 			capOffset := capturesPtr + uint32(i)*28
@@ -619,10 +651,13 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 				}
 			} else if strings.HasPrefix(capName, "definition.") {
 				sub := strings.TrimPrefix(capName, "definition.")
-				if sub == "function" || sub == "method" {
+				if sub == "function" || sub == "method" || sub == "trait_method" {
 					defKind = "function"
-					if sub == "method" {
+					if sub == "method" || sub == "trait_method" {
 						isMethod = true
+					}
+					if sub == "trait_method" {
+						isTraitImpl = true
 					}
 				} else {
 					defKind = "type"
@@ -635,8 +670,16 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 				isSelector = true
 				if int(eb) <= len(source) && sb <= eb {
 					op := strings.TrimSpace(string(source[sb:eb]))
-					if isSimpleASTIdentifier(op) {
+					if isSimpleASTQualifier(op) {
 						callQualifier = op
+					}
+				}
+			} else if capName == "mod.name" {
+				if int(eb) <= len(source) && sb <= eb {
+					modName := strings.TrimSpace(string(source[sb:eb]))
+					if modName != "" && !seenModDecls[modName] {
+						seenModDecls[modName] = true
+						modDecls = append(modDecls, modName)
 					}
 				}
 			} else if capName == "import" || capName == "import.statement" {
@@ -661,12 +704,73 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 						bindingOffset = sb
 					}
 				}
+			} else if capName == "import.alias" {
+				if int(eb) <= len(source) && sb <= eb {
+					aName := strings.TrimSpace(string(source[sb:eb]))
+					if aName != "" {
+						importAlias = aName
+						if bindingOffset == 0 {
+							bindingOffset = sb
+						}
+					}
+				}
 			} else if capName == "import.blank" {
 				hasBlankImport = true
 				blankOffset = sb
 			} else if capName == "import.dot" {
 				hasDotImport = true
 				dotOffset = sb
+			} else if capName == "rust_use.prefix" {
+				if int(eb) <= len(source) && sb <= eb {
+					ruPrefix = strings.TrimSpace(string(source[sb:eb]))
+				}
+			} else if capName == "rust_use.list" {
+				ruListStart = sb
+				ruListEnd = eb
+				hasRUList = true
+			} else if capName == "rust_use.leaf" {
+				if int(eb) <= len(source) && sb <= eb {
+					txt := strings.TrimSpace(string(source[sb:eb]))
+					if txt != "" {
+						ruLeafPath = txt
+						ruLeafBinding = txt
+						ruLeafStart = sb
+						ruLeafEnd = eb
+						hasRULeaf = true
+					}
+				}
+			} else if capName == "rust_use.self" {
+				ruIsSelf = true
+				ruLeafStart = sb
+				ruLeafEnd = eb
+				hasRULeaf = true
+			} else if capName == "rust_use.scoped_leaf" {
+				if int(eb) <= len(source) && sb <= eb {
+					txt := strings.TrimSpace(string(source[sb:eb]))
+					if txt != "" {
+						ruLeafPath = txt
+						ruLeafStart = sb
+						ruLeafEnd = eb
+						hasRULeaf = true
+					}
+				}
+			} else if capName == "rust_use.binding" {
+				if int(eb) <= len(source) && sb <= eb {
+					ruLeafBinding = strings.TrimSpace(string(source[sb:eb]))
+				}
+			} else if capName == "rust_use.alias" {
+				if int(eb) <= len(source) && sb <= eb {
+					ruLeafAlias = strings.TrimSpace(string(source[sb:eb]))
+				}
+			} else if capName == "rust_use.wildcard_path" {
+				if int(eb) <= len(source) && sb <= eb {
+					ruLeafPath = strings.TrimSpace(string(source[sb:eb]))
+				}
+			} else if capName == "rust_use.wildcard" {
+				ruIsWildcard = true
+				ruLeafStart = sb
+				ruLeafEnd = eb
+				hasRULeaf = true
 			} else if capName == "name" || strings.HasSuffix(capName, ".name") {
 				if int(eb) <= len(source) && sb <= eb {
 					txt := string(source[sb:eb])
@@ -707,11 +811,43 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 			})
 		}
 
-		if importBinding != "" {
+		if importBinding != "" || importAlias != "" {
 			rawBindings = append(rawBindings, rawBinding{
 				name:   importBinding,
+				alias:  importAlias,
 				offset: bindingOffset,
 			})
+		}
+		if hasRUList && ruPrefix != "" {
+			rustUseScopes = append(rustUseScopes, rustUseScope{
+				prefix: ruPrefix,
+				start:  ruListStart,
+				end:    ruListEnd,
+			})
+		}
+		if hasRULeaf {
+			leaf := rustUseLeaf{
+				path:       ruLeafPath,
+				binding:    ruLeafBinding,
+				alias:      ruLeafAlias,
+				isSelf:     ruIsSelf,
+				isWildcard: ruIsWildcard,
+				start:      ruLeafStart,
+				end:        ruLeafEnd,
+			}
+			if ruIsWildcard {
+				wKey := fmt.Sprintf("%d:%d", ruLeafStart, ruLeafEnd)
+				if idx, exists := rustWildcardIdx[wKey]; exists {
+					if leaf.path != "" && rustUseLeaves[idx].path == "" {
+						rustUseLeaves[idx] = leaf
+					}
+				} else {
+					rustWildcardIdx[wKey] = len(rustUseLeaves)
+					rustUseLeaves = append(rustUseLeaves, leaf)
+				}
+			} else {
+				rustUseLeaves = append(rustUseLeaves, leaf)
+			}
 		}
 		if hasBlankImport {
 			rawBlankOffsets = append(rawBlankOffsets, blankOffset)
@@ -746,16 +882,20 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 					if isMethod {
 						symbols[idx].IsMethod = true
 					}
+					if isTraitImpl {
+						symbols[idx].IsTraitImpl = true
+					}
 				} else {
 					symbolIdxByNameLine[lineKey] = len(symbols)
 					symbols = append(symbols, SymbolMatch{
-						Name:      symName,
-						Kind:      defKind,
-						StartLine: startLine,
-						EndLine:   endLine,
-						StartCol:  startCol,
-						EndCol:    endCol,
-						IsMethod:  isMethod,
+						Name:        symName,
+						Kind:        defKind,
+						StartLine:   startLine,
+						EndLine:     endLine,
+						StartCol:    startCol,
+						EndCol:      endCol,
+						IsMethod:    isMethod,
+						IsTraitImpl: isTraitImpl,
 					})
 				}
 			}
@@ -802,21 +942,109 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 		for _, imp := range rawImports {
 			if b.offset >= imp.start && b.offset <= imp.end {
 				if match := importMap[imp.module]; match != nil {
-					hasB := false
-					for _, existing := range match.Bindings {
-						if existing == b.name {
-							hasB = true
-							break
+					if b.name != "" {
+						hasB := false
+						for _, existing := range match.Bindings {
+							if existing == b.name {
+								hasB = true
+								break
+							}
+						}
+						if !hasB {
+							match.Bindings = append(match.Bindings, b.name)
 						}
 					}
-					if !hasB {
-						match.Bindings = append(match.Bindings, b.name)
+					if b.alias != "" && b.alias != b.name {
+						if match.Aliases == nil {
+							match.Aliases = make(map[string]string)
+						}
+						orig := b.name
+						if orig == "" {
+							orig = "*"
+						}
+						match.Aliases[b.alias] = orig
 					}
 				}
 				break
 			}
 		}
 	}
+
+	if len(rustUseLeaves) > 0 {
+		sort.SliceStable(rustUseScopes, func(i, j int) bool {
+			return rustUseScopes[i].start < rustUseScopes[j].start
+		})
+		ensureImport := func(mod string) *ImportMatch {
+			if match, exists := importMap[mod]; exists {
+				return match
+			}
+			m := &ImportMatch{
+				Module:   mod,
+				Bindings: []string{},
+			}
+			importMap[mod] = m
+			importsOrder = append(importsOrder, mod)
+			return m
+		}
+		appendBinding := func(match *ImportMatch, b string) {
+			if b == "" {
+				return
+			}
+			for _, existing := range match.Bindings {
+				if existing == b {
+					return
+				}
+			}
+			match.Bindings = append(match.Bindings, b)
+		}
+		for _, leaf := range rustUseLeaves {
+			var parts []string
+			for _, sc := range rustUseScopes {
+				if sc.start <= leaf.start && leaf.end <= sc.end {
+					parts = append(parts, sc.prefix)
+				}
+			}
+			if !leaf.isSelf && leaf.path != "" {
+				parts = append(parts, leaf.path)
+			}
+			fullMod := strings.Join(parts, "::")
+			if fullMod == "" {
+				continue
+			}
+			match := ensureImport(fullMod)
+			if leaf.isWildcard {
+				match.Dot = true
+				continue
+			}
+			binding := leaf.binding
+			if leaf.isSelf {
+				lastSeg := fullMod
+				if idx := strings.LastIndex(fullMod, "::"); idx >= 0 {
+					lastSeg = fullMod[idx+2:]
+				}
+				if lastSeg != "crate" && lastSeg != "super" && lastSeg != "self" {
+					binding = lastSeg
+				}
+			} else if binding == "" && leaf.path != "" {
+				binding = leaf.path
+				if idx := strings.LastIndex(leaf.path, "::"); idx >= 0 {
+					binding = leaf.path[idx+2:]
+				}
+			}
+			appendBinding(match, binding)
+			if leaf.alias != "" && leaf.alias != binding {
+				if match.Aliases == nil {
+					match.Aliases = make(map[string]string)
+				}
+				orig := binding
+				if orig == "" {
+					orig = "*"
+				}
+				match.Aliases[leaf.alias] = orig
+			}
+		}
+	}
+
 	var finalImports []ImportMatch
 	for _, mod := range importsOrder {
 		if match := importMap[mod]; match != nil {
@@ -829,7 +1057,20 @@ func (w *worker) parseAndExtract(ctx context.Context, lang string, source []byte
 		Symbols:     symbols,
 		CallSites:   callSites,
 		Imports:     finalImports,
+		ModDecls:    modDecls,
 	}, nil
+}
+
+func isSimpleASTQualifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, seg := range strings.Split(s, "::") {
+		if !isSimpleASTIdentifier(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 func isSimpleASTIdentifier(s string) bool {

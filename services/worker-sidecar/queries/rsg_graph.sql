@@ -19,3 +19,11 @@ FROM "Repository"
 WHERE LOWER("owner") = LOWER(sqlc.arg(owner)) AND LOWER("repo") = LOWER(sqlc.arg(repo))
 ORDER BY "updatedAt" DESC
 LIMIT 1;
+
+-- name: GetRepositoryCuratedProfiles :many
+SELECT "edition", COALESCE("gitSha", '')::text AS "gitSha", "repoProfile"
+FROM "Repository"
+WHERE LOWER("owner") = LOWER(sqlc.arg(owner))
+  AND LOWER("repo") = LOWER(sqlc.arg(repo))
+  AND "repoProfile" IS NOT NULL
+ORDER BY (COALESCE("gitSha", '') = sqlc.arg('gitSha')::text) DESC, "updatedAt" DESC;

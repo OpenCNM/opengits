@@ -170,6 +170,7 @@ type ReadStore interface {
 	TaxonomyNodes(ctx context.Context, repositoryID string, take int) ([]TaxonomyNode, error)
 	PrereqEdges(ctx context.Context, repositoryID string) ([]EdgeRef, error)
 	GetActiveOutline(ctx context.Context, repositoryID string) (*ActiveOutlineInfo, error)
+	ListActiveOutlinesByRepoIDs(ctx context.Context, repositoryIDs []string) (map[string]*ActiveOutlineInfo, error)
 	HasPrivateDocs(ctx context.Context, repositoryID, userID string) bool
 	InsertCallLog(ctx context.Context, entry CallLogEntry) error
 

@@ -32,6 +32,11 @@ func DefaultLanguageDefinitions() *LanguageDefinitions {
 	}
 }
 
+// IsTestFile reports whether filePath matches canonical multi-language test file conventions.
+func IsTestFile(filePath string) bool {
+	return DefaultLanguageDefinitions().IsTestFile(filePath)
+}
+
 func buildDefaultLanguageDefinitions() *LanguageDefinitions {
 	defs := &LanguageDefinitions{
 		Languages: make(map[string]*LanguageDefinition, 35),
@@ -184,11 +189,14 @@ func buildDefaultLanguageDefinitions() *LanguageDefinitions {
 			regexp.MustCompile(`\.spec\.`),
 			regexp.MustCompile(`_test\.`),
 			regexp.MustCompile(`_spec\.`),
+			regexp.MustCompile(`(?i)[_-]tests\.`),
+			regexp.MustCompile(`(?i)(?:^|/)(?:tests|spec)\.[a-z0-9]+$`),
 			regexp.MustCompile(`\/test\/`),
 			regexp.MustCompile(`\/tests\/`),
 			regexp.MustCompile(`\/__tests__\/`),
 			regexp.MustCompile(`^test\/`),
 			regexp.MustCompile(`^tests\/`),
+			regexp.MustCompile(`^e2e\/`),
 			regexp.MustCompile(`\/e2e\/`),
 		},
 	}

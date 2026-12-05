@@ -790,3 +790,64 @@ func TestRunPromptTokEstimatesActualLlmInput_TableDriven(t *testing.T) {
 	assert.Greater(t, multiEst(TeachingDepthDeep), archEst,
 		"多尺度子系统地图（LLM 实际输入）token 估算必须明显大于 arch 投影基线")
 }
+
+func TestBuildScopedRepoMap_TruncationPreservesASTInTreeAndRejectsV1Cache(t *testing.T) {
+	patterns := loadPatterns(t)
+	defs := loadLangDefs(t)
+	tmp := t.TempDir()
+
+	filesToCreate := map[string]string{
+		"codex-rs/core/Cargo.toml":                      "[package]\nname = \"core\"\n",
+		"codex-rs/core/src/session.rs":                  "pub struct Session { id: u64 }\npub fn start_session() -> Session { Session { id: 1 } }\n",
+		"codex-rs/core/src/session/tests.rs":            "#[test]\nfn test_session_stub() {}\n",
+		"codex-rs/exec/Cargo.toml":                      "[package]\nname = \"exec\"\n",
+		"codex-rs/exec/src/runner.rs":                   "pub fn run_exec() -> bool { true }\n",
+		"codex-rs/exec/src/runner_tests.rs":             "#[test]\nfn test_runner_stub() {}\n",
+		"codex-rs/analytics/src/z_metrics.rs":           "pub fn track_metric() {}\n",
+		"codex-rs/analytics/src/z_metrics_tests.rs":     "#[test]\nfn test_metric_stub() {}\n",
+		"docs/intro.md":                                 "# Intro\nOverview documentation\n",
+		"README.md":                                     "# Root\nWorkspace overview\n",
+	}
+	for rel, content := range filesToCreate {
+		full := filepath.Join(tmp, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+	}
+
+	m, err := BuildScopedRepoMap(tmp, "codex", "", defs, patterns, 5)
+	require.NoError(t, err)
+	require.True(t, m.Truncated)
+	require.NotNil(t, m.Tree)
+	assert.Equal(t, len(filesToCreate), m.Tree.FileCount, "m.Tree 必须保留完整文件清单（含 Cargo.toml）")
+
+	leafByPath := map[string]FileMap{}
+	for _, lf := range m.Tree.LeafFiles() {
+		leafByPath[lf.Path] = lf
+	}
+	require.Contains(t, leafByPath, "codex-rs/core/Cargo.toml")
+	assert.True(t, leafByPath["codex-rs/core/Cargo.toml"].IsConfig)
+
+	astExportCount := 0
+	for _, f := range m.Files {
+		if len(f.Exports) > 0 {
+			lf, ok := leafByPath[f.Path]
+			require.True(t, ok, "sampled file %s missing in Tree", f.Path)
+			assert.Equal(t, f.Exports, lf.Exports, "m.Tree 必须合并保留 %s 的 Exports", f.Path)
+			assert.Equal(t, f.Hotness, lf.Hotness, "m.Tree 必须合并保留 %s 的 Hotness", f.Path)
+			assert.Equal(t, f.Layer, lf.Layer, "m.Tree 必须合并保留 %s 的 Layer", f.Path)
+			assert.Equal(t, f.LOC, lf.LOC, "m.Tree 必须合并保留 %s 的 LOC", f.Path)
+			astExportCount++
+		}
+	}
+	assert.Greater(t, astExportCount, 0, "truncated sampling 必须保留多 crate 生产文件 AST 导出")
+
+	// Version 1 caches persisted before truncation-merge hardening must fail closed as stale misses.
+	cacheDir := t.TempDir()
+	cachePath, err := TreeMapPathFor(cacheDir, "own", "codex", "sha-v1")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(cachePath), 0o755))
+	require.NoError(t, os.WriteFile(cachePath, []byte(`{"version":1,"gitSha":"sha-v1","tree":{"name":"codex"}}`), 0o644))
+	_, err = LoadTreeMap(cacheDir, "own", "codex", "sha-v1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "version mismatch")
+}

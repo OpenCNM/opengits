@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/concept"
 	"github.com/opengits/worker-sidecar/internal/platform/db"
 )
@@ -233,7 +237,7 @@ func (s *PgxStore) SyncDocumentCurriculumEdge(ctx context.Context, repositoryId,
 		return nil
 	}
 
-	derived := DeriveCurriculumOrderEdges([][]string{prevConceptIds, thisIds})
+	derived := DeriveRichCurriculumOrderEdges(prevConceptIds, thisIds)
 
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		txQueries := db.New(tx)
@@ -376,6 +380,438 @@ func conceptIDsOf(edges []LlmConceptEdgeInput) []string {
 		}
 	}
 	return out
+}
+
+const (
+	curriculumSecondaryWeight     = 0.55
+	maxCurriculumSecondaryAnchors = 4
+	codeDepCallWeight             = 0.85
+	codeDepImportWeight           = 0.75
+	codeDepSharedClusterWeight    = 0.60
+	maxCodeDepEdgesPerDoc         = 12
+)
+
+// DeriveRichCurriculumOrderEdges links every earlier chapter concept (up to a bounded fanout)
+// rather than collapsing all outgoing edges onto sortedEarlier[0] alone.
+func DeriveRichCurriculumOrderEdges(earlier, later []string) []concept.DerivedEdge {
+	if len(earlier) == 0 || len(later) == 0 {
+		return []concept.DerivedEdge{}
+	}
+	sortedEarlier := append([]string(nil), earlier...)
+	sortedLater := append([]string(nil), later...)
+	sort.Strings(sortedEarlier)
+	sort.Strings(sortedLater)
+
+	edges := make([]concept.DerivedEdge, 0, len(sortedLater)+maxCurriculumSecondaryAnchors)
+	seen := make(map[string]struct{}, len(sortedLater)+maxCurriculumSecondaryAnchors)
+	addEdge := func(src, tgt string, weight float64, meta map[string]any) {
+		if src == "" || tgt == "" || src == tgt {
+			return
+		}
+		key := src + "|" + tgt
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		edges = append(edges, concept.DerivedEdge{
+			SourceID: src,
+			TargetID: tgt,
+			Type:     "successor",
+			Weight:   weight,
+			Source:   "curriculum_order",
+			Meta:     meta,
+		})
+	}
+
+	primary := sortedEarlier[0]
+	for _, tgt := range sortedLater {
+		addEdge(primary, tgt, concept.CurriculumEdgeWeight, map[string]any{"docGap": float64(1)})
+	}
+	limit := len(sortedEarlier)
+	if limit > maxCurriculumSecondaryAnchors {
+		limit = maxCurriculumSecondaryAnchors
+	}
+	for i := 1; i < limit; i++ {
+		tgt := sortedLater[i%len(sortedLater)]
+		addEdge(sortedEarlier[i], tgt, curriculumSecondaryWeight, map[string]any{"docGap": float64(1), "secondary": true})
+	}
+	return edges
+}
+
+type CodeDepConcept struct {
+	ID          string
+	DocumentID  string
+	DocPath     string
+	ConceptName string
+	HeadingPath string
+}
+
+type CodeDepDocFiles struct {
+	DocumentID string
+	DocPath    string
+	ClusterKey string
+	Files      []string
+}
+
+type CodeDepArtifactInput struct {
+	Edges     []cognitive.SemanticGraphEdge
+	CallEdges []cognitive.CallEdge
+}
+
+func normalizeRepoFilePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(trimmed, '#'); idx > 0 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	return strings.TrimPrefix(trimmed, "./")
+}
+
+func pickDocConceptForFile(docConcepts []CodeDepConcept, filePath string) string {
+	if len(docConcepts) == 0 {
+		return ""
+	}
+	base := strings.ToLower(path.Base(filePath))
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if len(stem) >= 3 {
+		for _, c := range docConcepts {
+			haystack := strings.ToLower(c.ConceptName + " " + c.HeadingPath)
+			if strings.Contains(haystack, base) || strings.Contains(haystack, stem) {
+				return c.ID
+			}
+		}
+	}
+	return docConcepts[0].ID
+}
+
+// DeriveCodeDepConceptEdges projects RSG import/call edges and shared code clusters into grounded concept edges.
+func DeriveCodeDepConceptEdges(targetDocID string, docFiles map[string]CodeDepDocFiles, concepts []CodeDepConcept, graph CodeDepArtifactInput) []concept.DerivedEdge {
+	if targetDocID == "" || len(concepts) == 0 || len(docFiles) == 0 {
+		return nil
+	}
+	conceptsByDoc := make(map[string][]CodeDepConcept)
+	for _, c := range concepts {
+		if c.DocumentID == "" || c.ID == "" {
+			continue
+		}
+		conceptsByDoc[c.DocumentID] = append(conceptsByDoc[c.DocumentID], c)
+	}
+	if len(conceptsByDoc[targetDocID]) == 0 {
+		return nil
+	}
+
+	fileOwners := make(map[string][]string)
+	docOrder := make([]string, 0, len(docFiles))
+	for docID := range docFiles {
+		docOrder = append(docOrder, docID)
+	}
+	sort.Strings(docOrder)
+	for _, docID := range docOrder {
+		if len(conceptsByDoc[docID]) == 0 {
+			continue
+		}
+		df := docFiles[docID]
+		seenFiles := make(map[string]struct{}, len(df.Files))
+		for _, f := range df.Files {
+			nf := normalizeRepoFilePath(f)
+			if nf == "" {
+				continue
+			}
+			if _, ok := seenFiles[nf]; ok {
+				continue
+			}
+			seenFiles[nf] = struct{}{}
+			fileOwners[nf] = append(fileOwners[nf], docID)
+		}
+	}
+
+	bestByKey := make(map[string]concept.DerivedEdge)
+	addCandidate := func(edge concept.DerivedEdge) {
+		if edge.SourceID == "" || edge.TargetID == "" || edge.SourceID == edge.TargetID {
+			return
+		}
+		key := edge.SourceID + "|" + edge.TargetID + "|" + edge.Type
+		if prev, ok := bestByKey[key]; !ok || edge.Weight > prev.Weight {
+			bestByKey[key] = edge
+		}
+	}
+
+	emitFileEdge := func(srcFile, dstFile, edgeType string, weight float64, meta map[string]any) {
+		srcDocs := fileOwners[normalizeRepoFilePath(srcFile)]
+		dstDocs := fileOwners[normalizeRepoFilePath(dstFile)]
+		for _, srcDoc := range srcDocs {
+			for _, dstDoc := range dstDocs {
+				if srcDoc == dstDoc || (srcDoc != targetDocID && dstDoc != targetDocID) {
+					continue
+				}
+				srcConcept := pickDocConceptForFile(conceptsByDoc[srcDoc], srcFile)
+				dstConcept := pickDocConceptForFile(conceptsByDoc[dstDoc], dstFile)
+				addCandidate(concept.DerivedEdge{
+					SourceID: srcConcept,
+					TargetID: dstConcept,
+					Type:     edgeType,
+					Weight:   weight,
+					Source:   "code_dep",
+					Meta:     meta,
+				})
+			}
+		}
+	}
+
+	for _, ce := range graph.CallEdges {
+		emitFileEdge(ce.CallerFile, ce.CalleeFile, "depends_on", codeDepCallWeight, map[string]any{
+			"kind":         "call",
+			"callerFile":   ce.CallerFile,
+			"calleeFile":   ce.CalleeFile,
+			"callerSymbol": ce.CallerSymbol,
+			"calleeSymbol": ce.CalleeSymbol,
+		})
+	}
+	for _, ie := range graph.Edges {
+		emitFileEdge(ie.Source, ie.Target, "depends_on", codeDepImportWeight, map[string]any{
+			"kind":       "import",
+			"sourceFile": ie.Source,
+			"targetFile": ie.Target,
+		})
+	}
+
+	targetInfo := docFiles[targetDocID]
+	if targetInfo.ClusterKey != "" {
+		for _, otherID := range docOrder {
+			if otherID == targetDocID || len(conceptsByDoc[otherID]) == 0 {
+				continue
+			}
+			otherInfo := docFiles[otherID]
+			if !strings.EqualFold(targetInfo.ClusterKey, otherInfo.ClusterKey) {
+				continue
+			}
+			srcID, dstID := conceptsByDoc[targetDocID][0].ID, conceptsByDoc[otherID][0].ID
+			if targetIDOrder := srcID > dstID; targetIDOrder {
+				srcID, dstID = dstID, srcID
+			}
+			addCandidate(concept.DerivedEdge{
+				SourceID: srcID,
+				TargetID: dstID,
+				Type:     "related",
+				Weight:   codeDepSharedClusterWeight,
+				Source:   "code_dep",
+				Meta: map[string]any{
+					"kind":    "shared_cluster",
+					"cluster": targetInfo.ClusterKey,
+				},
+			})
+		}
+	}
+
+	out := make([]concept.DerivedEdge, 0, len(bestByKey))
+	for _, e := range bestByKey {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Weight != out[j].Weight {
+			return out[i].Weight > out[j].Weight
+		}
+		if out[i].SourceID != out[j].SourceID {
+			return out[i].SourceID < out[j].SourceID
+		}
+		return out[i].TargetID < out[j].TargetID
+	})
+	if len(out) > maxCodeDepEdgesPerDoc {
+		out = out[:maxCodeDepEdgesPerDoc]
+	}
+	return out
+}
+
+const (
+	repoForCodeDepSQL = `
+SELECT owner, repo, COALESCE("gitSha", ''), "repoProfile"
+FROM "Repository"
+WHERE id = $1
+`
+	docClustersForRepoSQL = `
+SELECT d.id, d.path, COALESCE(MAX(oc."moduleName"), '')
+FROM "Document" d
+LEFT JOIN "OutlineNode" onode ON onode."documentId" = d.id
+LEFT JOIN "OutlineChapter" oc ON oc.id = onode."chapterId"
+WHERE d."repositoryId" = $1
+GROUP BY d.id, d.path
+`
+	repoConceptsForCodeDepSQL = `
+SELECT id, "documentId", "conceptName", COALESCE("headingPath", '')
+FROM "TutorialConceptNode"
+WHERE "repositoryId" = $1 AND "documentId" IS NOT NULL
+ORDER BY "createdAt" ASC, id ASC
+`
+	deleteCodeDepEdgesSQL = `
+DELETE FROM "TutorialConceptEdge"
+WHERE "repositoryId" = $1
+  AND source = 'code_dep'
+  AND ("sourceId" = ANY($2::text[]) OR "targetId" = ANY($2::text[]))
+`
+)
+
+type repoProfileClustersJSON struct {
+	CodeClusters []struct {
+		ID    string   `json:"id"`
+		Name  string   `json:"name"`
+		Title string   `json:"title"`
+		Files []string `json:"files"`
+	} `json:"codeClusters"`
+}
+
+func (s *PgxStore) SyncDocumentCodeDepEdges(ctx context.Context, repositoryId, docId string) error {
+	if s == nil || s.pool == nil || strings.TrimSpace(repositoryId) == "" || strings.TrimSpace(docId) == "" {
+		return nil
+	}
+	queries := db.New(s.pool)
+	thisIDs, err := queries.GetConceptIdsByDocId(ctx, pgtype.Text{String: docId, Valid: true})
+	if err != nil || len(thisIDs) == 0 {
+		return nil
+	}
+
+	var owner, repo, gitSha string
+	var rawProfile []byte
+	if err := s.pool.QueryRow(ctx, repoForCodeDepSQL, repositoryId).Scan(&owner, &repo, &gitSha, &rawProfile); err != nil {
+		return nil
+	}
+
+	var profile repoProfileClustersJSON
+	if len(rawProfile) > 0 {
+		_ = json.Unmarshal(rawProfile, &profile)
+	}
+	clusterByKey := make(map[string]struct {
+		key   string
+		files []string
+	}, len(profile.CodeClusters)*3)
+	for _, cl := range profile.CodeClusters {
+		if len(cl.Files) == 0 {
+			continue
+		}
+		canonicalCluster := cl.Name
+		if canonicalCluster == "" {
+			canonicalCluster = cl.Title
+		}
+		if canonicalCluster == "" {
+			canonicalCluster = cl.ID
+		}
+		entry := struct {
+			key   string
+			files []string
+		}{key: canonicalCluster, files: cl.Files}
+		for _, candidate := range []string{cl.ID, cl.Name, cl.Title} {
+			if k := concept.NormalizeHeadingKey(candidate); k != "" {
+				clusterByKey[k] = entry
+			}
+		}
+	}
+
+	docRows, err := s.pool.Query(ctx, docClustersForRepoSQL, repositoryId)
+	if err != nil {
+		return fmt.Errorf("query doc clusters for code_dep: %w", err)
+	}
+	defer docRows.Close()
+
+	docFiles := make(map[string]CodeDepDocFiles)
+	docPathByID := make(map[string]string)
+	for docRows.Next() {
+		var did, dpath, moduleName string
+		if err := docRows.Scan(&did, &dpath, &moduleName); err != nil {
+			return err
+		}
+		docPathByID[did] = dpath
+		df := CodeDepDocFiles{DocumentID: did, DocPath: dpath}
+		for _, lookup := range []string{moduleName, strings.TrimSuffix(path.Base(dpath), path.Ext(dpath))} {
+			if cl, ok := clusterByKey[concept.NormalizeHeadingKey(lookup)]; ok {
+				df.ClusterKey = cl.key
+				df.Files = append(df.Files, cl.files...)
+				break
+			}
+		}
+		if len(df.Files) == 0 && dpath != "" && !strings.HasPrefix(dpath, "__chapter") {
+			df.Files = []string{dpath}
+		}
+		docFiles[did] = df
+	}
+	if err := docRows.Err(); err != nil {
+		return err
+	}
+
+	cRows, err := s.pool.Query(ctx, repoConceptsForCodeDepSQL, repositoryId)
+	if err != nil {
+		return fmt.Errorf("query concepts for code_dep: %w", err)
+	}
+	defer cRows.Close()
+
+	var allConcepts []CodeDepConcept
+	for cRows.Next() {
+		var cid, cdocID, cname, hp string
+		if err := cRows.Scan(&cid, &cdocID, &cname, &hp); err != nil {
+			return err
+		}
+		allConcepts = append(allConcepts, CodeDepConcept{
+			ID:          cid,
+			DocumentID:  cdocID,
+			DocPath:     docPathByID[cdocID],
+			ConceptName: cname,
+			HeadingPath: hp,
+		})
+	}
+	if err := cRows.Err(); err != nil {
+		return err
+	}
+
+	var graphInput CodeDepArtifactInput
+	if owner != "" && repo != "" && gitSha != "" {
+		if row, err := queries.GetRepoSemanticGraph(ctx, db.GetRepoSemanticGraphParams{
+			Owner:  strings.ToLower(strings.TrimSpace(owner)),
+			Repo:   strings.ToLower(strings.TrimSpace(repo)),
+			GitSha: strings.ToLower(strings.TrimSpace(gitSha)),
+		}); err == nil && len(row.Payload) > 0 {
+			if art, decErr := cognitive.DecodeArtifactPayload(row.Payload); decErr == nil && art != nil {
+				graphInput.Edges = art.Edges
+				graphInput.CallEdges = art.CallEdges
+			}
+		}
+	}
+
+	derived := DeriveCodeDepConceptEdges(docId, docFiles, allConcepts, graphInput)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, deleteCodeDepEdgesSQL, repositoryId, thisIDs); err != nil {
+			return fmt.Errorf("delete old code_dep edges: %w", err)
+		}
+		if len(derived) == 0 {
+			return nil
+		}
+		sourceIDs := make([]string, 0, len(derived))
+		targetIDs := make([]string, 0, len(derived))
+		types := make([]string, 0, len(derived))
+		weights := make([]float64, 0, len(derived))
+		sources := make([]string, 0, len(derived))
+		metas := make([][]byte, 0, len(derived))
+		for _, e := range derived {
+			sourceIDs = append(sourceIDs, e.SourceID)
+			targetIDs = append(targetIDs, e.TargetID)
+			types = append(types, e.Type)
+			weights = append(weights, e.Weight)
+			sources = append(sources, e.Source)
+			metaBytes, err := json.Marshal(e.Meta)
+			if err != nil || len(metaBytes) == 0 {
+				metaBytes = []byte("{}")
+			}
+			metas = append(metas, metaBytes)
+		}
+		return db.New(tx).BatchInsertConceptEdges(ctx, db.BatchInsertConceptEdgesParams{
+			RepositoryID: repositoryId,
+			SourceIds:    sourceIDs,
+			TargetIds:    targetIDs,
+			Types:        types,
+			Weights:      weights,
+			Sources:      sources,
+			Metas:        metas,
+		})
+	})
 }
 
 func appendAuthorReflections(existing, addition string) string {

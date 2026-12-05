@@ -23,7 +23,11 @@ import {
 } from '@/lib/stores/import-wizard-store';
 import { requireApiKey, hasConfiguredApiKey } from '@/lib/api-key-guard';
 import { safeGetJSON, safeRemove } from '@/lib/storage-utils';
-import { canonicalizeOutline, clearWorkbenchDraft } from '@/lib/import-wizard/draft-storage';
+import {
+  canonicalizeOutline,
+  clearWorkbenchDraft,
+  type WorkbenchDraftOutlineCategory,
+} from '@/lib/import-wizard/draft-storage';
 import { useModelProviderStore } from '@/lib/stores/model-provider-store';
 import * as m from '@/paraglide/messages';
 import { seedDockTutorial, syncDockTutorialFromFacts } from '@/lib/stores/dock-sync';
@@ -41,6 +45,63 @@ function nonEmptyString(val: unknown): string | undefined {
   if (typeof val !== 'string') return undefined;
   const trimmed = val.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+const DIRTY_METADATA_REFRESH_TIMEOUT_MS = 8_000;
+
+async function refreshMetadataForDirtyOutline(input: {
+  owner: string;
+  repo: string;
+  outline: WorkbenchDraftOutlineCategory[];
+  targetLanguage?: string;
+  customPrompt?: string;
+  prefix?: string;
+  intentMode?: string;
+  parentSignal?: AbortSignal;
+}): Promise<{ category?: string; tags?: string[]; focusSummary?: string } | null> {
+  if (input.outline.length === 0) return null;
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (input.parentSignal?.aborted) return null;
+  input.parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), DIRTY_METADATA_REFRESH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch('/api/scout/repo-metadata', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        owner: input.owner,
+        repo: input.repo,
+        chapters: input.outline.slice(0, 30).map((ch) => ({
+          name: typeof ch.name === 'string' ? ch.name.slice(0, 120) : undefined,
+          summary: typeof ch.summary === 'string' ? ch.summary.slice(0, 400) : undefined,
+          files: (ch.files ?? []).slice(0, 8).map((f) => ({ path: f.path })),
+        })),
+        ...(input.targetLanguage ? { targetLanguage: input.targetLanguage } : {}),
+        ...(input.customPrompt ? { customPrompt: input.customPrompt } : {}),
+        ...(input.prefix ? { prefix: input.prefix } : {}),
+        ...(input.intentMode ? { intentMode: input.intentMode } : {}),
+      }),
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const meta = (
+      (json?.data ?? json) as {
+        metadata?: { category?: string; tags?: string[]; focusSummary?: string } | null;
+      }
+    )?.metadata;
+    if (!meta || (!meta.category && !meta.focusSummary && !meta.tags?.length)) {
+      return null;
+    }
+    return meta;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    input.parentSignal?.removeEventListener('abort', onParentAbort);
+  }
 }
 
 function extractSseErrorMeta(data: ImportJobEventData): UpstreamErrorMeta {
@@ -504,6 +565,55 @@ export function useWizardIngestSubmission(locale?: string) {
 
       const effectiveCreateEdition = Boolean(createEdition || repoPreExisted);
 
+      const baseDraftObj =
+        draftOutline && typeof draftOutline === 'object' && !Array.isArray(draftOutline)
+          ? (draftOutline as Record<string, unknown>)
+          : undefined;
+      const baseDraftIntentMode = nonEmptyString(baseDraftObj?.intentMode);
+
+      let resolvedDraftOutline: unknown = draftOutline;
+      let resolvedCategory = finalCategoryName;
+      let resolvedTags = selectedTags;
+
+      // Refresh stale metadata on user-edited outlines without dropping prior focusSummary on transient failure.
+      if (isOutlineDirty && scoutData?.owner && scoutData?.repo && effectiveOutline.length > 0) {
+        const refreshed = await refreshMetadataForDirtyOutline({
+          owner: scoutData.owner,
+          repo: scoutData.repo,
+          outline: effectiveOutline,
+          targetLanguage,
+          customPrompt: nonEmptyString(customPrompt),
+          prefix: nonEmptyString(effectivePrefixFilter),
+          intentMode: baseDraftIntentMode,
+          parentSignal: abortControllerRef.current.signal,
+        });
+        if (abortControllerRef.current.signal.aborted) {
+          return;
+        }
+        if (refreshed) {
+          resolvedDraftOutline = {
+            ...(baseDraftObj ?? {}),
+            ...(refreshed.category ? { category: refreshed.category, tags: refreshed.tags ?? [] } : {}),
+            ...(nonEmptyString(refreshed.focusSummary) ? { focusSummary: nonEmptyString(refreshed.focusSummary) } : {}),
+          };
+          if (resolvedCategory === 'Others' && refreshed.category) {
+            resolvedCategory = refreshed.category;
+          }
+          if ((!resolvedTags || resolvedTags.length === 0) && Array.isArray(refreshed.tags) && refreshed.tags.length > 0) {
+            resolvedTags = refreshed.tags;
+          }
+        }
+      }
+
+      const resolvedDraftObj =
+        resolvedDraftOutline && typeof resolvedDraftOutline === 'object' && !Array.isArray(resolvedDraftOutline)
+          ? (resolvedDraftOutline as Record<string, unknown>)
+          : undefined;
+      const resolvedFocusSummary = nonEmptyString(resolvedDraftObj?.focusSummary);
+      const resolvedIntentMode =
+        nonEmptyString(resolvedDraftObj?.intentMode) ??
+        (nonEmptyString(effectivePrefixFilter) || nonEmptyString(customPrompt) ? 'thematic_slice' : undefined);
+
       const basePayload = {
         owner: scoutData?.owner,
         repo: scoutData?.repo,
@@ -523,8 +633,8 @@ export function useWizardIngestSubmission(locale?: string) {
         aiCondensation,
         teachingDepth,
         isPublic,
-        category: finalCategoryName,
-        tags: selectedTags,
+        category: resolvedCategory,
+        tags: resolvedTags,
         customOutline: effectiveOutline,
         versionLabel,
         customExtensions,
@@ -532,10 +642,9 @@ export function useWizardIngestSubmission(locale?: string) {
         profile: scoutData?.profile,
         versions: scoutData?.versions,
         currentSha: scoutData?.currentSha,
-        draftOutline:
-          isOutlineDirty && draftOutline && typeof draftOutline === 'object' && !Array.isArray(draftOutline)
-            ? { ...(draftOutline as Record<string, unknown>), focusSummary: undefined }
-            : draftOutline,
+        ...(resolvedFocusSummary ? { focusSummary: resolvedFocusSummary } : {}),
+        ...(resolvedIntentMode ? { intentMode: resolvedIntentMode } : {}),
+        draftOutline: resolvedDraftOutline,
       };
 
       const submitOne = async (overrides: Record<string, unknown>): Promise<IngestJobResponse> => {

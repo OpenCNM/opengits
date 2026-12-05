@@ -601,12 +601,114 @@ func (q *Queries) MCPLedgerIncrementBy(ctx context.Context, arg MCPLedgerIncreme
 	return err
 }
 
+const mCPListActiveOutlinesByRepoIDs = `-- name: MCPListActiveOutlinesByRepoIDs :many
+WITH active_outlines AS (
+  SELECT DISTINCT ON (o."repositoryId") o.id, o."repositoryId", o.mode, o.version
+  FROM "TutorialOutline" o
+  WHERE o."repositoryId" = ANY($1::text[])
+    AND o."isActive" = TRUE
+  ORDER BY o."repositoryId", o.version DESC
+)
+SELECT
+  ao."repositoryId",
+  ao.id AS outline_id,
+  ao.mode AS outline_mode,
+  ao.version AS outline_version,
+  c.id AS chapter_id,
+  c."partId" AS part_id,
+  p.title AS part_title,
+  p."teachingOrder" AS part_order,
+  c.title AS chapter_title,
+  c.summary AS chapter_summary,
+  c."chapterType" AS chapter_type,
+  c."moduleName" AS module_name,
+  c."teachingOrder" AS chapter_order,
+  n.id AS node_id,
+  n.title AS node_title,
+  n."nodeType" AS node_type,
+  n."headingPath" AS heading_path,
+  n."documentId" AS document_id,
+  d.path AS doc_path,
+  n."teachingOrder" AS node_order
+FROM active_outlines ao
+JOIN "OutlineChapter" c ON c."outlineId" = ao.id
+LEFT JOIN "OutlinePart" p ON p.id = c."partId"
+LEFT JOIN "OutlineNode" n ON n."chapterId" = c.id
+LEFT JOIN "Document" d ON d.id = n."documentId"
+ORDER BY ao."repositoryId" ASC, c."teachingOrder" ASC, n."teachingOrder" ASC NULLS LAST, c.id ASC, n.id ASC
+`
+
+type MCPListActiveOutlinesByRepoIDsRow struct {
+	RepositoryId   string      `db:"repositoryId" json:"repositoryId"`
+	OutlineID      string      `db:"outline_id" json:"outline_id"`
+	OutlineMode    string      `db:"outline_mode" json:"outline_mode"`
+	OutlineVersion int32       `db:"outline_version" json:"outline_version"`
+	ChapterID      string      `db:"chapter_id" json:"chapter_id"`
+	PartID         pgtype.Text `db:"part_id" json:"part_id"`
+	PartTitle      pgtype.Text `db:"part_title" json:"part_title"`
+	PartOrder      pgtype.Int4 `db:"part_order" json:"part_order"`
+	ChapterTitle   string      `db:"chapter_title" json:"chapter_title"`
+	ChapterSummary pgtype.Text `db:"chapter_summary" json:"chapter_summary"`
+	ChapterType    string      `db:"chapter_type" json:"chapter_type"`
+	ModuleName     pgtype.Text `db:"module_name" json:"module_name"`
+	ChapterOrder   int32       `db:"chapter_order" json:"chapter_order"`
+	NodeID         pgtype.Text `db:"node_id" json:"node_id"`
+	NodeTitle      pgtype.Text `db:"node_title" json:"node_title"`
+	NodeType       pgtype.Text `db:"node_type" json:"node_type"`
+	HeadingPath    pgtype.Text `db:"heading_path" json:"heading_path"`
+	DocumentID     pgtype.Text `db:"document_id" json:"document_id"`
+	DocPath        pgtype.Text `db:"doc_path" json:"doc_path"`
+	NodeOrder      pgtype.Int4 `db:"node_order" json:"node_order"`
+}
+
+func (q *Queries) MCPListActiveOutlinesByRepoIDs(ctx context.Context, repositoryids []string) ([]MCPListActiveOutlinesByRepoIDsRow, error) {
+	rows, err := q.db.Query(ctx, mCPListActiveOutlinesByRepoIDs, repositoryids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MCPListActiveOutlinesByRepoIDsRow
+	for rows.Next() {
+		var i MCPListActiveOutlinesByRepoIDsRow
+		if err := rows.Scan(
+			&i.RepositoryId,
+			&i.OutlineID,
+			&i.OutlineMode,
+			&i.OutlineVersion,
+			&i.ChapterID,
+			&i.PartID,
+			&i.PartTitle,
+			&i.PartOrder,
+			&i.ChapterTitle,
+			&i.ChapterSummary,
+			&i.ChapterType,
+			&i.ModuleName,
+			&i.ChapterOrder,
+			&i.NodeID,
+			&i.NodeTitle,
+			&i.NodeType,
+			&i.HeadingPath,
+			&i.DocumentID,
+			&i.DocPath,
+			&i.NodeOrder,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const mCPListChunkHeadings = `-- name: MCPListChunkHeadings :many
-SELECT heading, "headingPath", "contentType"
-FROM "DocumentChunk"
-WHERE "documentId" = $1
-ORDER BY id ASC
-LIMIT $2
+SELECT dc.heading, dc."headingPath", dc."contentType"
+FROM "DocumentChunk" dc
+JOIN "Document" d ON (dc."documentId" = d.id OR (dc."contentId" IS NOT NULL AND dc."contentId" = d."contentId"))
+WHERE d.id = $1::text
+ORDER BY dc."order" ASC NULLS LAST, dc.id ASC
+LIMIT $2::int
 `
 
 type MCPListChunkHeadingsParams struct {
@@ -641,10 +743,11 @@ func (q *Queries) MCPListChunkHeadings(ctx context.Context, arg MCPListChunkHead
 }
 
 const mCPListChunksByDoc = `-- name: MCPListChunksByDoc :many
-SELECT heading, "headingPath", content, "semVerLabel"
-FROM "DocumentChunk"
-WHERE "documentId" = $1
-ORDER BY id ASC
+SELECT dc.heading, dc."headingPath", dc.content, dc."semVerLabel"
+FROM "DocumentChunk" dc
+JOIN "Document" d ON (dc."documentId" = d.id OR (dc."contentId" IS NOT NULL AND dc."contentId" = d."contentId"))
+WHERE d.id = $1::text
+ORDER BY dc."order" ASC NULLS LAST, dc.id ASC
 `
 
 type MCPListChunksByDocRow struct {

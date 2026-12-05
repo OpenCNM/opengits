@@ -6,15 +6,13 @@ import (
 	"unicode"
 
 	"github.com/opengits/worker-sidecar/internal/chunker"
+	"github.com/opengits/worker-sidecar/internal/mdpat"
 )
 
 var (
 	ogisTrailingHashRe = regexp.MustCompile(`\s*#+\s*$`)
 	ogisHTMLCommentRe  = regexp.MustCompile(`(?s)<!--.*?-->`)
 
-	// Omit (?s) so unclosed fences never pair across lines and swallow body text.
-	ogisInlineTickRe  = regexp.MustCompile("```.*?```|~~~.*?~~~")
-	ogisInlineCodeRe  = regexp.MustCompile("`[^`\n]+`")
 	ogisHTMLTagRe     = regexp.MustCompile(`<[^>]+>`)
 	ogisImageRe       = regexp.MustCompile(`(?s)!\[.*?\]\(.*?\)`)
 	ogisLinkRe        = regexp.MustCompile(`(?s)\[([^\]]+)\]\([^)]*\)`)
@@ -24,7 +22,6 @@ var (
 	ogisBoldUnderRe   = regexp.MustCompile(`__([^_]+)__`)
 	ogisItalicUnderRe = regexp.MustCompile(`(?:^|\s)_([^_]+)_(?:\s|$)`)
 	ogisPunctStripRe  = regexp.MustCompile("[|\\\\`~#]")
-	ogisFenceOpenRe   = regexp.MustCompile(`^[ \t]{0,3}(` + "`{3,}" + `|~{3,})`)
 	docExtRe          = regexp.MustCompile(`(?i)\.(mdx?|markdown|html)$`)
 	docDashUnderRe    = regexp.MustCompile(`[-_]`)
 	docH1HeadingRe    = regexp.MustCompile(`(?m)^[ \t]{0,3}#\s+(.+)$`)
@@ -71,7 +68,7 @@ func StripFencedBlocks(text string) string {
 			out = append(out, lines[i])
 			continue
 		}
-		if m := ogisFenceOpenRe.FindStringSubmatch(trimmedLine); len(m) == 2 {
+		if m := mdpat.FenceOpenRe.FindStringSubmatch(trimmedLine); len(m) >= 2 {
 			openAt = len(out)
 			fenceChar = m[1][0]
 			fenceLen = len(m[1])
@@ -98,8 +95,7 @@ func CleanMarkdownForSnippet(text string) string {
 	// Strip fenced blocks before HTML comments so "<!--" examples inside code fences stay intact.
 	clean = stripFencedBlocks(clean)
 	clean = ogisHTMLCommentRe.ReplaceAllString(clean, "")
-	clean = ogisInlineTickRe.ReplaceAllString(clean, " ")
-	clean = ogisInlineCodeRe.ReplaceAllString(clean, " ")
+	clean = mdpat.StripInlineCode(clean)
 	clean = ogisHTMLTagRe.ReplaceAllString(clean, " ")
 	clean = ogisImageRe.ReplaceAllString(clean, " ")
 	clean = ogisLinkRe.ReplaceAllString(clean, "$1")
@@ -218,7 +214,7 @@ func ResolveDocTitle(title, path, content string) string {
 		normalized = strings.ReplaceAll(normalized, "\r", "\n")
 		nonCode := stripFrontmatter(normalized)
 		nonCode = stripFencedBlocks(nonCode)
-		nonCode = ogisInlineTickRe.ReplaceAllString(nonCode, "")
+		nonCode = mdpat.InlineFenceSpanRe.ReplaceAllString(nonCode, "")
 		if title := extractH1Title(nonCode); title != "" {
 			return title
 		}
@@ -250,6 +246,123 @@ func CleanSnippetForIndex(content string) string {
 
 func cleanSnippetForIndex(content string) string {
 	return CleanSnippetForIndex(content)
+}
+
+// HasGotchaMetadataSignal reports whether title, path, or heading metadata expresses a gotcha/breaking signal.
+func HasGotchaMetadataSignal(parts ...string) bool {
+	return mdpat.HasGotchaTextSignal(parts...)
+}
+
+func scanGotchaSignals(content string) (admonMarker string, gotchaHeading string) {
+	if content == "" {
+		return "", ""
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	scan := mdpat.ScanGotchaSignals(stripFrontmatter(normalized))
+	admonMarker = scan.AdmonitionMarker
+	if scan.GotchaHeading != "" {
+		gotchaHeading = chunker.CleanMarkdownHeading(scan.GotchaHeading)
+		if gotchaHeading == "" {
+			gotchaHeading = scan.GotchaHeading
+		}
+	}
+	return admonMarker, gotchaHeading
+}
+
+// IsGotchaChunk verifies that a chunk carries a real gotcha signal outside fenced code blocks.
+func IsGotchaChunk(title, path, heading, headingPath, content string) bool {
+	if HasGotchaMetadataSignal(title, path, heading, headingPath) {
+		return true
+	}
+	admon, gotchaHeading := scanGotchaSignals(content)
+	return admon != "" || gotchaHeading != ""
+}
+
+// ExtractGotchaSnippet centers a snippet (~320 runes by default) on the first non-fenced warning/caution admonition.
+func ExtractGotchaSnippet(content, fallbackQuery string, maxRunes int) string {
+	if content == "" {
+		return ""
+	}
+	if maxRunes <= 0 {
+		maxRunes = 320
+	}
+	admonMarker, gotchaHeading := scanGotchaSignals(content)
+	if admonMarker != "" {
+		cleanText := cleanMarkdownForSnippet(content)
+		if cleanText != "" {
+			runes := []rune(cleanText)
+			if len(runes) <= maxRunes {
+				return cleanText
+			}
+			lowerRunes := []rune(strings.ToLower(cleanText))
+			markerRunes := []rune(admonMarker)
+			matchIdx := indexRuneSlice(lowerRunes, markerRunes)
+			if matchIdx >= 0 {
+				leadRunes := 32
+				if maxRunes < 120 {
+					leadRunes = maxRunes / 4
+				}
+				start := matchIdx - leadRunes
+				if start < 0 {
+					start = 0
+				}
+				if start+maxRunes > len(runes) {
+					start = max(0, len(runes)-maxRunes)
+				}
+				if start > 0 {
+					for i := start; i >= 0 && start-i <= 10; i-- {
+						if runes[i] == ' ' {
+							start = i + 1
+							break
+						}
+					}
+				}
+				end := start + maxRunes
+				if end > len(runes) {
+					end = len(runes)
+				}
+				snippet := strings.TrimSpace(string(runes[start:end]))
+				if start > 0 {
+					snippet = "..." + snippet
+				}
+				if end < len(runes) {
+					snippet += "..."
+				}
+				return snippet
+			}
+		}
+	}
+
+	if strings.TrimSpace(fallbackQuery) != "" {
+		cleanText := cleanMarkdownForSnippet(content)
+		if cleanText != "" && indexRuneSlice([]rune(strings.ToLower(cleanText)), []rune(strings.ToLower(strings.TrimSpace(fallbackQuery)))) >= 0 {
+			return ExtractContextSnippet(content, fallbackQuery, maxRunes)
+		}
+	}
+	if gotchaHeading != "" {
+		return ExtractContextSnippet(content, gotchaHeading, maxRunes)
+	}
+	return ExtractContextSnippet(content, fallbackQuery, maxRunes)
+}
+
+func indexRuneSlice(haystack, needle []rune) int {
+	if len(needle) == 0 || len(haystack) < len(needle) {
+		return -1
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		match := true
+		for j := 0; j < len(needle); j++ {
+			if haystack[i+j] != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 func extractH1Title(nonCode string) string {

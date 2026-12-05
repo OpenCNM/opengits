@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opengits/worker-sidecar/internal/ogis"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -519,20 +520,45 @@ func (s *gotchaContentTypeStore) SearchChunks(ctx context.Context, req SearchChu
 	s.mu.Unlock()
 
 	hits, err := s.readFakeStore.SearchChunks(ctx, req)
-	if err != nil || len(req.ContentTypes) == 0 {
-		return hits, err
+	if err != nil {
+		return nil, err
 	}
-	allowed := make(map[string]bool, len(req.ContentTypes))
-	for _, ct := range req.ContentTypes {
-		allowed[ct] = true
-	}
-	filtered := make([]SearchChunkHit, 0, len(hits))
-	for _, h := range hits {
-		if allowed[s.chunkTypes[h.ChunkID]] {
-			filtered = append(filtered, h)
+	if len(req.ContentTypes) > 0 {
+		allowed := make(map[string]bool, len(req.ContentTypes))
+		for _, ct := range req.ContentTypes {
+			allowed[ct] = true
 		}
+		var typeFiltered []SearchChunkHit
+		for _, h := range hits {
+			if allowed[s.chunkTypes[h.ChunkID]] {
+				typeFiltered = append(typeFiltered, h)
+			}
+		}
+		hits = typeFiltered
 	}
-	return filtered, nil
+	if req.GotchasOnly {
+		contentByID := make(map[string]string, len(s.chunksIndex))
+		for _, r := range s.chunksIndex {
+			if r.Content != nil {
+				contentByID[r.ChunkID] = *r.Content
+			}
+		}
+		var gotchaHits []SearchChunkHit
+		for _, h := range hits {
+			rawContent := contentByID[h.ChunkID]
+			if rawContent == "" {
+				rawContent = h.Content
+			}
+			if ogis.IsGotchaChunk(h.Title, h.Path, deref(h.Heading), deref(h.HeadingPath), rawContent) {
+				if rawContent != "" {
+					h.Snippet = ogis.ExtractGotchaSnippet(rawContent, req.RawQuery, req.SnippetMaxLen)
+				}
+				gotchaHits = append(gotchaHits, h)
+			}
+		}
+		hits = gotchaHits
+	}
+	return hits, nil
 }
 
 func TestHasGotchaSignalAndFilters(t *testing.T) {
@@ -552,6 +578,7 @@ func TestHasGotchaSignalAndFilters(t *testing.T) {
 			{name: "english pitfall and caveat", title: "Common Pitfalls", text: "Watch out for this caveat.", want: true},
 			{name: "chinese risk keywords", heading: "常见踩坑与避坑指南", text: "注意不兼容变更。", want: true},
 			{name: "chinese caution keywords", text: "破坏性变更需慎用。", want: true},
+			{name: "fenced warning example alone returns false", title: "Docs Guide", heading: "Markdown Alerts", text: "Example:\n```md\n> [!WARNING]\n> Demo warning inside code.\n```", want: false},
 			{name: "generic intro prose returns false", title: "Getting Started", heading: "Overview", text: "Welcome to this fast framework for building APIs.", want: false},
 		}
 		for _, tt := range tests {
@@ -586,71 +613,68 @@ func TestHasGotchaSignalAndFilters(t *testing.T) {
 	})
 }
 
-func TestRunBreakingChangesTwoStageAndFailClosed(t *testing.T) {
+func TestRunBreakingChangesOrthogonalGotchasAndFailClosed(t *testing.T) {
 	tests := []struct {
 		name              string
 		detail            string
 		query             string
 		chunks            []rawChunkRow
 		chunkTypes        map[string]string
-		wantReqCount      int
-		wantFirstTypes    []string
 		wantContains      []string
 		wantNotContains   []string
 		wantFailClosedMsg bool
 	}{
 		{
-			name:   "step 1 warning contentType hit skips fallback and uses clean query",
+			name:   "orthogonal GotchasOnly finds structural function_impl chunk with [!WARNING] past long intro",
 			detail: "locator",
-			query:  "async headers",
+			query:  "session",
 			chunks: []rawChunkRow{
-				{ChunkID: "intro", DocID: "doc-1", Heading: str("Overview"), Content: str("async headers introduction and basic usage"), Title: str("Intro"), Path: str("README.md")},
-				{ChunkID: "warn", DocID: "doc-2", Heading: str("Async Headers Caution"), Content: str("> [!WARNING]\n> async headers must be awaited in v15"), Title: str("Guide"), Path: str("docs/guide.md")},
+				{ChunkID: "intro", DocID: "doc-1", Heading: str("Session Overview"), Content: str("session initialization overview and getting started guide"), Title: str("Intro"), Path: str("README.md")},
+				{
+					ChunkID: "fn-warn",
+					DocID:   "doc-2",
+					Heading: str("Session Handle"),
+					Content: str("Session pooling overview. " + strings.Repeat("session configuration details ", 15) + "\n\n> [!WARNING]\n> Never share SessionHandle across async tasks without locking.\n\nEnd."),
+					Title:   str("Runtime"),
+					Path:    str("docs/runtime.md"),
+				},
 			},
-			chunkTypes:      map[string]string{"intro": "prose", "warn": "warning"},
-			wantReqCount:    1,
-			wantFirstTypes:  []string{"warning"},
-			wantContains:    []string{"Async Headers Caution", "docs/guide.md"},
-			wantNotContains: []string{"README.md"},
+			chunkTypes:      map[string]string{"intro": "prose", "fn-warn": "function_impl"},
+			wantContains:    []string{"Session Handle", "docs/runtime.md", "[!WARNING]", "Never share SessionHandle across async tasks"},
+			wantNotContains: []string{"README.md", "Session Overview"},
 		},
 		{
-			name:   "step 2 structured gate fallback filters out generic intro prose in locator mode",
+			name:   "rejects fenced [!WARNING] example and keeps genuine pitfall hit",
 			detail: "locator",
 			query:  "router",
 			chunks: []rawChunkRow{
-				{ChunkID: "intro", DocID: "doc-1", Heading: str("Router Overview"), Content: str("router quick start guide for beginners"), Title: str("Getting Started"), Path: str("README.md")},
+				{ChunkID: "fenced", DocID: "doc-1", Heading: str("Router Alerts Demo"), Content: str("```markdown\n> [!WARNING]\n> router demo example\n```"), Title: str("Syntax"), Path: str("docs/syntax.md")},
 				{ChunkID: "gotcha", DocID: "doc-2", Heading: str("Router Pitfalls"), Content: str("router caveat: do not mutate route params directly"), Title: str("Guide"), Path: str("docs/guide.md")},
 			},
-			chunkTypes:      map[string]string{"intro": "prose", "gotcha": "prose"},
-			wantReqCount:    2,
-			wantFirstTypes:  []string{"warning"},
+			chunkTypes:      map[string]string{"fenced": "prose", "gotcha": "prose"},
 			wantContains:    []string{"Router Pitfalls", "docs/guide.md"},
-			wantNotContains: []string{"Router Overview", "README.md"},
+			wantNotContains: []string{"Router Alerts Demo", "docs/syntax.md"},
 		},
 		{
-			name:   "step 2 structured gate fallback filters chunks in full detail mode",
+			name:   "full detail mode filters chunks cleanly via GotchasOnly",
 			detail: "full",
 			query:  "router",
 			chunks: []rawChunkRow{
 				{ChunkID: "intro", DocID: "doc-1", Heading: str("Router Overview"), Content: str("router quick start guide for beginners"), Title: str("Getting Started"), Path: str("README.md")},
 				{ChunkID: "gotcha", DocID: "doc-2", Heading: str("Router Migration"), Content: str("router deprecated v1 hook removed in v2"), Title: str("Guide"), Path: str("docs/guide.md")},
 			},
-			chunkTypes:      map[string]string{"intro": "prose", "gotcha": "prose"},
-			wantReqCount:    2,
-			wantFirstTypes:  []string{"warning"},
+			chunkTypes:      map[string]string{"intro": "prose", "gotcha": "architecture_diagram"},
 			wantContains:    []string{"🚨 Breaking Changes in octo/kit:", "Router Migration", "router deprecated v1 hook"},
 			wantNotContains: []string{"Router Overview", "quick start guide"},
 		},
 		{
-			name:   "fails closed when no warning type and no gotcha signal match",
+			name:   "fails closed when no gotcha signal matches",
 			detail: "locator",
 			query:  "React",
 			chunks: []rawChunkRow{
 				{ChunkID: "intro", DocID: "doc-1", Heading: str("Welcome to React"), Content: str("React is a library for building user interfaces."), Title: str("Intro"), Path: str("README.md")},
 			},
 			chunkTypes:        map[string]string{"intro": "prose"},
-			wantReqCount:      2,
-			wantFirstTypes:    []string{"warning"},
 			wantNotContains:   []string{"Welcome to React", "user interfaces"},
 			wantFailClosedMsg: true,
 		},
@@ -674,13 +698,10 @@ func TestRunBreakingChangesTwoStageAndFailClosed(t *testing.T) {
 				Detail: &detail,
 			})
 			require.False(t, res.IsError)
-			require.Len(t, store.reqs, tt.wantReqCount)
+			require.Len(t, store.reqs, 1)
 			assert.Equal(t, tt.query, store.reqs[0].Query, "must pass clean query without suffix dilution")
-			assert.Equal(t, tt.wantFirstTypes, store.reqs[0].ContentTypes)
-			if tt.wantReqCount > 1 {
-				assert.Equal(t, tt.query, store.reqs[1].Query)
-				assert.Nil(t, store.reqs[1].ContentTypes)
-			}
+			assert.True(t, store.reqs[0].GotchasOnly, "gotchas search must use orthogonal GotchasOnly flag")
+			assert.Empty(t, store.reqs[0].ContentTypes, "must not restrict structural contentType to warning")
 			for _, want := range tt.wantContains {
 				assert.Contains(t, res.Text, want)
 			}

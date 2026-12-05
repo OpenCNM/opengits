@@ -16,6 +16,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/chunker"
 	"github.com/opengits/worker-sidecar/internal/concept"
+	"github.com/opengits/worker-sidecar/internal/ingest"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
 	"github.com/opengits/worker-sidecar/internal/platform/client"
 )
@@ -52,9 +53,11 @@ var bookAuditRetryableStatuses = []string{
 }
 
 const (
-	bookDefectIntroMismatch  = "intro_mismatch"
-	bookDefectThinCode       = "thin_code"
-	bookDefectPeripheralOnly = "peripheral_only"
+	bookDefectIntroMismatch    = "intro_mismatch"
+	bookDefectThinCode         = "thin_code"
+	bookDefectPeripheralOnly   = "peripheral_only"
+	bookDefectUngroundedSource = "ungrounded_source_selection"
+	bookAuditStubDocMinLOC     = 30
 )
 
 type bookAuditDefect struct {
@@ -218,7 +221,19 @@ func runBookAudit(ctx context.Context, cfg Config, deps BodyDeps, store BookAudi
 		}
 	}
 
-	digests, forced, _ := bookAuditHealthCheck(docs, filesByPath, len(docs))
+	fileLOCs := collectAllocatedDocLOCs(cfg, prep, docs, filesByPath)
+	codeBearingRepo := auditRepoHasProductionCode(prep, filesByPath)
+	digests, forced, _ := bookAuditHealthCheckWithScope(docs, filesByPath, fileLOCs, codeBearingRepo, len(docs))
+
+	for _, d := range forced {
+		if d.IssueType == bookDefectUngroundedSource {
+			log.Printf("[book-audit] diag=%s repo=%s chapter=%s files=%v hint=%s",
+				bookDefectUngroundedSource, repoId, d.ChapterPath, filesByPath[d.ChapterPath], d.FixHint)
+		}
+	}
+	if hasUngroundedSourceDefect(forced) {
+		return bookAuditStatusFailed, nil
+	}
 
 	defects := forced
 	aiDefects, err := bookAuditAIReview(ctx, deps.Llm, docs, digests, requestedBy)
@@ -239,13 +254,23 @@ func runBookAudit(ctx context.Context, cfg Config, deps BodyDeps, store BookAudi
 }
 
 func bookAuditHealthCheck(docs []BookAuditDoc, filesByPath map[string][]string, totalChapters int) ([]bookAuditChapterDigest, []bookAuditDefect, []bookAuditDefect) {
+	return bookAuditHealthCheckWithLOC(docs, filesByPath, nil, totalChapters)
+}
+
+func bookAuditHealthCheckWithLOC(docs []BookAuditDoc, filesByPath map[string][]string, fileLOC map[string]int, totalChapters int) ([]bookAuditChapterDigest, []bookAuditDefect, []bookAuditDefect) {
+	return bookAuditHealthCheckWithScope(docs, filesByPath, fileLOC, auditRepoHasProductionCode(nil, filesByPath), totalChapters)
+}
+
+func bookAuditHealthCheckWithScope(docs []BookAuditDoc, filesByPath map[string][]string, fileLOC map[string]int, codeBearingRepo bool, totalChapters int) ([]bookAuditChapterDigest, []bookAuditDefect, []bookAuditDefect) {
 	digests := make([]bookAuditChapterDigest, 0, len(docs))
 	var forced, candidates []bookAuditDefect
+	pat := ingest.DefaultPatterns()
 
-	for _, doc := range docs {
+	for idx, doc := range docs {
+		allocFiles := filesByPath[doc.Path]
 		d := bookAuditChapterDigest{
 			Path: doc.Path, Title: doc.Title, CharCount: len(doc.Content),
-			HasSourceFiles: len(filesByPath[doc.Path]) > 0,
+			HasSourceFiles: len(allocFiles) > 0,
 		}
 		blocks := armor.EnumerateFencedBlocks(doc.Content)
 		for _, b := range blocks {
@@ -270,6 +295,16 @@ func bookAuditHealthCheck(docs []BookAuditDoc, filesByPath map[string][]string, 
 		d.MainDenseParas = layers.DenseParas
 
 		var docCandidates []bookAuditDefect
+		if idx > 0 && len(allocFiles) > 0 && codeBearingRepo {
+			if reason := checkUngroundedSourceSelection(allocFiles, fileLOC, d.AnchoredCount, pat); reason != "" {
+				ungrounded := bookAuditDefect{
+					ChapterPath: doc.Path, IssueType: bookDefectUngroundedSource,
+					FixHint: reason, forced: true,
+				}
+				forced = append(forced, ungrounded)
+				d.Candidates = append(d.Candidates, fmt.Sprintf("[%s] %s", bookDefectUngroundedSource, reason))
+			}
+		}
 		if d.HasSourceFiles {
 			switch {
 			case d.CodeBlocks == 0:
@@ -332,6 +367,136 @@ func bookAuditHealthCheck(docs []BookAuditDoc, filesByPath map[string][]string, 
 		digests = append(digests, d)
 	}
 	return digests, forced, candidates
+}
+
+func auditRepoHasProductionCode(prep *PrepareResult, filesByPath map[string][]string) bool {
+	if prep != nil && prep.Doc.RepoProfile != nil {
+		if mode, ok := prep.Doc.RepoProfile["ingestMode"].(string); ok {
+			switch strings.TrimSpace(mode) {
+			case "text_only":
+				return false
+			case "code_only", "hybrid":
+				return true
+			}
+		}
+		if rt, ok := prep.Doc.RepoProfile["repoType"].(string); ok && strings.TrimSpace(rt) == "docs" {
+			return false
+		}
+		if ratio, ok := prep.Doc.RepoProfile["docCodeRatio"].(map[string]any); ok {
+			if cf, ok := ratio["codeFiles"]; ok {
+				switch v := cf.(type) {
+				case int:
+					return v > 0
+				case float64:
+					return v > 0
+				}
+			}
+		}
+	}
+
+	pat := ingest.DefaultPatterns()
+	for _, files := range filesByPath {
+		for _, fp := range files {
+			if pat.IsTestFile(fp) {
+				return true
+			}
+			if !pat.IsDocFile(fp) && !pat.IsConfigFile(fp) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkUngroundedSourceSelection(allocFiles []string, fileLOC map[string]int, anchoredCount int, pat *ingest.Patterns) string {
+	if len(allocFiles) == 0 || pat == nil {
+		return ""
+	}
+	prodCount, testCount, docCount, stubDocCount, configCount := 0, 0, 0, 0, 0
+	for _, fp := range allocFiles {
+		switch {
+		case pat.IsTestFile(fp):
+			testCount++
+		case pat.IsDocFile(fp):
+			docCount++
+			if fileLOC != nil {
+				if loc, ok := fileLOC[fp]; ok && loc < bookAuditStubDocMinLOC {
+					stubDocCount++
+				}
+			}
+		case pat.IsConfigFile(fp):
+			configCount++
+		default:
+			prodCount++
+		}
+	}
+	if prodCount > 0 {
+		return ""
+	}
+	if testCount == len(allocFiles) {
+		return "non-overview chapter allocated 100% test files with zero production source code"
+	}
+	if stubDocCount > 0 && testCount+stubDocCount+configCount == len(allocFiles) {
+		return fmt.Sprintf("non-overview chapter allocated only <%d LOC doc stub(s) with zero production source code", bookAuditStubDocMinLOC)
+	}
+	if fileLOC == nil && docCount > 0 && anchoredCount == 0 && testCount+docCount+configCount == len(allocFiles) {
+		return "non-overview chapter allocated only doc/test files with zero anchored source blocks"
+	}
+	return ""
+}
+
+func hasUngroundedSourceDefect(defects []bookAuditDefect) bool {
+	for _, d := range defects {
+		if d.IssueType == bookDefectUngroundedSource {
+			return true
+		}
+	}
+	return false
+}
+
+func collectAllocatedDocLOCs(cfg Config, prep *PrepareResult, docs []BookAuditDoc, filesByPath map[string][]string) map[string]int {
+	if cfg.ArchiveRoot == "" || prep == nil || prep.Doc.Repository.Owner == "" || prep.Doc.Repository.Repo == "" {
+		return nil
+	}
+	pat := ingest.DefaultPatterns()
+	docSha := map[string]string{}
+	defaultRef := ""
+	if prep.Doc.Repository.GitSha != nil && *prep.Doc.Repository.GitSha != "" {
+		defaultRef = *prep.Doc.Repository.GitSha
+	} else if prep.Doc.Repository.Branch != "" {
+		defaultRef = prep.Doc.Repository.Branch
+	}
+	for _, doc := range docs {
+		if doc.GitSha != nil && *doc.GitSha != "" {
+			docSha[doc.Path] = *doc.GitSha
+		} else if defaultRef != "" {
+			docSha[doc.Path] = defaultRef
+		}
+	}
+
+	locs := make(map[string]int)
+	for _, doc := range docs {
+		ref := docSha[doc.Path]
+		if ref == "" {
+			continue
+		}
+		for _, fp := range filesByPath[doc.Path] {
+			if _, seen := locs[fp]; seen || !pat.IsDocFile(fp) {
+				continue
+			}
+			raw := chapter.ReadLocalArchiveFile(cfg.ArchiveRoot, prep.Doc.Repository.Owner, prep.Doc.Repository.Repo, ref, fp)
+			if raw == "" && prep.Doc.Repository.Branch != "" && prep.Doc.Repository.Branch != ref {
+				raw = chapter.ReadLocalArchiveFile(cfg.ArchiveRoot, prep.Doc.Repository.Owner, prep.Doc.Repository.Repo, prep.Doc.Repository.Branch, fp)
+			}
+			if raw != "" {
+				locs[fp] = strings.Count(raw, "\n") + 1
+			}
+		}
+	}
+	if len(locs) == 0 {
+		return nil
+	}
+	return locs
 }
 
 func stripFenceFromBlock(b armor.FencedBlockView) string {
@@ -637,6 +802,11 @@ func commitAuditedChapter(ctx context.Context, cfg Config, commitStore BookAudit
 	if !cfg.ContentDualWrite {
 		if err := commitStore.DeleteLegacyChunks(ctx, doc.ID); err != nil {
 			log.Printf("[book-audit] legacy chunk cleanup degraded for %s: %v", doc.Path, err)
+		}
+	}
+	if reanchorStore, ok := commitStore.(ConceptReanchorStore); ok {
+		if err := reanchorStore.ReanchorConceptChunks(ctx, doc.ID); err != nil {
+			log.Printf("[book-audit] concept reanchor degraded for %s: %v", doc.Path, err)
 		}
 	}
 	if onIndexRefresh != nil {

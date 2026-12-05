@@ -65,8 +65,9 @@ type Handler struct {
 	plannerFor func(userId string) PlannerModel
 	modelFor   func(userId string) OutlineModel
 	samplerFor func(userId string) OutlineSampler
-	CacheDir   string
-	statDir    func(owner, repo, sha string) bool
+	CacheDir    string
+	ArchiveRoot string
+	statDir     func(owner, repo, sha string) bool
 	prep       *PrepTracker
 
 	GitHubToken           string
@@ -931,6 +932,9 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.defsFn != nil {
+		ctx = WithSubtreeEnricher(ctx, h.makeSubtreeEnricher(req, patterns))
+	}
 	res, err := RunDrill(ctx, m, plannerInst, modelInst, patterns, lang, req.TeachingDepth, req.RollupLevel, cb)
 	if err != nil {
 		sendPipelineError("tree outline failed: ", err)

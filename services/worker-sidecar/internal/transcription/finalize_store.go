@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/opengits/worker-sidecar/internal/platform/db"
 	"github.com/opengits/worker-sidecar/internal/platform/metrics"
@@ -66,12 +67,33 @@ type simpleErr struct{ msg string }
 func (e *simpleErr) Error() string { return e.msg }
 
 func (s *PgxStore) AttachContentChunks(ctx context.Context, contentId, documentId string) error {
-	if err := s.queries.DeleteDocumentChunksByContentId(ctx, pgtype.Text{String: contentId, Valid: true}); err != nil {
-		return err
+	if s.pool == nil {
+		count, err := s.queries.CountContentChunks(ctx, pgtype.Text{String: contentId, Valid: true})
+		if err == nil && count > 0 {
+			return nil
+		}
+		return s.queries.TranscriptionCopyDocumentChunksToContent(ctx, db.TranscriptionCopyDocumentChunksToContentParams{
+			ContentID:  contentId,
+			DocumentID: documentId,
+		})
 	}
-	return s.queries.TranscriptionCopyDocumentChunksToContent(ctx, db.TranscriptionCopyDocumentChunksToContentParams{
-		ContentID:  contentId,
-		DocumentID: documentId,
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Serialize first-writer CAS chunk copy per contentId so shared immutable chunks keep stable UUIDs.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('cas_chunks:' || $1))`, contentId); err != nil {
+			return err
+		}
+		q := db.New(tx)
+		count, err := q.CountContentChunks(ctx, pgtype.Text{String: contentId, Valid: true})
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			return nil
+		}
+		return q.TranscriptionCopyDocumentChunksToContent(ctx, db.TranscriptionCopyDocumentChunksToContentParams{
+			ContentID:  contentId,
+			DocumentID: documentId,
+		})
 	})
 }
 

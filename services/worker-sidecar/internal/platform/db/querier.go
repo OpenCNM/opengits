@@ -38,6 +38,7 @@ type Querier interface {
 	BatchInsertLlmConceptEdges(ctx context.Context, arg BatchInsertLlmConceptEdgesParams) error
 	BatchUpdateCanonicalNames(ctx context.Context, arg BatchUpdateCanonicalNamesParams) error
 	BatchUpsertConcepts(ctx context.Context, arg BatchUpsertConceptsParams) ([]BatchUpsertConceptsRow, error)
+	BindConceptGlobalId(ctx context.Context, arg BindConceptGlobalIdParams) error
 	// 全书收尾审计（Book Final Audit）存储语句。
 	//
 	// 状态载体：Repository.repoProfile -> 'bookAudit' =
@@ -244,6 +245,7 @@ type Querier interface {
 	GetRepoSemanticGraph(ctx context.Context, arg GetRepoSemanticGraphParams) (GetRepoSemanticGraphRow, error)
 	GetRepoUnpublishState(ctx context.Context, id string) (GetRepoUnpublishStateRow, error)
 	GetRepositoryCuratedProfile(ctx context.Context, arg GetRepositoryCuratedProfileParams) ([]byte, error)
+	GetRepositoryCuratedProfiles(ctx context.Context, arg GetRepositoryCuratedProfilesParams) ([]GetRepositoryCuratedProfilesRow, error)
 	GetRepositoryForIngestStatus(ctx context.Context, arg GetRepositoryForIngestStatusParams) (GetRepositoryForIngestStatusRow, error)
 	GetRepositoryForWebSync(ctx context.Context, arg GetRepositoryForWebSyncParams) (GetRepositoryForWebSyncRow, error)
 	GetRepositoryHelpfulCount(ctx context.Context, id string) (int32, error)
@@ -367,6 +369,7 @@ type Querier interface {
 	MCPLedgerCount(ctx context.Context, arg MCPLedgerCountParams) (int32, error)
 	MCPLedgerIncrement(ctx context.Context, arg MCPLedgerIncrementParams) error
 	MCPLedgerIncrementBy(ctx context.Context, arg MCPLedgerIncrementByParams) error
+	MCPListActiveOutlinesByRepoIDs(ctx context.Context, repositoryids []string) ([]MCPListActiveOutlinesByRepoIDsRow, error)
 	MCPListChunkHeadings(ctx context.Context, arg MCPListChunkHeadingsParams) ([]MCPListChunkHeadingsRow, error)
 	MCPListChunksByDoc(ctx context.Context, documentid pgtype.Text) ([]MCPListChunksByDocRow, error)
 	MCPListDocConcepts(ctx context.Context, arg MCPListDocConceptsParams) ([]MCPListDocConceptsRow, error)
@@ -559,6 +562,7 @@ type Querier interface {
 	UpdateUserPinnedRepos(ctx context.Context, arg UpdateUserPinnedReposParams) error
 	UpsertContentLayer(ctx context.Context, arg UpsertContentLayerParams) (string, error)
 	UpsertFreeSavedRepo(ctx context.Context, arg UpsertFreeSavedRepoParams) (int64, error)
+	UpsertGlobalConcept(ctx context.Context, arg UpsertGlobalConceptParams) (UpsertGlobalConceptRow, error)
 	UpsertImportRecord(ctx context.Context, arg UpsertImportRecordParams) error
 	UpsertRepoSemanticGraph(ctx context.Context, arg UpsertRepoSemanticGraphParams) error
 	UpsertRepositoryRow(ctx context.Context, arg UpsertRepositoryRowParams) (string, error)

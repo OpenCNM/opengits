@@ -181,6 +181,8 @@ type EnvelopeOptions struct {
 	Name                string             `json:"name"`
 	MaxPages            int                `json:"maxPages"`
 	RepoProfile         json.RawMessage    `json:"repoProfile"`
+	CodebaseProfile     json.RawMessage    `json:"codebaseProfile"`
+	MacroTopology       json.RawMessage    `json:"macroTopology"`
 	UseAi               bool               `json:"useAi"`
 	CustomPrompt        string             `json:"customPrompt"`
 	TranscriptionPreset string             `json:"transcriptionPreset"`
@@ -379,6 +381,12 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 		return ingestFallback
 	}
 
+	fullNodes := scan.Nodes
+	var fullRuleProfile SniffProfile
+	if len(fullNodes) > 0 {
+		fullRuleProfile = patterns.SniffRepo(fullNodes, scan.IsGiant)
+	}
+
 	nodes := scan.Nodes
 	if len(outlineKeep) > 0 {
 		kept := make([]GitNode, 0, len(outlineKeep))
@@ -419,7 +427,11 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 			deps.emit("error", map[string]any{"message": "扫描得到的有效节点集为空，请检查仓库内容或导入范围"})
 			return ingestFallback
 		}
-		ruleProfile := patterns.SniffRepo(nodes, false)
+		// Sniff full scan before outlineKeep pruning so curated doc slices do not flip monorepo tier/DocCodeRatio/RepoType.
+		ruleProfile := fullRuleProfile
+		if len(outlineKeep) == 0 && scopePrefix != "" {
+			ruleProfile = patterns.SniffRepo(nodes, scan.IsGiant)
+		}
 		if providedProfile != nil {
 			profile = mergeProvidedProfile(providedProfile, ruleProfile)
 		} else {
@@ -436,10 +448,13 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 			profile.RepoType = "codebase"
 			profile.TextRoot = nil
 		}
-		codeRepo = profile.IngestMode == "code_only" || profile.IngestMode == "hybrid"
-		if !codeRepo && profile.IngestMode != "text_only" {
+		if profile.IngestMode != "code_only" && profile.IngestMode != "hybrid" && profile.IngestMode != "text_only" {
 			deps.emit("error", map[string]any{"message": fmt.Sprintf("不支持的导入模式 (ingestMode=%s)，请检查仓库画像配置", profile.IngestMode)})
 			return ingestFallback
+		}
+		codeRepo = profile.IngestMode == "code_only" || profile.IngestMode == "hybrid"
+		if codeRepo && len(customCats) > 0 && !nodesContainCode(nodes, patterns) && !customOutlineHasCodeChapters(customCats, patterns) {
+			codeRepo = false
 		}
 	}
 	reporter.Report(ctx, "[3/5] 代码仓画像与依赖嗅探完成...", 60, false)
@@ -469,6 +484,7 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 		Job:               job,
 		Sha:               sha,
 		Nodes:             nodes,
+		FullNodes:         fullNodes,
 		TextNodes:         textNodes,
 		Patterns:          patterns,
 		Profile:           profile,
@@ -520,14 +536,14 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 		ProfilePatch:  plan.ProfilePatch,
 		AppendixDocs:  plan.AppendixDocs,
 		ScopePrefix:   scopePrefix,
-		BestUsedFor:   ResolveBestUsedFor(draftContent.BestUsedFor, providedProfile, job.Owner, job.Repo),
+		BestUsedFor:   ResolveBestUsedFor(draftContent.BestUsedFor),
 		RawNodes:      nodes,
 	})
 	if out != ingestDone {
 		return out
 	}
 
-	ensurePostCommitSemanticGraph(ctx, cfg, deps, job, sha, nodes, plan.Chapters, plan.ProfilePatch, scan.IsGiant)
+	ensurePostCommitSemanticGraph(ctx, cfg, deps, job, sha, fullNodes, plan.Chapters, plan.ProfilePatch, scan.IsGiant)
 
 	reporter.Report(ctx, "导入完成", 100, true)
 	log.Printf("[ingest-body] job %s done: %s/%s@%s docs=%d (go path)", job.Id, job.Owner, job.Repo, sha[:min(7, len(sha))], created)
@@ -560,6 +576,18 @@ func runIngestBody(ctx context.Context, cfg Config, deps IngestBodyDeps, job Job
 	}
 
 	return ingestDone
+}
+
+func nodesContainCode(nodes []GitNode, patterns *IngestPatterns) bool {
+	if patterns == nil {
+		return false
+	}
+	for _, n := range nodes {
+		if n.Type == "blob" && !patterns.IsDocFile(n.Path) && patterns.IsCodeFile(n.Path) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractCuratedPathsFromPlan(chapters []ChapterInput, profilePatch map[string]any) []string {

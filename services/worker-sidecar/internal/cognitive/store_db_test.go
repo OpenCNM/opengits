@@ -281,3 +281,37 @@ func TestLoadLatestArtifact(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractCuratedPathsFromProfiles_MultiEditionUnion(t *testing.T) {
+	tests := []struct {
+		name     string
+		profiles [][]byte
+		want     []string
+	}{
+		{
+			name:     "empty profiles",
+			profiles: nil,
+			want:     nil,
+		},
+		{
+			name: "unions clusters across editions, strips anchors, skips invalid JSON",
+			profiles: [][]byte{
+				[]byte(`{"codeClusters":[{"files":["./crates/core/src/lib.rs#Boot","crates/core/src/engine.rs"]}]}`),
+				[]byte(`not-valid-json`),
+				[]byte(`{"codeClusters":[{"files":["crates/core/src/engine.rs","crates/tui/src/app.rs#Render"]}]}`),
+			},
+			want: []string{
+				"crates/core/src/lib.rs",
+				"crates/core/src/engine.rs",
+				"crates/tui/src/app.rs",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ExtractCuratedPathsFromProfiles(tt.profiles)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

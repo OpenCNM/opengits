@@ -174,3 +174,150 @@ func TestApplyEnvelopeProfileExtrasPreservesLocalizedDescriptions(t *testing.T) 
 		})
 	}
 }
+
+func TestMergeProvidedProfilePreservesDocCodeRatioAndRepoType(t *testing.T) {
+	ruleRatio := DocCodeRatio{
+		DocFiles:       4,
+		CodeFiles:      120,
+		OtherFiles:     10,
+		TotalFiles:     134,
+		Ratio:          0.03,
+		CodeBytes:      48000,
+		DocBytes:       2400,
+		CodeExtensions: map[string]int{".rs": 120},
+		DocExtensions:  map[string]int{".md": 4},
+	}
+	rule := SniffProfile{
+		Tier:         "D",
+		RepoType:     "codebase",
+		IngestMode:   "code_only",
+		DocCodeRatio: ruleRatio,
+	}
+
+	tests := []struct {
+		name     string
+		provided *envelopeRepoProfile
+		want     DocCodeRatio
+		wantType string
+	}{
+		{
+			name: "partial envelope omitting DocCodeRatio and RepoType preserves rule metrics",
+			provided: &envelopeRepoProfile{
+				SniffProfile: SniffProfile{
+					Tier:       "D",
+					IngestMode: "code_only",
+				},
+			},
+			want:     ruleRatio,
+			wantType: "codebase",
+		},
+		{
+			name: "envelope with existing DocCodeRatio preserves counts and backfills missing bytes and ext maps",
+			provided: &envelopeRepoProfile{
+				SniffProfile: SniffProfile{
+					Tier:       "D",
+					RepoType:   "codebase",
+					IngestMode: "code_only",
+					DocCodeRatio: DocCodeRatio{
+						DocFiles:   4,
+						CodeFiles:  120,
+						TotalFiles: 124,
+						Ratio:      0.032,
+					},
+				},
+			},
+			want: DocCodeRatio{
+				DocFiles:       4,
+				CodeFiles:      120,
+				TotalFiles:     124,
+				Ratio:          0.032,
+				CodeBytes:      48000,
+				DocBytes:       2400,
+				CodeExtensions: map[string]int{".rs": 120},
+				DocExtensions:  map[string]int{".md": 4},
+			},
+			wantType: "codebase",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mergeProvidedProfile(tt.provided, rule)
+			assert.Equal(t, tt.want, got.DocCodeRatio)
+			assert.Equal(t, tt.wantType, got.RepoType)
+		})
+	}
+}
+
+func TestApplyEnvelopeProfileExtrasConvergence(t *testing.T) {
+	tests := []struct {
+		name              string
+		opts              EnvelopeOptions
+		wantFocus         any
+		wantIntent        any
+		wantCustomPrompt  any
+		wantHasCodebase   bool
+		wantHasMacro      bool
+		wantFingerprintOf string
+	}{
+		{
+			name: "preserves focusSummary, intentMode, customPrompt, codebaseProfile, macroTopology from repoProfile",
+			opts: EnvelopeOptions{
+				TargetLanguage: "zh-CN",
+				RepoProfile: json.RawMessage(`{
+					"focusSummary":"聚焦 Rust 工具运行时",
+					"intentMode":"thematic_slice",
+					"customPrompt":"重点分析沙箱执行",
+					"codebaseProfile":{"framework":"Tokio","primaryLanguages":["Rust"]},
+					"macroTopology":{"layers":["core","cli"]}
+				}`),
+			},
+			wantFocus:         "聚焦 Rust 工具运行时",
+			wantIntent:        "thematic_slice",
+			wantCustomPrompt:  "重点分析沙箱执行",
+			wantHasCodebase:   true,
+			wantHasMacro:      true,
+			wantFingerprintOf: "重点分析沙箱执行",
+		},
+		{
+			name: "options override repoProfile while draftOutline backfills missing fields",
+			opts: EnvelopeOptions{
+				TargetLanguage: "zh-CN",
+				FocusSummary:   "顶层焦点摘要",
+				RepoProfile:    json.RawMessage(`{"focusSummary":"旧摘要","intentMode":"full_repo"}`),
+				DraftOutline:   json.RawMessage(`{"focusSummary":"草稿摘要","intentMode":"thematic_slice","customPrompt":"草稿补充"}`),
+			},
+			wantFocus:         "顶层焦点摘要",
+			wantIntent:        "full_repo",
+			wantCustomPrompt:  "草稿补充",
+			wantFingerprintOf: "草稿补充",
+		},
+		{
+			name: "reads diagnostics intentMode when top-level intentMode omitted",
+			opts: EnvelopeOptions{
+				DraftOutline: json.RawMessage(`{"focusSummary":"诊断焦点","stats":{"diagnostics":{"intentMode":"thematic_slice"}}}`),
+			},
+			wantFocus:  "诊断焦点",
+			wantIntent: "thematic_slice",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := map[string]any{}
+			applyEnvelopeProfileExtras(m, tt.opts, "", "ed_fq_abc")
+			assert.Equal(t, tt.wantFocus, m["focusSummary"])
+			assert.Equal(t, tt.wantIntent, m["intentMode"])
+			assert.Equal(t, tt.wantCustomPrompt, m["transcriptionPrompt"])
+			if tt.wantHasCodebase {
+				assert.NotNil(t, m["codebaseProfile"])
+			}
+			if tt.wantHasMacro {
+				assert.NotNil(t, m["macroTopology"])
+			}
+			if tt.wantFingerprintOf != "" {
+				assert.NotEmpty(t, m["editionFingerprint"])
+			}
+		})
+	}
+}

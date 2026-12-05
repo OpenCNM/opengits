@@ -10,6 +10,10 @@ const CJKScriptClass = `\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\x{30fc}\x{3005
 
 var FenceOpenRe = regexp.MustCompile(`^[ \t]{0,3}(` + "`{3,}" + `|~{3,})(.*)$`)
 
+var InlineFenceSpanRe = regexp.MustCompile("```.*?```|~~~.*?~~~")
+
+var InlineCodeRe = regexp.MustCompile("`[^`\n]+`")
+
 var FenceCloseRe = regexp.MustCompile(`^[ \t]{0,3}(` + "`{3,}" + `|~{3,})\s*$`)
 
 var FenceOpenLangRe = regexp.MustCompile("(?i)^(`{3,}|~{3,})(markdown|mdx|md)?\\s*$")

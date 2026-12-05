@@ -5,14 +5,29 @@ import (
 	"strings"
 )
 
-const BaseEditionLabel = "标准教程"
+const (
+	BaseEditionLabel            = "标准教程"
+	standardPresetKey           = "standard"
+	genericDefaultLabel         = "默认"
+	genericThematicEditionLabel = "自定义专题"
+	editionLabelPrefixZh        = "讲法 "
+	editionIDPrefix             = "ed_"
+)
 
 var transcriptionPresetNames = map[string]string{
-	"standard":   "教学解读",
-	"deep":       "深度剖析",
-	"cheatsheet": "速查手册",
-	"faithful":   "忠实原文",
-	"analogy":    "类比桥接",
+	standardPresetKey: "教学解读",
+	"deep":            "深度剖析",
+	"cheatsheet":      "速查手册",
+	"faithful":        "忠实原文",
+	"analogy":         "类比桥接",
+}
+
+var genericEditionLabels = map[string]bool{
+	BaseEditionLabel:                                  true,
+	genericDefaultLabel:                               true,
+	transcriptionPresetNames[standardPresetKey]:       true,
+	transcriptionPresetNames[standardPresetKey] + "版": true,
+	genericThematicEditionLabel:                       true,
 }
 
 // IsTranslatedRepoProfile reports whether repoProfile belongs to a translated edition
@@ -41,7 +56,7 @@ func DeriveEditionLabel(rawProfile []byte) string {
 	}
 	if label, ok := profile["editionLabel"].(string); ok && strings.TrimSpace(label) != "" {
 		trimmed := strings.TrimSpace(label)
-		if trimmed != "标准教程" && trimmed != "默认" && trimmed != "教学解读版" && trimmed != "教学解读" && !strings.HasPrefix(trimmed, "讲法 ") {
+		if !isGenericEditionLabel(trimmed) {
 			return trimmed
 		}
 	}
@@ -60,10 +75,10 @@ func DeriveEditionLabel(rawProfile []byte) string {
 	if presetID != "" {
 		name, exists := transcriptionPresetNames[presetID]
 		if !exists {
-			presetID = "standard"
-			name = transcriptionPresetNames["standard"]
+			presetID = standardPresetKey
+			name = transcriptionPresetNames[standardPresetKey]
 		}
-		if presetID != "standard" {
+		if presetID != standardPresetKey {
 			return name + "版"
 		}
 	}
@@ -113,6 +128,17 @@ func DeriveArchetypeLabel(rawReviewLlm []byte) string {
 func DeriveEditionLabelWithReview(rawProfile, rawReviewLlm []byte) string {
 	base := DeriveEditionLabelFromProfile(rawProfile)
 	arch := DeriveArchetypeLabel(rawReviewLlm)
+	if isPlaceholderCustomEdition(rawProfile) {
+		if shortFocus := extractConciseEditionFocus(rawProfile, rawReviewLlm); shortFocus != "" {
+			if arch != "" && !strings.Contains(shortFocus, arch) {
+				return shortFocus + " · " + arch
+			}
+			return shortFocus
+		}
+		if arch != "" {
+			return genericThematicEditionLabel + " · " + arch
+		}
+	}
 	if base != "" && arch != "" && !strings.Contains(base, arch) {
 		return base + " · " + arch
 	}
@@ -123,14 +149,58 @@ func DeriveEditionLabelWithReview(rawProfile, rawReviewLlm []byte) string {
 }
 
 func isGenericEditionLabel(trimmed string) bool {
-	if trimmed == "" {
-		return true
-	}
-	if trimmed == "标准教程" || trimmed == "默认" || trimmed == "教学解读版" || trimmed == "教学解读" {
+	if trimmed == "" || genericEditionLabels[trimmed] {
 		return true
 	}
 	lower := strings.ToLower(trimmed)
-	return strings.HasPrefix(trimmed, "讲法 ") || strings.HasPrefix(lower, "ed_")
+	return strings.HasPrefix(trimmed, editionLabelPrefixZh) || strings.HasPrefix(lower, editionIDPrefix)
+}
+
+func isPlaceholderCustomEdition(rawProfile []byte) bool {
+	if len(rawProfile) == 0 {
+		return false
+	}
+	var profile map[string]any
+	if err := json.Unmarshal(rawProfile, &profile); err != nil || profile == nil {
+		return false
+	}
+	label, _ := profile["editionLabel"].(string)
+	return strings.TrimSpace(label) == genericThematicEditionLabel
+}
+
+func extractConciseEditionFocus(rawProfile, rawReviewLlm []byte) string {
+	var raw string
+	if len(rawReviewLlm) > 0 {
+		var review struct {
+			Unavailable  bool   `json:"unavailable"`
+			FocusSummary string `json:"focusSummary"`
+		}
+		if err := json.Unmarshal(rawReviewLlm, &review); err == nil && !review.Unavailable {
+			raw = normalizeInlineSummary(review.FocusSummary)
+		}
+	}
+	if raw == "" && len(rawProfile) > 0 {
+		var profile map[string]any
+		if err := json.Unmarshal(rawProfile, &profile); err == nil && profile != nil {
+			raw = readProfileString(profile, "focusSummary")
+			if raw == "" {
+				raw = readProfileString(profile, "transcriptionPrompt")
+			}
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	for _, sep := range []string{"。", "；", "，", ".", ";", ","} {
+		if idx := strings.Index(raw, sep); idx > 0 {
+			clause := strings.TrimSpace(raw[:idx])
+			if len([]rune(clause)) >= 4 {
+				raw = clause
+				break
+			}
+		}
+	}
+	return truncateSummaryRunes(raw, 20)
 }
 
 // DeriveScopeEditionLabel resolves a pedagogical style + archetype badge for UI scopes
@@ -153,7 +223,7 @@ func DeriveScopeEditionLabel(rawProfile, rawReviewLlm []byte) string {
 				} else if tp, ok := profile["transcriptionPreset"].(string); ok && strings.TrimSpace(tp) != "" {
 					presetID = strings.TrimSpace(tp)
 				}
-				if presetID != "" && presetID != "standard" {
+				if presetID != "" && presetID != standardPresetKey {
 					if name, exists := transcriptionPresetNames[presetID]; exists {
 						style = name
 					}
@@ -225,25 +295,81 @@ func readProfileString(profile map[string]any, key string) string {
 	return ""
 }
 
-// ExtractRepositorySummary returns the full untruncated single-line summary for an edition
-// by prioritizing reviewLlm focus/highlights over repoProfile descriptions and prompts.
-func ExtractRepositorySummary(rawProfile, rawReviewLlm []byte, preferredLang string) string {
-	if len(rawReviewLlm) > 0 {
-		var review struct {
-			Unavailable   bool   `json:"unavailable"`
-			FocusSummary  string `json:"focusSummary"`
-			CoreHighlight string `json:"coreHighlight"`
-			Summary       string `json:"summary"`
+const (
+	thematicPromptMaxRunes = 160
+	backboneMaxChapters    = 4
+)
+
+// SummaryProjectionOptions controls thematic summary prioritization, language parity, and outline backbone fallback.
+type SummaryProjectionOptions struct {
+	Edition       string
+	PreferredLang string
+	ChapterTitles []string
+}
+
+func truncateSummaryRunes(s string, maxRunes int) string {
+	norm := normalizeInlineSummary(s)
+	if maxRunes <= 0 {
+		return norm
+	}
+	runes := []rune(norm)
+	if len(runes) <= maxRunes {
+		return norm
+	}
+	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
+}
+
+func formatChapterBackbone(titles []string) string {
+	if len(titles) == 0 {
+		return ""
+	}
+	clean := make([]string, 0, minInt(len(titles), backboneMaxChapters))
+	seen := make(map[string]struct{}, backboneMaxChapters)
+	for _, raw := range titles {
+		t := normalizeInlineSummary(raw)
+		if t == "" {
+			continue
 		}
-		if err := json.Unmarshal(rawReviewLlm, &review); err == nil && !review.Unavailable {
-			for _, candidate := range []string{review.FocusSummary, review.CoreHighlight, review.Summary} {
-				if norm := normalizeInlineSummary(candidate); norm != "" {
-					return norm
-				}
-			}
+		key := strings.ToLower(t)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		clean = append(clean, t)
+		if len(clean) >= backboneMaxChapters {
+			break
 		}
 	}
+	if len(clean) == 0 {
+		return ""
+	}
+	return strings.Join(clean, " → ")
+}
 
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func resolveLanguageFromProfileMap(profile map[string]any, preferredLang string) string {
+	if trimmed := strings.TrimSpace(preferredLang); trimmed != "" {
+		return trimmed
+	}
+	for _, key := range []string{"targetLanguage", "language", "lang"} {
+		if v := readProfileString(profile, key); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// ResolveProfileLanguage extracts target language from repoProfile when caller omits preferredLang.
+func ResolveProfileLanguage(rawProfile []byte, preferredLang string) string {
+	if trimmed := strings.TrimSpace(preferredLang); trimmed != "" {
+		return trimmed
+	}
 	if len(rawProfile) == 0 {
 		return ""
 	}
@@ -251,17 +377,105 @@ func ExtractRepositorySummary(rawProfile, rawReviewLlm []byte, preferredLang str
 	if err := json.Unmarshal(rawProfile, &profile); err != nil || profile == nil {
 		return ""
 	}
+	return resolveLanguageFromProfileMap(profile, "")
+}
 
-	keys := []string{"focusSummary", "descriptionZh", "description", "summary", "descriptionEn", "transcriptionPrompt"}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(preferredLang)), "en") {
-		keys = []string{"focusSummary", "descriptionEn", "description", "summary", "descriptionZh", "transcriptionPrompt"}
+// ExtractRepositorySummary returns the full untruncated single-line summary for an edition
+// by prioritizing reviewLlm focus/highlights over repoProfile descriptions and prompts.
+func ExtractRepositorySummary(rawProfile, rawReviewLlm []byte, preferredLang string) string {
+	return ExtractRepositorySummaryWithOptions(rawProfile, rawReviewLlm, SummaryProjectionOptions{
+		PreferredLang: preferredLang,
+	})
+}
+
+// ExtractRepositorySummaryWithOptions resolves a single-line summary with thematic-slice awareness
+// so custom editions prioritize focusSummary, prompt, and active outline backbone ahead of generic repo bios.
+func ExtractRepositorySummaryWithOptions(rawProfile, rawReviewLlm []byte, opts SummaryProjectionOptions) string {
+	var review struct {
+		Unavailable   bool   `json:"unavailable"`
+		FocusSummary  string `json:"focusSummary"`
+		CoreHighlight string `json:"coreHighlight"`
+		Summary       string `json:"summary"`
 	}
-	for _, k := range keys {
+	hasReview := false
+	if len(rawReviewLlm) > 0 {
+		if err := json.Unmarshal(rawReviewLlm, &review); err == nil && !review.Unavailable {
+			hasReview = true
+		}
+	}
+
+	var profile map[string]any
+	if len(rawProfile) > 0 {
+		_ = json.Unmarshal(rawProfile, &profile)
+	}
+
+	effLang := resolveLanguageFromProfileMap(profile, opts.PreferredLang)
+	isEnglish := strings.HasPrefix(strings.ToLower(effLang), "en")
+
+	edition := strings.TrimSpace(opts.Edition)
+	intentMode := readProfileString(profile, "intentMode")
+	transcriptionPrompt := readProfileString(profile, "transcriptionPrompt")
+	if transcriptionPrompt == "" {
+		transcriptionPrompt = readProfileString(profile, "customPrompt")
+	}
+	isThematic := strings.HasPrefix(edition, "ed_fq_") ||
+		intentMode == "thematic_slice" ||
+		(edition != "" && transcriptionPrompt != "")
+
+	descKeys := []string{"descriptionZh", "description", "summary", "descriptionEn"}
+	if isEnglish {
+		descKeys = []string{"descriptionEn", "description", "summary", "descriptionZh"}
+	}
+
+	if isThematic {
+		if hasReview {
+			if norm := normalizeInlineSummary(review.FocusSummary); norm != "" {
+				return norm
+			}
+		}
+		if norm := readProfileString(profile, "focusSummary"); norm != "" {
+			return norm
+		}
+		if transcriptionPrompt != "" {
+			return truncateSummaryRunes(transcriptionPrompt, thematicPromptMaxRunes)
+		}
+		if backbone := formatChapterBackbone(opts.ChapterTitles); backbone != "" {
+			return backbone
+		}
+		if hasReview {
+			for _, candidate := range []string{review.CoreHighlight, review.Summary} {
+				if norm := normalizeInlineSummary(candidate); norm != "" {
+					return norm
+				}
+			}
+		}
+		for _, k := range descKeys {
+			if norm := readProfileString(profile, k); norm != "" {
+				return norm
+			}
+		}
+		return ""
+	}
+
+	if hasReview {
+		for _, candidate := range []string{review.FocusSummary, review.CoreHighlight, review.Summary} {
+			if norm := normalizeInlineSummary(candidate); norm != "" {
+				return norm
+			}
+		}
+	}
+	if norm := readProfileString(profile, "focusSummary"); norm != "" {
+		return norm
+	}
+	for _, k := range descKeys {
 		if norm := readProfileString(profile, k); norm != "" {
 			return norm
 		}
 	}
-	return ""
+	if transcriptionPrompt != "" {
+		return truncateSummaryRunes(transcriptionPrompt, thematicPromptMaxRunes)
+	}
+	return formatChapterBackbone(opts.ChapterTitles)
 }
 
 // NormalizeTranslationLanguages deduplicates translated edition language codes,

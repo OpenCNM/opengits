@@ -10,6 +10,67 @@ import (
 	"github.com/opengits/worker-sidecar/internal/ogis"
 )
 
+const (
+	defaultChunkSnippetRunes  = 100
+	defaultGotchaSnippetRunes = 320
+)
+
+func resolveChunkSnippetLen(req SearchChunksRequest) int {
+	if req.SnippetMaxLen > 0 {
+		return req.SnippetMaxLen
+	}
+	if req.GotchasOnly {
+		return defaultGotchaSnippetRunes
+	}
+	return defaultChunkSnippetRunes
+}
+
+func resolveSQLCandidateLimit(safeLimit int, gotchasOnly bool) int {
+	if !gotchasOnly {
+		return safeLimit
+	}
+	// Over-fetch candidates so post-SQL fence-aware filtering still meets safeLimit.
+	expanded := safeLimit * 2
+	if expanded < 40 {
+		expanded = 40
+	}
+	if expanded > 100 {
+		expanded = 100
+	}
+	return expanded
+}
+
+func appendTypeAndGotchaFilters(baseFilters []string, baseArgs []any, argIdx int, req SearchChunksRequest) ([]string, []any, int) {
+	if len(req.ContentTypes) > 0 {
+		types := req.ContentTypes
+		if req.GotchasOnly {
+			filtered := make([]string, 0, len(types))
+			for _, ct := range types {
+				if ct != "warning" {
+					filtered = append(filtered, ct)
+				}
+			}
+			types = filtered
+		}
+		if len(types) > 0 {
+			baseFilters = append(baseFilters, fmt.Sprintf(`"DocumentChunk"."contentType" = ANY($%d)`, argIdx))
+			baseArgs = append(baseArgs, types)
+			argIdx++
+		}
+	}
+	if req.GotchasOnly {
+		baseFilters = append(baseFilters, buildGotchaSQLFilter())
+	}
+	return baseFilters, baseArgs, argIdx
+}
+
+func extractHitSnippet(gotchasOnly bool, content, fallbackQuery string, snippetLen int) string {
+	if gotchasOnly {
+		return ogis.ExtractGotchaSnippet(content, fallbackQuery, snippetLen)
+	}
+	return ogis.ExtractContextSnippet(content, fallbackQuery, snippetLen)
+}
+
 func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksRequest) ([]SearchChunkHit, error) {
 	if s.pool == nil {
 		return nil, fmt.Errorf("pgx pool is nil")
@@ -33,11 +94,8 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 	} else if safeLimit > 100 {
 		safeLimit = 100
 	}
-
-	snippetLen := req.SnippetMaxLen
-	if snippetLen <= 0 {
-		snippetLen = 100
-	}
+	sqlLimit := resolveSQLCandidateLimit(safeLimit, req.GotchasOnly)
+	snippetLen := resolveChunkSnippetLen(req)
 
 	ftsLanguage := getFtsLanguageConfig(req.Locale)
 	tsQueryStr := buildTsQuery(searchQuery)
@@ -48,10 +106,8 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 		`"Document"."status" = 'PROCESSED'`,
 	}
 	argIdx := 2
-	userArgIdx := 0
 
 	if req.UserID != nil && *req.UserID != "" {
-		userArgIdx = argIdx
 		baseFilters = append(baseFilters, fmt.Sprintf(`("Document"."ownerUserId" IS NULL OR "Document"."ownerUserId" = $%d)`, argIdx))
 		baseArgs = append(baseArgs, *req.UserID)
 		argIdx++
@@ -59,13 +115,8 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 		baseFilters = append(baseFilters, `"Document"."ownerUserId" IS NULL`, `"Repository"."isPublic" = true`)
 	}
 
-	searchFromJoin := buildRepoSearchFromJoin(userArgIdx)
-
-	if len(req.ContentTypes) > 0 {
-		baseFilters = append(baseFilters, fmt.Sprintf(`"DocumentChunk"."contentType" = ANY($%d)`, argIdx))
-		baseArgs = append(baseArgs, req.ContentTypes)
-		argIdx++
-	}
+	searchFromJoin := buildSearchFromJoin()
+	baseFilters, baseArgs, argIdx = appendTypeAndGotchaFilters(baseFilters, baseArgs, argIdx, req)
 
 	if req.Version != "" {
 
@@ -83,8 +134,8 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 
 	cleanQuery := strings.TrimSpace(searchQuery)
 	if cleanQuery != "" {
-		stage0Limit := safeLimit
-		if stage0Limit > 5 {
+		stage0Limit := sqlLimit
+		if stage0Limit > 5 && !req.GotchasOnly {
 			stage0Limit = 5
 		}
 		stage0Args := make([]any, len(baseArgs), len(baseArgs)+3)
@@ -108,7 +159,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 		rows, err := s.pool.Query(ctx, querySQL, stage0Args...)
 		if err == nil {
 			v := 1.0
-			appendRepoChunkRows(rows, 0, &v, seenChunkIDs, &rawRows)
+			appendRepoChunkRows(rows, 0, &v, req.GotchasOnly, seenChunkIDs, &rawRows)
 			rows.Close()
 		}
 	}
@@ -121,7 +172,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 		ftsArgs = append(ftsArgs, tsQueryStr)
 
 		limitIdx := argIdx + 1
-		ftsArgs = append(ftsArgs, safeLimit)
+		ftsArgs = append(ftsArgs, sqlLimit)
 
 		querySQL := fmt.Sprintf(`
 			SELECT "DocumentChunk"."id" AS chunk_id,
@@ -148,7 +199,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 
 		rows, err := s.pool.Query(ctx, querySQL, ftsArgs...)
 		if err == nil {
-			appendRepoChunkRows(rows, 1, nil, seenChunkIDs, &rawRows)
+			appendRepoChunkRows(rows, 1, nil, req.GotchasOnly, seenChunkIDs, &rawRows)
 			rows.Close()
 		}
 	}
@@ -161,7 +212,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 		subArgs = append(subArgs, "%"+fallbackQuery+"%")
 
 		limitIdx := argIdx + 1
-		subArgs = append(subArgs, safeLimit)
+		subArgs = append(subArgs, sqlLimit)
 
 		contentCond := ""
 		if len([]rune(fallbackQuery)) >= 3 {
@@ -199,7 +250,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 		rows, err := s.pool.Query(ctx, querySQL, subArgs...)
 		if err == nil {
 			v := 0.5
-			appendRepoChunkRows(rows, 2, &v, seenChunkIDs, &rawRows)
+			appendRepoChunkRows(rows, 2, &v, req.GotchasOnly, seenChunkIDs, &rawRows)
 			rows.Close()
 		}
 	}
@@ -228,7 +279,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 			}
 
 			limitIdx := currIdx
-			tokArgs = append(tokArgs, safeLimit)
+			tokArgs = append(tokArgs, sqlLimit)
 
 			querySQL := fmt.Sprintf(`
 				SELECT "DocumentChunk"."id" AS chunk_id,
@@ -254,7 +305,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 
 			rows, err := s.pool.Query(ctx, querySQL, tokArgs...)
 			if err == nil {
-				appendMultiTokenRows(rows, tokens, seenChunkIDs, &rawRows)
+				appendMultiTokenRows(rows, tokens, req.GotchasOnly, seenChunkIDs, &rawRows)
 				rows.Close()
 			}
 		}
@@ -281,7 +332,7 @@ func (s *PgxStore) SearchRepositoryChunks(ctx context.Context, req SearchChunksR
 			rawTitle = *r.Title
 		}
 		title := ogis.ResolveDocTitle(rawTitle, r.Path, r.Content)
-		snippet := ogis.ExtractContextSnippet(r.Content, fallbackQuery, snippetLen)
+		snippet := extractHitSnippet(req.GotchasOnly, r.Content, fallbackQuery, snippetLen)
 
 		var sim float64
 		switch {
@@ -356,11 +407,8 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 	} else if safeLimit > 60 {
 		safeLimit = 60
 	}
-
-	snippetLen := req.SnippetMaxLen
-	if snippetLen <= 0 {
-		snippetLen = 100
-	}
+	sqlLimit := resolveSQLCandidateLimit(safeLimit, req.GotchasOnly)
+	snippetLen := resolveChunkSnippetLen(req)
 
 	ftsLanguage := getFtsLanguageConfig(req.Locale)
 	tsQueryStr := buildTsQuery(query)
@@ -371,10 +419,8 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 		`"Repository"."isPublic" = true`,
 	}
 	argIdx := 1
-	userArgIdx := 0
 
 	if req.UserID != nil && *req.UserID != "" {
-		userArgIdx = argIdx
 		baseFilters = append(baseFilters, fmt.Sprintf(`("Document"."ownerUserId" IS NULL OR "Document"."ownerUserId" = $%d)`, argIdx))
 		baseArgs = append(baseArgs, *req.UserID)
 		argIdx++
@@ -382,15 +428,16 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 		baseFilters = append(baseFilters, `"Document"."ownerUserId" IS NULL`)
 	}
 
-	searchFromJoin := buildGlobalSearchFromJoin(userArgIdx)
+	searchFromJoin := buildSearchFromJoin()
+	baseFilters, baseArgs, argIdx = appendTypeAndGotchaFilters(baseFilters, baseArgs, argIdx, req)
 
 	var rawRows []rawGlobalChunkRow
 	seenChunkIDs := make(map[string]bool)
 
 	cleanQuery := strings.TrimSpace(query)
 	if cleanQuery != "" {
-		stage0Limit := safeLimit
-		if stage0Limit > 5 {
+		stage0Limit := sqlLimit
+		if stage0Limit > 5 && !req.GotchasOnly {
 			stage0Limit = 5
 		}
 		stage0Args := make([]any, len(baseArgs), len(baseArgs)+3)
@@ -414,7 +461,7 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 		rows, err := s.pool.Query(ctx, querySQL, stage0Args...)
 		if err == nil {
 			v := 1.0
-			appendGlobalChunkRows(rows, 0, &v, seenChunkIDs, &rawRows)
+			appendGlobalChunkRows(rows, 0, &v, req.GotchasOnly, seenChunkIDs, &rawRows)
 			rows.Close()
 		}
 	}
@@ -427,7 +474,7 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 		ftsArgs = append(ftsArgs, tsQueryStr)
 
 		limitIdx := argIdx + 1
-		ftsArgs = append(ftsArgs, safeLimit)
+		ftsArgs = append(ftsArgs, sqlLimit)
 
 		querySQL := fmt.Sprintf(`
 			SELECT "DocumentChunk"."id" AS chunk_id,
@@ -456,7 +503,7 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 
 		rows, err := s.pool.Query(ctx, querySQL, ftsArgs...)
 		if err == nil {
-			appendGlobalChunkRows(rows, 1, nil, seenChunkIDs, &rawRows)
+			appendGlobalChunkRows(rows, 1, nil, req.GotchasOnly, seenChunkIDs, &rawRows)
 			rows.Close()
 		}
 	}
@@ -469,7 +516,7 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 		subArgs = append(subArgs, "%"+query+"%")
 
 		limitIdx := argIdx + 1
-		subArgs = append(subArgs, safeLimit)
+		subArgs = append(subArgs, sqlLimit)
 
 		contentCond := ""
 		if len([]rune(query)) >= 3 {
@@ -509,7 +556,7 @@ func (s *PgxStore) SearchGlobalChunks(ctx context.Context, req SearchChunksReque
 		rows, err := s.pool.Query(ctx, querySQL, subArgs...)
 		if err == nil {
 			v := 0.4
-			appendGlobalChunkRows(rows, 2, &v, seenChunkIDs, &rawRows)
+			appendGlobalChunkRows(rows, 2, &v, req.GotchasOnly, seenChunkIDs, &rawRows)
 			rows.Close()
 		}
 	}
@@ -539,7 +586,7 @@ func buildGlobalSearchChunkHits(rawRows []rawGlobalChunkRow, query string, req S
 			rawTitle = *r.Title
 		}
 		title := ogis.ResolveDocTitle(rawTitle, r.Path, r.Content)
-		snippet := ogis.ExtractContextSnippet(r.Content, query, snippetLen)
+		snippet := extractHitSnippet(req.GotchasOnly, r.Content, query, snippetLen)
 		sim := 0.4
 		switch {
 		case r.Stage == 0:
@@ -620,11 +667,8 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 	} else if safeLimit > 100 {
 		safeLimit = 100
 	}
-
-	snippetLen := req.SnippetMaxLen
-	if snippetLen <= 0 {
-		snippetLen = 100
-	}
+	sqlLimit := resolveSQLCandidateLimit(safeLimit, req.GotchasOnly)
+	snippetLen := resolveChunkSnippetLen(req)
 
 	ftsLanguage := getFtsLanguageConfig(req.Locale)
 	tsQueryStr := buildTsQuery(searchQuery)
@@ -635,10 +679,8 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 		`"Document"."status" = 'PROCESSED'`,
 	}
 	argIdx := 2
-	userArgIdx := 0
 
 	if req.UserID != nil && *req.UserID != "" {
-		userArgIdx = argIdx
 		baseFilters = append(baseFilters, fmt.Sprintf(`("Document"."ownerUserId" IS NULL OR "Document"."ownerUserId" = $%d)`, argIdx))
 		baseArgs = append(baseArgs, *req.UserID)
 		argIdx++
@@ -646,19 +688,14 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 		baseFilters = append(baseFilters, `"Document"."ownerUserId" IS NULL`, `"Repository"."isPublic" = true`)
 	}
 
-	searchFromJoin := buildScopedSearchFromJoin(userArgIdx)
-
-	if len(req.ContentTypes) > 0 {
-		baseFilters = append(baseFilters, fmt.Sprintf(`"DocumentChunk"."contentType" = ANY($%d)`, argIdx))
-		baseArgs = append(baseArgs, req.ContentTypes)
-		argIdx++
-	}
+	searchFromJoin := buildSearchFromJoin()
+	baseFilters, baseArgs, argIdx = appendTypeAndGotchaFilters(baseFilters, baseArgs, argIdx, req)
 
 	var rawRows []rawGlobalChunkRow
-	seenChunkIDs := make(map[string]bool)
+	seenScopedKeys := make(map[string]bool)
 
 	if searchQuery != "" {
-		stage0Limit := min(safeLimit, 10)
+		stage0Limit := min(sqlLimit, 10)
 		stage0Args := make([]any, len(baseArgs), len(baseArgs)+3)
 		copy(stage0Args, baseArgs)
 
@@ -679,7 +716,7 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 		rows, err := s.pool.Query(ctx, querySQL, stage0Args...)
 		if err == nil {
 			v := 1.0
-			appendScopedChunkRows(rows, 0, &v, seenChunkIDs, &rawRows)
+			appendScopedChunkRows(rows, 0, &v, req.GotchasOnly, seenScopedKeys, &rawRows)
 			rows.Close()
 		}
 	}
@@ -692,7 +729,7 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 		ftsArgs = append(ftsArgs, tsQueryStr)
 
 		limitIdx := argIdx + 1
-		ftsArgs = append(ftsArgs, safeLimit)
+		ftsArgs = append(ftsArgs, sqlLimit)
 
 		querySQL := fmt.Sprintf(`
 			SELECT "DocumentChunk"."id" AS chunk_id,
@@ -722,7 +759,7 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 
 		rows, err := s.pool.Query(ctx, querySQL, ftsArgs...)
 		if err == nil {
-			appendScopedChunkRows(rows, 1, nil, seenChunkIDs, &rawRows)
+			appendScopedChunkRows(rows, 1, nil, req.GotchasOnly, seenScopedKeys, &rawRows)
 			rows.Close()
 		}
 	}
@@ -735,7 +772,7 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 		subArgs = append(subArgs, "%"+fallbackQuery+"%")
 
 		limitIdx := argIdx + 1
-		subArgs = append(subArgs, safeLimit)
+		subArgs = append(subArgs, sqlLimit)
 
 		contentCond := ""
 		if len([]rune(fallbackQuery)) >= 3 {
@@ -776,7 +813,7 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 		rows, err := s.pool.Query(ctx, querySQL, subArgs...)
 		if err == nil {
 			v := 0.5
-			appendScopedChunkRows(rows, 2, &v, seenChunkIDs, &rawRows)
+			appendScopedChunkRows(rows, 2, &v, req.GotchasOnly, seenScopedKeys, &rawRows)
 			rows.Close()
 		}
 	}
@@ -805,7 +842,7 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 			}
 
 			limitIdx := currIdx
-			tokArgs = append(tokArgs, safeLimit)
+			tokArgs = append(tokArgs, sqlLimit)
 
 			querySQL := fmt.Sprintf(`
 				SELECT "DocumentChunk"."id" AS chunk_id,
@@ -834,7 +871,7 @@ func (s *PgxStore) SearchScopedChunks(ctx context.Context, req SearchChunksReque
 
 			rows, err := s.pool.Query(ctx, querySQL, tokArgs...)
 			if err == nil {
-				appendScopedMultiTokenRows(rows, tokens, seenChunkIDs, &rawRows)
+				appendScopedMultiTokenRows(rows, tokens, req.GotchasOnly, seenScopedKeys, &rawRows)
 				rows.Close()
 			}
 		}

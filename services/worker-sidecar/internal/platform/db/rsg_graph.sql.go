@@ -69,6 +69,47 @@ func (q *Queries) GetRepositoryCuratedProfile(ctx context.Context, arg GetReposi
 	return repoProfile, err
 }
 
+const getRepositoryCuratedProfiles = `-- name: GetRepositoryCuratedProfiles :many
+SELECT "edition", COALESCE("gitSha", '')::text AS "gitSha", "repoProfile"
+FROM "Repository"
+WHERE LOWER("owner") = LOWER($1)
+  AND LOWER("repo") = LOWER($2)
+  AND "repoProfile" IS NOT NULL
+ORDER BY (COALESCE("gitSha", '') = $3::text) DESC, "updatedAt" DESC
+`
+
+type GetRepositoryCuratedProfilesParams struct {
+	Owner  string `db:"owner" json:"owner"`
+	Repo   string `db:"repo" json:"repo"`
+	GitSha string `db:"gitSha" json:"gitSha"`
+}
+
+type GetRepositoryCuratedProfilesRow struct {
+	Edition     string `db:"edition" json:"edition"`
+	GitSha      string `db:"gitSha" json:"gitSha"`
+	RepoProfile []byte `db:"repoProfile" json:"repoProfile"`
+}
+
+func (q *Queries) GetRepositoryCuratedProfiles(ctx context.Context, arg GetRepositoryCuratedProfilesParams) ([]GetRepositoryCuratedProfilesRow, error) {
+	rows, err := q.db.Query(ctx, getRepositoryCuratedProfiles, arg.Owner, arg.Repo, arg.GitSha)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetRepositoryCuratedProfilesRow
+	for rows.Next() {
+		var i GetRepositoryCuratedProfilesRow
+		if err := rows.Scan(&i.Edition, &i.GitSha, &i.RepoProfile); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertRepoSemanticGraph = `-- name: UpsertRepoSemanticGraph :exec
 INSERT INTO "RepoSemanticGraph" ("id", "owner", "repo", "gitSha", "payload", "symbolCount", "createdAt", "updatedAt")
 VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())

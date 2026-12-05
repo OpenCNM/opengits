@@ -11,7 +11,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/platform/filecache"
 )
 
-const TreeMapCacheVersion = 1
+const TreeMapCacheVersion = 2
 
 type TreeMapCache struct {
 	Version int           `json:"version"`

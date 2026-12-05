@@ -112,15 +112,11 @@ func Finalize(ctx context.Context, cfg Config, store FinalizeStore, prep *doc.Pr
 		log.Printf("[transcription-finalize] degraded content skips content layer for %s (fingerprint pinning suppressed)", prep.Doc.Path)
 	}
 
-	if !cfg.ContentDualWrite && contentId != "" {
-		_ = store.DeleteLegacyChunks(ctx, prep.Doc.ID)
-	}
-
 	var cidPtr *string
 	if contentId != "" {
 		cidPtr = &contentId
 	}
-	// Never clear legacy chunks when contentId is empty; CAS miss discards output instead of overwriting swaps.
+	// Stamp before deleting legacy chunks so CAS misses never orphan active chapters.
 	stamped, err := store.StampProcessed(ctx, prep.Doc.ID, finalContent, cidPtr, prep.Doc.Repository.GitSha, model, prep.GenerationLevel, cfg.ContentDualWrite)
 	if err != nil {
 		return fmt.Errorf("stamp: %w", err)
@@ -130,6 +126,14 @@ func Finalize(ctx context.Context, cfg Config, store FinalizeStore, prep *doc.Pr
 	}
 
 	if stamped {
+		if !cfg.ContentDualWrite && contentId != "" {
+			_ = store.DeleteLegacyChunks(ctx, prep.Doc.ID)
+		}
+		if reanchorStore, ok := store.(ConceptReanchorStore); ok {
+			if err := reanchorStore.ReanchorConceptChunks(ctx, prep.Doc.ID); err != nil {
+				log.Printf("[transcription-finalize] concept reanchor skipped for %s: %v", prep.Doc.Path, err)
+			}
+		}
 		if syncStore, ok := store.(TitleSyncStore); ok {
 			lang := derefStrPtr(prep.Effective.TargetLanguage)
 			if h1 := mdpat.FirstAtxHeading(finalContent); mdpat.UsableChapterH1(h1, mdpat.RequireCJKTitle(lang)) {

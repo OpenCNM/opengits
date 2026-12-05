@@ -14,6 +14,7 @@ interface SidecarSearchParams {
   locale?: string;
   version?: string;
   contentTypes?: string[];
+  gotchasOnly?: boolean;
   isGlobal?: boolean;
   snippetMaxLen?: number;
   includeContent?: boolean;

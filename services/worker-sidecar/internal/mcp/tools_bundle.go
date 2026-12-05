@@ -109,13 +109,16 @@ func (s *server) runBundleSearch(ctx context.Context, bundle *BundleMeta, query,
 	}
 
 	var contentTypes []string
+	var gotchasOnly bool
+	var snippetMaxLen int
 	switch dimension {
 	case "architecture":
 		contentTypes = []string{"prose", "architecture", "module_overview", "architecture_diagram"}
 	case "code":
 		contentTypes = []string{"code", "api_reference", "function_impl", "type_definition", "entry_point"}
 	case "gotcha", "gotchas", "warning":
-		contentTypes = []string{"warning"}
+		gotchasOnly = true
+		snippetMaxLen = 320
 	default:
 		contentTypes = nil
 	}
@@ -155,10 +158,15 @@ func (s *server) runBundleSearch(ctx context.Context, bundle *BundleMeta, query,
 				Query:          query,
 				RawQuery:       query,
 				ContentTypes:   contentTypes,
+				GotchasOnly:    gotchasOnly,
+				SnippetMaxLen:  snippetMaxLen,
 				Limit:          8,
 				IncludeContent: false,
 			}
 			hits := s.reader.locateRepositorySections(tctx, p, 8)
+			if gotchasOnly {
+				hits = filterGotchaLocatorHits(hits)
+			}
 			if errors.Is(tctx.Err(), context.DeadlineExceeded) {
 
 				log.Printf("[bundle-search] fanout dropped repo %s/%s (per-repo timeout %dms)",

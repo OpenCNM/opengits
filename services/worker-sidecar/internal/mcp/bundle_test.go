@@ -651,3 +651,77 @@ func TestBundleUseCountIncrement(t *testing.T) {
 
 	assert.GreaterOrEqual(t, uses, 1, "bundle useCount must be incremented")
 }
+
+func TestBundleGotchasOrthogonalSearch_TableDriven(t *testing.T) {
+	tests := []struct {
+		name        string
+		query       string
+		chunks      []rawChunkRow
+		chunkTypes  map[string]string
+		wantContain []string
+		wantOmit    []string
+	}{
+		{
+			name:  "gotcha search uses GotchasOnly without warning contentType restriction and drops intro prose",
+			query: "session",
+			chunks: []rawChunkRow{
+				{
+					ChunkID: "c-intro", DocID: "doc-1", RepositoryID: "repo-1", Owner: "langchain-ai", Repo: "langchain",
+					Heading: str("Session Intro"), Content: str("Welcome to session helpers."), Title: str("Intro"), Path: str("docs/intro.md"),
+				},
+				{
+					ChunkID: "c-warn", DocID: "doc-2", RepositoryID: "repo-2", Owner: "chroma-core", Repo: "chroma",
+					Heading: str("Session Pool"), Content: str("Pooling config. \n> [!WARNING]\n> session clients must be closed explicitly."), Title: str("Client"), Path: str("docs/client.md"),
+				},
+			},
+			chunkTypes:  map[string]string{"c-intro": "prose", "c-warn": "function_impl"},
+			wantContain: []string{"chroma-core/chroma", "[!WARNING]", "session clients must be closed explicitly"},
+			wantOmit:    []string{"Session Intro", "docs/intro.md"},
+		},
+		{
+			name:  "gotcha search fails closed when only intro prose exists",
+			query: "chains",
+			chunks: []rawChunkRow{
+				{
+					ChunkID: "c-intro", DocID: "doc-1", RepositoryID: "repo-1", Owner: "langchain-ai", Repo: "langchain",
+					Heading: str("LLM Chains"), Content: str("Building LLM Chains."), Title: str("LangChain Intro"), Path: str("docs/intro.md"),
+				},
+			},
+			chunkTypes:  map[string]string{"c-intro": "prose"},
+			wantContain: []string{"No relevant knowledge chunks found across the bundle for query"},
+			wantOmit:    []string{"Building LLM Chains"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := newReadFakeStore()
+			seedAuth(t, base)
+			base.chunksIndex = tt.chunks
+			bundle := &BundleMeta{
+				ID:    "bnd-1",
+				Title: "AI Stack",
+				Repositories: []BundleRepoMeta{
+					{ID: "repo-1", Owner: "langchain-ai", Repo: "langchain"},
+					{ID: "repo-2", Owner: "chroma-core", Repo: "chroma"},
+				},
+			}
+			store := &gotchaContentTypeStore{readFakeStore: base, chunkTypes: tt.chunkTypes}
+			srv := newServer(Config{ProxyTimeoutMs: 2000}, store)
+			res := srv.runBundleBreakingChanges(context.Background(), bundle, tt.query)
+			require.False(t, res.IsError)
+			require.NotEmpty(t, store.reqs)
+			for _, r := range store.reqs {
+				assert.True(t, r.GotchasOnly)
+				assert.Empty(t, r.ContentTypes)
+				assert.Equal(t, 320, r.SnippetMaxLen)
+			}
+			for _, w := range tt.wantContain {
+				assert.Contains(t, res.Text, w)
+			}
+			for _, nw := range tt.wantOmit {
+				assert.NotContains(t, res.Text, nw)
+			}
+		})
+	}
+}

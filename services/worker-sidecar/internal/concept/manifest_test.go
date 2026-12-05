@@ -491,3 +491,85 @@ func TestLooksLikeYamlAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractConceptManifest_CanonicalTermsAndRelations(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		docPath   string
+		assertRes func(t *testing.T, res ExtractedManifestResult)
+	}{
+		{
+			name:    "yaml frontmatter parses canonicalTerm aliases prerequisites and relations",
+			docPath: "arch/pipeline.md",
+			content: `---
+summary: Pipeline flow
+concepts:
+  - name: Execution Engine Loop
+    canonicalTerm: Execution Engine
+    aliases: ["ExecLoop", "Event Runner"]
+    prerequisites: ["Task Queue"]
+  - name: Task Queue
+    canonicalName: TaskQueue
+    aliases: ["WorkQueue"]
+relations:
+  - from: Task Queue
+    to: Execution Engine Loop
+    type: prerequisite
+    evidence: Engine drains Task Queue
+    weight: 0.92
+  - from: Execution Engine Loop
+    to: Task Queue
+    type: part_of
+---
+
+# Pipeline`,
+			assertRes: func(t *testing.T, res ExtractedManifestResult) {
+				require.True(t, res.HasFrontmatter)
+				require.Len(t, res.Concepts, 2)
+				assert.Equal(t, "Execution Engine", res.Concepts[0].CanonicalTerm)
+				assert.Equal(t, []string{"ExecLoop", "Event Runner"}, res.Concepts[0].Aliases)
+				assert.Equal(t, []string{"Task Queue"}, res.Concepts[0].Prerequisites)
+				assert.Equal(t, "TaskQueue", res.Concepts[1].CanonicalTerm)
+				require.Len(t, res.Relations, 2)
+				assert.Equal(t, "prerequisite", res.Relations[0].Type)
+				assert.InDelta(t, 0.92, res.Relations[0].Weight, 0.001)
+				assert.Equal(t, "part_of", res.Relations[1].Type)
+			},
+		},
+		{
+			name:    "xml concept_manifest JSON parses canonicalTerm aliases and relations",
+			docPath: "arch/state.md",
+			content: "# State\n<concept_manifest>\n" +
+				`{"concepts":[{"name":"Snapshot CAS","canonicalTerm":"Content-Addressed Storage","aliases":["CAS"]}],"relations":[{"from":"Snapshot CAS","to":"Document Chunk","type":"depends_on"}]}` +
+				"\n</concept_manifest>",
+			assertRes: func(t *testing.T, res ExtractedManifestResult) {
+				require.Len(t, res.Concepts, 1)
+				assert.Equal(t, "Content-Addressed Storage", res.Concepts[0].CanonicalTerm)
+				assert.Equal(t, []string{"CAS"}, res.Concepts[0].Aliases)
+				require.Len(t, res.Relations, 1)
+				assert.Equal(t, "depends_on", res.Relations[0].Type)
+			},
+		},
+		{
+			name:    "omits optional metadata when absent preserving existing json shape",
+			docPath: "arch/basic.md",
+			content: "---\nconcepts:\n  - name: Simple Concept\n---\n\n# Body\n",
+			assertRes: func(t *testing.T, res ExtractedManifestResult) {
+				require.Len(t, res.Concepts, 1)
+				raw, err := json.Marshal(res.Concepts[0])
+				require.NoError(t, err)
+				assert.NotContains(t, string(raw), "canonicalTerm")
+				assert.NotContains(t, string(raw), "aliases")
+				assert.NotContains(t, string(raw), "prerequisites")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := ExtractConceptManifest(tt.content, tt.docPath)
+			tt.assertRes(t, res)
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -55,10 +56,11 @@ func (d *LanguageDefinitions) ExtractSymbols(content, filePath string) []SymbolE
 }
 
 type ImportRecord struct {
-	Module   string   `json:"module"`
-	Bindings []string `json:"bindings"`
-	Blank    bool     `json:"blank,omitempty"`
-	Dot      bool     `json:"dot,omitempty"`
+	Module   string            `json:"module"`
+	Bindings []string          `json:"bindings"`
+	Aliases  map[string]string `json:"aliases,omitempty"`
+	Blank    bool              `json:"blank,omitempty"`
+	Dot      bool              `json:"dot,omitempty"`
 }
 
 type CallSite struct {
@@ -71,8 +73,10 @@ type CallSite struct {
 type FileAstExtraction struct {
 	PackageName         string         `json:"packageName,omitempty"`
 	MethodLines         []int          `json:"methodLines,omitempty"`
+	TraitMethodLines    []int          `json:"traitMethodLines,omitempty"`
 	Symbols             []SymbolEntry  `json:"symbols"`
 	Imports             []ImportRecord `json:"imports"`
+	ModDecls            []string       `json:"modDecls,omitempty"`
 	CallSites           []CallSite     `json:"callSites"`
 	ReferencedConstants []string       `json:"referencedConstants"`
 	RawImports          []string       `json:"rawImports,omitempty"`
@@ -87,11 +91,18 @@ func (f *FileAstExtraction) Clone() *FileAstExtraction {
 		methodLines = make([]int, len(f.MethodLines))
 		copy(methodLines, f.MethodLines)
 	}
+	var traitMethodLines []int
+	if len(f.TraitMethodLines) > 0 {
+		traitMethodLines = make([]int, len(f.TraitMethodLines))
+		copy(traitMethodLines, f.TraitMethodLines)
+	}
 	c := &FileAstExtraction{
 		PackageName:         f.PackageName,
 		MethodLines:         methodLines,
+		TraitMethodLines:    traitMethodLines,
 		Symbols:             make([]SymbolEntry, len(f.Symbols)),
 		Imports:             make([]ImportRecord, len(f.Imports)),
+		ModDecls:            append([]string(nil), f.ModDecls...),
 		CallSites:           make([]CallSite, len(f.CallSites)),
 		ReferencedConstants: make([]string, len(f.ReferencedConstants)),
 		RawImports:          make([]string, len(f.RawImports)),
@@ -103,6 +114,7 @@ func (f *FileAstExtraction) Clone() *FileAstExtraction {
 		c.Imports[i] = ImportRecord{
 			Module:   imp.Module,
 			Bindings: bindings,
+			Aliases:  maps.Clone(imp.Aliases),
 			Blank:    imp.Blank,
 			Dot:      imp.Dot,
 		}
@@ -180,6 +192,7 @@ func (d *LanguageDefinitions) extractFileAstInternal(content string, filePath st
 	var symbols []SymbolEntry
 	var callSites []CallSite
 	var methodLines []int
+	var traitMethodLines []int
 	var packageName string
 	var tsRes *treesitter.ExtractionResult
 
@@ -189,21 +202,27 @@ func (d *LanguageDefinitions) extractFileAstInternal(content string, filePath st
 		log.Printf("[RsgAst] no tree-sitter grammar mapped for %s; AST symbols skipped", filePath)
 	}
 	if tsLang != "" {
-		if syms, cs, ml, pkg, res, ok := d.extractFromTreeSitter(filePath, tsLang, content, lines, exportConvention, isPython, isRuby); ok {
+		if syms, cs, ml, tml, pkg, res, ok := d.extractFromTreeSitter(filePath, tsLang, content, lines, exportConvention, isPython, isRuby); ok {
 			symbols = syms
 			callSites = cs
 			methodLines = ml
+			traitMethodLines = tml
 			packageName = pkg
 			tsRes = res
 		}
 	}
 
 	var imports []ImportRecord
+	var modDecls []string
+	if tsRes != nil && len(tsRes.ModDecls) > 0 {
+		modDecls = append(modDecls, tsRes.ModDecls...)
+	}
 	if tsRes != nil && len(tsRes.Imports) > 0 {
 		for _, imp := range tsRes.Imports {
 			imports = append(imports, ImportRecord{
 				Module:   imp.Module,
 				Bindings: imp.Bindings,
+				Aliases:  maps.Clone(imp.Aliases),
 				Blank:    imp.Blank,
 				Dot:      imp.Dot,
 			})
@@ -242,8 +261,10 @@ func (d *LanguageDefinitions) extractFileAstInternal(content string, filePath st
 	return &FileAstExtraction{
 		PackageName:         packageName,
 		MethodLines:         methodLines,
+		TraitMethodLines:    traitMethodLines,
 		Symbols:             symbols,
 		Imports:             imports,
+		ModDecls:            modDecls,
 		CallSites:           callSites,
 		ReferencedConstants: refConstants,
 		RawImports:          rawImports,
@@ -257,21 +278,23 @@ func (d *LanguageDefinitions) extractFromTreeSitter(
 	lines []string,
 	exportConvention string,
 	isPython, isRuby bool,
-) ([]SymbolEntry, []CallSite, []int, string, *treesitter.ExtractionResult, bool) {
+) ([]SymbolEntry, []CallSite, []int, []int, string, *treesitter.ExtractionResult, bool) {
 	ts := d.GetTsEngine()
 	if ts == nil {
 		warnTsEngineUnavailable()
-		return nil, nil, nil, "", nil, false
+		return nil, nil, nil, nil, "", nil, false
 	}
 	tsRes, err := ts.ParseAndExtract(context.Background(), tsLang, []byte(content))
 	if err != nil || tsRes == nil {
 		log.Printf("[RsgAst] tree-sitter extract failed for %s (%s): %v; AST symbols skipped", filePath, tsLang, err)
-		return nil, nil, nil, "", nil, false
+		return nil, nil, nil, nil, "", nil, false
 	}
 
 	var symbols []SymbolEntry
 	var methodLines []int
+	var traitMethodLines []int
 	seenMethodLine := make(map[int]bool)
+	seenTraitLine := make(map[int]bool)
 	for _, s := range tsRes.Symbols {
 		var line string
 		if s.StartLine >= 1 && s.StartLine <= len(lines) {
@@ -309,6 +332,10 @@ func (d *LanguageDefinitions) extractFromTreeSitter(
 		if s.IsMethod && s.StartLine > 0 && !seenMethodLine[s.StartLine] {
 			seenMethodLine[s.StartLine] = true
 			methodLines = append(methodLines, s.StartLine)
+		}
+		if s.IsTraitImpl && s.StartLine > 0 && !seenTraitLine[s.StartLine] {
+			seenTraitLine[s.StartLine] = true
+			traitMethodLines = append(traitMethodLines, s.StartLine)
 		}
 	}
 
@@ -349,5 +376,5 @@ func (d *LanguageDefinitions) extractFromTreeSitter(
 		})
 	}
 
-	return symbols, callSites, methodLines, tsRes.PackageName, tsRes, true
+	return symbols, callSites, methodLines, traitMethodLines, tsRes.PackageName, tsRes, true
 }

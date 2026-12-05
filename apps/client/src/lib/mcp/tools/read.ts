@@ -2,6 +2,7 @@ import { prisma } from '@/lib/db';
 import { parseSectionAddress } from '@/lib/mcp/section-address';
 import { buildGraphPositionText } from '@/lib/mcp/concept-graph';
 import { isWebDocRepository, resolveDocLiveUrl } from '@/lib/repository-resolver';
+import { resolveEffectiveNavTree } from '@/lib/mcp/outline-projector';
 import { MCP_DOC_FULL_MAX_CHARS } from '@/lib/constants';
 import { applyContentLayerRead } from '@/lib/content-addressing';
 import { stripDeepDiveBlocks } from '@/lib/mdx/prepareMdxSource';
@@ -94,7 +95,15 @@ export async function runRead(
     ? ctx.repository.repoProfile
     : {}) as Record<string, unknown>;
   const liveUrl = isWeb
-    ? resolveDocLiveUrl(ctx.repository.navTree, doc.path, (profile.originalUrl as string) || null)
+    ? resolveDocLiveUrl(
+        await resolveEffectiveNavTree(ctx.repository.id, {
+          owner: ctx.owner,
+          repo: ctx.repo,
+          fallbackNavTree: ctx.repository.navTree,
+        }),
+        doc.path,
+        (profile.originalUrl as string) || null
+      )
     : null;
   const liveUrlLine = liveUrl ? `Live URL: ${liveUrl}\n` : '';
 
@@ -104,7 +113,7 @@ export async function runRead(
         // Prefer contentId for content-addressed chunks, falling back to documentId for legacy rows.
         where: doc.contentId ? { contentId: doc.contentId } : { documentId: doc.id },
         select: { heading: true, headingPath: true, content: true, semVerLabel: true },
-        orderBy: { id: 'asc' },
+        orderBy: [{ order: 'asc' }, { id: 'asc' }],
       })
       .catch(() => []);
 

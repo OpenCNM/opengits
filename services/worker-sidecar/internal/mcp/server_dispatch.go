@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -304,7 +306,7 @@ func (s *server) tryNativeRead(w http.ResponseWriter, r *http.Request, body []by
 		target = *args.Section
 	}
 
-	edition := r.URL.Query().Get("edition")
+	edition := strings.TrimSpace(r.URL.Query().Get("edition"))
 
 	if s.tryProjectionFastTrack(w, r, rpc.ID, owner, repo, edition, canonical, userID, quota, args, target, isReadDocumentFacade, era) {
 		return true
@@ -319,6 +321,10 @@ func (s *server) tryNativeRead(w http.ResponseWriter, r *http.Request, body []by
 	}
 
 	resolved, err := s.store.(ReadStore).ResolveSingleRepo(r.Context(), owner, repo, defaultBranchFromEnv(), edition, userID)
+	if errors.Is(err, ErrEditionNotFound) {
+		writeJSONRPCError(w, http.StatusNotFound, -32000, fmt.Sprintf("Edition %q not found for %s/%s", edition, owner, repo), rpc.ID)
+		return true
+	}
 	if err != nil || resolved == nil {
 		writeJSONRPCError(w, http.StatusNotFound, -32000, "Repository not found", rpc.ID)
 		return true
@@ -328,9 +334,15 @@ func (s *server) tryNativeRead(w http.ResponseWriter, r *http.Request, body []by
 	if s.projectionStore != nil && resolved.Repository.IsPublic && resolved.Repository.McpStatus != "PAUSED" && !s.hasUserPrivateDocs(r.Context(), resolved.Repository.ID, userID) {
 		if existing, found := s.projectionStore.Get(owner, repo, edition); found && existing != nil {
 			warmedProj = existing
-		} else {
+		} else if resolved.Repository.Edition != edition {
+			if existing, found := s.projectionStore.Get(owner, repo, resolved.Repository.Edition); found && existing != nil {
+				s.projectionStore.SetResolved(existing, edition)
+				warmedProj = existing
+			}
+		}
+		if warmedProj == nil {
 			if proj, err := BuildRepoProjection(r.Context(), s.store.(ReadStore), resolved); err == nil && proj != nil {
-				s.projectionStore.Set(proj)
+				s.projectionStore.SetResolved(proj, edition)
 				warmedProj = proj
 			}
 		}

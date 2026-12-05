@@ -430,6 +430,8 @@ func HasSparseAstSymbols(root *RepoTreeNode) bool {
 	return float64(withSymbols)/float64(total) < thematicSparseSymbolRatio
 }
 
+const maxWorkspaceOverviewSubsystems = 25
+
 func RenderThematicSkeleton(root *RepoTreeNode, maxFiles int) string {
 	var sb strings.Builder
 	sb.WriteString(RenderSkeleton(root))
@@ -440,6 +442,12 @@ func RenderThematicSkeleton(root *RepoTreeNode, maxFiles int) string {
 	}
 
 	leaves := root.LeafFiles()
+	workspaceMode := HasWorkspaceSubsystems(leaves)
+	var subsystems []SubsystemSpec
+	if workspaceMode {
+		subsystems = DiscoverSubsystems(SubsystemSourcesFromLeaves(leaves), nil)
+		renderWorkspaceSubsystemOverview(&sb, leaves, subsystems)
+	}
 
 	symbolFiles := make([]FileMap, 0, len(leaves))
 	for _, f := range leaves {
@@ -448,18 +456,261 @@ func RenderThematicSkeleton(root *RepoTreeNode, maxFiles int) string {
 		}
 	}
 	if len(symbolFiles) > 0 {
-		symbolFiles = sortFilesThematic(symbolFiles)
-		limit := min(len(symbolFiles), budget)
+		selectedSymbols := symbolFiles
+		if workspaceMode && len(symbolFiles) > budget && len(subsystems) > 0 {
+			selectedSymbols = selectProportionalThematicFiles(symbolFiles, leaves, subsystems, budget, true)
+		} else {
+			selectedSymbols = sortFilesThematic(symbolFiles)
+			if len(selectedSymbols) > budget {
+				selectedSymbols = selectedSymbols[:budget]
+			}
+		}
 		sb.WriteString("=== 定向符号索引(高信噪比 AST 提取文件) ===\n")
-		for i := 0; i < limit; i++ {
-			writeThematicSymbolLine(&sb, symbolFiles[i])
+		for _, f := range selectedSymbols {
+			writeThematicSymbolLine(&sb, f)
 		}
 	}
 
 	if HasSparseAstSymbols(root) {
-		renderThematicFallback(&sb, leaves, budget)
+		if workspaceMode || len(leaves) > thematicSkeletonBudget {
+			if len(subsystems) == 0 {
+				subsystems = DiscoverSubsystems(SubsystemSourcesFromLeaves(leaves), nil)
+			}
+			renderWorkspaceProportionalFallback(&sb, leaves, subsystems, budget)
+		} else {
+			renderThematicFallback(&sb, leaves, budget)
+		}
 	}
 	return sb.String()
+}
+
+type subsystemBucketStats struct {
+	key       string
+	files     []FileMap
+	prodFiles int
+	prodLOC   int
+	astWeight int
+	weight    float64
+}
+
+func buildSubsystemBuckets(candidates []FileMap, allLeaves []FileMap, subsystems []SubsystemSpec) []*subsystemBucketStats {
+	prefixes := subsystemPrefixes(subsystems)
+	byKey := make(map[string]*subsystemBucketStats)
+	ensureBucket := func(key string) *subsystemBucketStats {
+		if b, ok := byKey[key]; ok {
+			return b
+		}
+		b := &subsystemBucketStats{key: key}
+		byKey[key] = b
+		return b
+	}
+	bucketKeyFor := func(path string) string {
+		if owner := longestMatchingPrefix(path, prefixes); owner != "" {
+			return owner
+		}
+		return thematicTopSegment(path)
+	}
+
+	// Score production weight across all leaves so AST-sparse or unparsed buckets keep true LOC proportions.
+	for i := range allLeaves {
+		f := allLeaves[i]
+		b := ensureBucket(bucketKeyFor(f.Path))
+		if !f.IsTest && !f.IsConfig && !f.IsDoc {
+			b.prodFiles++
+			b.prodLOC += f.LOC
+			b.astWeight += f.Hotness + effectiveSymbolCount(f)
+		}
+	}
+	for i := range candidates {
+		b := ensureBucket(bucketKeyFor(candidates[i].Path))
+		b.files = append(b.files, candidates[i])
+	}
+
+	out := make([]*subsystemBucketStats, 0, len(byKey))
+	for _, b := range byKey {
+		if len(b.files) == 0 {
+			continue
+		}
+		if b.prodFiles > 0 {
+			b.weight = float64(max(b.prodLOC, 1)) + float64(b.astWeight)*40.0
+		}
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].weight != out[j].weight {
+			return out[i].weight > out[j].weight
+		}
+		if out[i].prodLOC != out[j].prodLOC {
+			return out[i].prodLOC > out[j].prodLOC
+		}
+		return out[i].key < out[j].key
+	})
+	return out
+}
+
+func renderWorkspaceSubsystemOverview(sb *strings.Builder, leaves []FileMap, subsystems []SubsystemSpec) {
+	if len(subsystems) == 0 {
+		return
+	}
+	buckets := buildSubsystemBuckets(leaves, leaves, subsystems)
+	var nestedProd []*subsystemBucketStats
+	hasNested := false
+	for _, b := range buckets {
+		if b.prodFiles == 0 {
+			continue
+		}
+		if strings.Contains(b.key, "/") {
+			hasNested = true
+		}
+		nestedProd = append(nestedProd, b)
+	}
+	if !hasNested || len(nestedProd) == 0 {
+		return
+	}
+	sb.WriteString("=== 工作区子系统分布(按生产代码规模与核心度加权) ===\n")
+	limit := min(len(nestedProd), maxWorkspaceOverviewSubsystems)
+	for i := 0; i < limit; i++ {
+		b := nestedProd[i]
+		fmt.Fprintf(sb, "  %s | prodFiles:%d | prodLoc:%d | hot:%d\n", b.key, b.prodFiles, b.prodLOC, b.astWeight)
+	}
+	if len(nestedProd) > limit {
+		fmt.Fprintf(sb, "  ... (+%d more workspace subsystems)\n", len(nestedProd)-limit)
+	}
+}
+
+func allocateProportionalQuotas(buckets []*subsystemBucketStats, budget int, isFallback bool) []int {
+	quotas := make([]int, len(buckets))
+	if budget <= 0 || len(buckets) == 0 {
+		return quotas
+	}
+
+	remaining := budget
+	if isFallback {
+		// Cap zero-production buckets (e.g., docs/) to tiny overview slots instead of 1:1 round-robin against code crates.
+		nonProdCap := max(1, budget/20)
+		nonProdUsed := 0
+		for i, b := range buckets {
+			if b.weight > 0 || nonProdUsed >= nonProdCap {
+				continue
+			}
+			quotas[i] = 1
+			nonProdUsed++
+			remaining--
+			if remaining <= 0 {
+				return quotas
+			}
+		}
+	}
+
+	totalWeight := 0.0
+	prodIdx := make([]int, 0, len(buckets))
+	for i, b := range buckets {
+		if b.weight > 0 && len(b.files) > quotas[i] {
+			totalWeight += b.weight
+			prodIdx = append(prodIdx, i)
+		}
+	}
+	if totalWeight == 0 || len(prodIdx) == 0 {
+		for remaining > 0 {
+			progressed := false
+			for i, b := range buckets {
+				if quotas[i] < len(b.files) && remaining > 0 {
+					quotas[i]++
+					remaining--
+					progressed = true
+				}
+			}
+			if !progressed {
+				break
+			}
+		}
+		return quotas
+	}
+
+	type remEntry struct {
+		idx int
+		rem float64
+	}
+	rems := make([]remEntry, 0, len(prodIdx))
+	initialRem := remaining
+	for _, i := range prodIdx {
+		exact := (buckets[i].weight / totalWeight) * float64(initialRem)
+		floorQ := min(int(exact), len(buckets[i].files))
+		quotas[i] += floorQ
+		remaining -= floorQ
+		rems = append(rems, remEntry{idx: i, rem: exact - float64(floorQ)})
+	}
+	sort.SliceStable(rems, func(a, b int) bool {
+		if rems[a].rem != rems[b].rem {
+			return rems[a].rem > rems[b].rem
+		}
+		return buckets[rems[a].idx].weight > buckets[rems[b].idx].weight
+	})
+	for remaining > 0 {
+		progressed := false
+		for _, r := range rems {
+			if quotas[r.idx] < len(buckets[r.idx].files) && remaining > 0 {
+				quotas[r.idx]++
+				remaining--
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return quotas
+}
+
+func selectProportionalThematicFiles(candidates, allLeaves []FileMap, subsystems []SubsystemSpec, budget int, preferSymbols bool) []FileMap {
+	buckets := buildSubsystemBuckets(candidates, allLeaves, subsystems)
+	for _, b := range buckets {
+		if preferSymbols {
+			b.files = sortFilesThematic(b.files)
+		} else {
+			sort.SliceStable(b.files, func(i, j int) bool {
+				if b.files[i].IsDoc != b.files[j].IsDoc {
+					return !b.files[i].IsDoc
+				}
+				if b.files[i].Hotness != b.files[j].Hotness {
+					return b.files[i].Hotness > b.files[j].Hotness
+				}
+				if b.files[i].LOC != b.files[j].LOC {
+					return b.files[i].LOC > b.files[j].LOC
+				}
+				return b.files[i].Path < b.files[j].Path
+			})
+		}
+	}
+
+	quotas := allocateProportionalQuotas(buckets, budget, !preferSymbols)
+	out := make([]FileMap, 0, budget)
+	for bi, b := range buckets {
+		take := min(quotas[bi], len(b.files))
+		out = append(out, b.files[:take]...)
+	}
+	return out
+}
+
+func renderWorkspaceProportionalFallback(sb *strings.Builder, leaves []FileMap, subsystems []SubsystemSpec, budget int) {
+	unextracted := make([]FileMap, 0, len(leaves))
+	for _, f := range leaves {
+		if f.IsTest || f.IsConfig || len(f.Exports) > 0 || len(f.TopSymbols) > 0 {
+			continue
+		}
+		unextracted = append(unextracted, f)
+	}
+	if len(unextracted) == 0 {
+		return
+	}
+	selected := selectProportionalThematicFiles(unextracted, leaves, subsystems, budget, false)
+	if len(selected) == 0 {
+		return
+	}
+	sb.WriteString("=== 代表性文件清单(未提取符号,按子系统配额轮转) ===\n")
+	for _, f := range selected {
+		fmt.Fprintf(sb, "%s | loc:%d\n", f.Path, f.LOC)
+	}
 }
 
 const promptSpotlightMaxFiles = 40

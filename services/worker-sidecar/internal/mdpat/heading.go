@@ -8,6 +8,22 @@ import (
 
 var AtxH1LineRe = regexp.MustCompile(`^ {0,3}#(?:[ \t]+(.+?))?[ \t]*#*[ \t]*$`)
 
+// AtxHeadingLineRe matches ATX Markdown headings (h1-h6) with optional trailing closing hashes.
+var AtxHeadingLineRe = regexp.MustCompile(`^[ \t]{0,3}(#{1,6})(?:[ \t]+(.+?))?[ \t]*#*[ \t]*$`)
+
+// ParseAtxHeading extracts ATX heading level (1-6) and trimmed title text.
+func ParseAtxHeading(line string) (level int, title string, ok bool) {
+	m := AtxHeadingLineRe.FindStringSubmatch(line)
+	if len(m) != 3 {
+		return 0, "", false
+	}
+	t := strings.TrimSpace(m[2])
+	if t == "" || strings.Trim(t, "# \t") == "" {
+		return 0, "", false
+	}
+	return len(m[1]), t, true
+}
+
 // YAML frontmatter comments start with '#'; skip frontmatter so they are not misread as H1.
 var FrontmatterDelimRe = regexp.MustCompile(`^(?:---|\.\.\.)[ \t]*$`)
 

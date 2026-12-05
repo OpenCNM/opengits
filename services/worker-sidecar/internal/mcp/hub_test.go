@@ -963,9 +963,37 @@ func hubTestServer(t *testing.T, store Store) *httptest.Server {
 }
 
 func (f *contentTypeAwareFakeStore) SearchChunks(ctx context.Context, req SearchChunksRequest) ([]SearchChunkHit, error) {
-	hits, err := f.readFakeStore.SearchChunks(ctx, req)
-	if err != nil || len(req.ContentTypes) == 0 {
+	innerReq := req
+	innerReq.GotchasOnly = false
+	hits, err := f.readFakeStore.SearchChunks(ctx, innerReq)
+	f.mu.Lock()
+	f.lastSearchReq = req
+	f.mu.Unlock()
+	if err != nil {
 		return hits, err
+	}
+
+	if req.GotchasOnly {
+		rawByID := make(map[string]rawChunkRow, len(f.chunksIndex))
+		for _, row := range f.chunksIndex {
+			rawByID[row.ChunkID] = row
+		}
+		gotchaFiltered := make([]SearchChunkHit, 0, len(hits))
+		for _, h := range hits {
+			if f.chunkTypes[h.ChunkID] == "warning" {
+				gotchaFiltered = append(gotchaFiltered, h)
+				continue
+			}
+			row := rawByID[h.ChunkID]
+			if hasGotchaSignal(h.Title, deref(h.Heading), deref(row.Content)) || hasGotchaSignal("", deref(h.HeadingPath), h.Path) {
+				gotchaFiltered = append(gotchaFiltered, h)
+			}
+		}
+		hits = gotchaFiltered
+	}
+
+	if len(req.ContentTypes) == 0 {
+		return hits, nil
 	}
 	allowed := make(map[string]bool, len(req.ContentTypes))
 	for _, ct := range req.ContentTypes {
@@ -1396,15 +1424,16 @@ func TestHubMultiKeywordSkillCoverage(t *testing.T) {
 func TestHubBreakingChangesStructuredGate(t *testing.T) {
 	now := time.Now()
 	tests := []struct {
-		name        string
-		query       string
-		setup       func(s *contentTypeAwareFakeStore)
-		contains    []string
-		notContains []string
-		wantTypes   []string
+		name            string
+		query           string
+		setup           func(s *contentTypeAwareFakeStore)
+		contains        []string
+		notContains     []string
+		wantTypes       []string
+		wantGotchasOnly bool
 	}{
 		{
-			name:  "Step 1 uses warning contentType with clean query without suffix dilution",
+			name:  "passes GotchasOnly=true with clean query and includes legacy warning chunks",
 			query: "timeout",
 			setup: func(s *contentTypeAwareFakeStore) {
 				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
@@ -1416,12 +1445,13 @@ func TestHubBreakingChangesStructuredGate(t *testing.T) {
 				}
 				s.chunkTypes["chk-warn"] = "warning"
 			},
-			contains:    []string{"[Source: octo/argo@ed_fq_rollout]", "upgrade.md"},
-			notContains: []string{"intro.md"},
-			wantTypes:   gotchaContentTypes,
+			contains:        []string{"[Source: octo/argo@ed_fq_rollout]", "upgrade.md"},
+			notContains:     []string{"intro.md"},
+			wantTypes:       nil,
+			wantGotchasOnly: true,
 		},
 		{
-			name:  "Step 2 unfiltered fallback runs filterGotchaFanoutHits to drop generic intro prose",
+			name:  "GotchasOnly matches structural function_impl chunks carrying admonition signals in single pass",
 			query: "timeout",
 			setup: func(s *contentTypeAwareFakeStore) {
 				s.bookshelfRepos["u1"] = []BookshelfRepoRow{
@@ -1431,10 +1461,12 @@ func TestHubBreakingChangesStructuredGate(t *testing.T) {
 					{ChunkID: "chk-intro", DocID: "d1", RepositoryID: "repo-kit", Owner: "octo", Repo: "kit", Heading: str("Kit Overview"), HeadingPath: str("README.md#Overview"), Content: str("Welcome to Kit timeout defaults."), Title: str("Kit Overview"), Path: str("README.md")},
 					{ChunkID: "chk-pitfall", DocID: "d2", RepositoryID: "repo-kit", Owner: "octo", Repo: "kit", Heading: str("Pitfalls"), HeadingPath: str("docs/pitfalls.md#Pitfalls"), Content: str("[!WARNING] Timeout behavior changed."), Title: str("Pitfalls"), Path: str("docs/pitfalls.md")},
 				}
+				s.chunkTypes["chk-pitfall"] = "function_impl"
 			},
-			contains:    []string{"docs/pitfalls.md", "[Source: octo/kit]"},
-			notContains: []string{"README.md", "Kit Overview"},
-			wantTypes:   nil,
+			contains:        []string{"docs/pitfalls.md", "[Source: octo/kit]"},
+			notContains:     []string{"README.md", "Kit Overview"},
+			wantTypes:       nil,
+			wantGotchasOnly: true,
 		},
 		{
 			name:  "fails closed when neither warning chunks nor gotcha signals match",
@@ -1447,9 +1479,10 @@ func TestHubBreakingChangesStructuredGate(t *testing.T) {
 					{ChunkID: "chk-intro", DocID: "d1", RepositoryID: "repo-kit", Owner: "octo", Repo: "kit", Heading: str("Kit Overview"), HeadingPath: str("README.md#Overview"), Content: str("Welcome to Kit timeout defaults."), Title: str("Kit Overview"), Path: str("README.md")},
 				}
 			},
-			contains:    []string{"No explicit breaking changes or gotchas found", "Try search(query="},
-			notContains: []string{"README.md", "Kit Overview"},
-			wantTypes:   nil,
+			contains:        []string{"No explicit breaking changes or gotchas found", "Try search(query="},
+			notContains:     []string{"README.md", "Kit Overview"},
+			wantTypes:       nil,
+			wantGotchasOnly: true,
 		},
 	}
 
@@ -1472,6 +1505,7 @@ func TestHubBreakingChangesStructuredGate(t *testing.T) {
 			require.False(t, isErr)
 			assert.Equal(t, tt.query, store.lastSearchReq.Query)
 			assert.Equal(t, tt.wantTypes, store.lastSearchReq.ContentTypes)
+			assert.Equal(t, tt.wantGotchasOnly, store.lastSearchReq.GotchasOnly)
 			for _, sub := range tt.contains {
 				assert.Contains(t, text, sub)
 			}
@@ -1480,4 +1514,115 @@ func TestHubBreakingChangesStructuredGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHubZeroMaterializationOutlineAndBestUsedFor(t *testing.T) {
+	prevOverview := hubOverviewCache
+	prevManifests := hubManifestsCache
+	hubOverviewCache = newTTLCache(60*time.Second, 256)
+	hubManifestsCache = newTTLCache(60*time.Second, 256)
+	t.Cleanup(func() {
+		hubOverviewCache = prevOverview
+		hubManifestsCache = prevManifests
+	})
+
+	now := time.Now()
+	zhDefaultBoilerplate := defaultBestUsedForForLang("openai/codex", "openai", "codex", false, "zh-CN")
+
+	t.Run("hydrates NULL Repository.NavTree via ListActiveOutlinesByRepoIDs and suppresses Chinese boilerplate", func(t *testing.T) {
+		store := newReadFakeStore()
+		seedAuth(t, store)
+		store.bookshelfRepos["u1"] = []BookshelfRepoRow{
+			{
+				RepoRow: RepoRow{
+					ID: "r-sandbox", Owner: "openai", Repo: "codex", Branch: "main", Edition: "ed_fq_sandbox",
+					McpStatus: "ACTIVE", Category: "CLI", IsPublic: true,
+					NavTree:     nil,
+					RepoProfile: json.RawMessage(`{"intentMode":"thematic_slice","targetLanguage":"zh-CN","descriptionEn":"Generic OpenAI Codex CLI repo bio","transcriptionPrompt":"拆解 Codex 沙箱隔离策略与审批边界"}`),
+				},
+				BestUsedFor: zhDefaultBoilerplate,
+				UpdatedAt:   now,
+			},
+			{
+				RepoRow: RepoRow{
+					ID: "r-unreviewed-zh", Owner: "octo", Repo: "empty-zh", Branch: "main",
+					McpStatus: "ACTIVE", Category: "Tools", IsPublic: true,
+					NavTree:     nil,
+					RepoProfile: json.RawMessage(`{"targetLanguage":"zh-CN"}`),
+				},
+				UpdatedAt: now,
+			},
+		}
+		store.activeOutlinesByRepo["r-sandbox"] = &ActiveOutlineInfo{
+			OutlineID: "ol-sb",
+			Version:   1,
+			NavTree: json.RawMessage(`[
+				{"type":"directory","kind":"part","title":"核心部分","children":[
+					{"type":"file","kind":"chapter","title":"Seatbelt 沙箱实现","summary":"macOS sandbox-exec 策略生成","path":"ch1.md"},
+					{"type":"file","kind":"chapter","title":"Landlock 隔离与审批流","summary":"Linux 内核规则与审批拦截","path":"ch2.md"}
+				]}
+			]`),
+		}
+
+		ts := readTestServer(t, store, nil)
+
+		respList, bodyList := callRead(t, ts, "/api/mcp/hub", "browse", `{}`)
+		defer respList.Body.Close()
+		textList, isErr := parseResultText(t, bodyList)
+		require.False(t, isErr)
+		assert.Contains(t, textList, "- Focus: 拆解 Codex 沙箱隔离策略与审批边界")
+		assert.Contains(t, textList, "- Topics: Seatbelt 沙箱实现 | Landlock 隔离与审批流")
+		assert.NotContains(t, textList, "核心部分", "Part wrapper must unfold into chapters without polluting Topics")
+		assert.NotContains(t, textList, "学习 openai/codex 的核心架构设计与基本概念", "Chinese boilerplate must be suppressed for reviewed/outlined repos")
+		assert.Contains(t, textList, "学习 octo/empty-zh 的核心架构设计与基本概念", "unreviewed zh-CN repo with no outline uses targetLanguage default")
+
+		respFilter, bodyFilter := callRead(t, ts, "/api/mcp/hub", "browse", `{"query":"Landlock"}`)
+		defer respFilter.Body.Close()
+		textFilter, isErr := parseResultText(t, bodyFilter)
+		require.False(t, isErr)
+		assert.Contains(t, textFilter, "openai/codex@ed_fq_sandbox")
+		assert.NotContains(t, textFilter, "octo/empty-zh")
+
+		respOverview, bodyOverview := callHubResource(t, ts, "/api/mcp/hub", "hub://overview")
+		defer respOverview.Body.Close()
+		textOverview, isErr := parseResourceText(t, bodyOverview)
+		require.False(t, isErr)
+		assert.Contains(t, textOverview, "**Teaching Chapters (2 chapters):**")
+		assert.Contains(t, textOverview, "**Seatbelt 沙箱实现**: macOS sandbox-exec 策略生成")
+		assert.NotContains(t, textOverview, "学习 openai/codex 的核心架构设计与基本概念")
+		assert.Contains(t, textOverview, "拆解 Codex 沙箱隔离策略与审批边界")
+
+		svc := &readService{store: store}
+		manifests := svc.buildHubManifestsUncached(context.Background(), "u1")
+		require.Len(t, manifests, 2)
+		sbManifest := manifests[0]
+		bestUsed, ok := sbManifest["bestUsedFor"].([]string)
+		require.True(t, ok)
+		assert.NotContains(t, strings.Join(bestUsed, "\n"), "核心架构设计与基本概念")
+		assert.Contains(t, strings.Join(bestUsed, "\n"), "核心章节涵盖：Seatbelt 沙箱实现、Landlock 隔离与审批流")
+		tc := sbManifest["teachingCapabilities"].(map[string]any)
+		chs := tc["chapters"].([]chapterLite)
+		require.Len(t, chs, 2)
+		assert.Equal(t, "Seatbelt 沙箱实现", chs[0].Title)
+	})
+
+	t.Run("isGenericBestUsedFor detects Chinese and English templates while keeping custom bullets", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			items []string
+			want  bool
+		}{
+			{name: "empty slice is generic", items: nil, want: true},
+			{name: "english default template", items: defaultBestUsedFor("octo/kit", "octo", "kit", false), want: true},
+			{name: "english web-docs default template", items: defaultBestUsedFor("React", "web-docs", "web-react", true), want: true},
+			{name: "chinese default template", items: defaultBestUsedForForLang("octo/kit", "octo", "kit", false, "zh-CN"), want: true},
+			{name: "chinese web-docs default template", items: defaultBestUsedForForLang("React", "web-docs", "web-react", true, "zh-CN"), want: true},
+			{name: "custom authored bullet preserved", items: []string{"Deep dive into Landlock seccomp sandbox rules"}, want: false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assert.Equal(t, tt.want, isGenericBestUsedFor(tt.items, "octo/kit", "octo", "kit", false))
+			})
+		}
+	})
 }

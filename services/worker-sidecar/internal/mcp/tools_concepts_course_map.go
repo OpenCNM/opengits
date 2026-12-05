@@ -46,6 +46,7 @@ type superTopicsBlock struct {
 
 func (s *readService) runCourseMap(ctx context.Context, repo RepoRow, userID, clientName string) readResult {
 	startTime := time.Now()
+	s.hydrateNavTreeFromOutline(ctx, &repo, true)
 	text := formatCourseMap(repo.RepoProfile, repo.NavTree)
 	s.recordTelemetry(ctx, CallLogEntry{
 		ToolName: "explore_concept", UserID: userID, ClientName: clientName, RepositoryID: repo.ID,

@@ -16,6 +16,41 @@ import { isEmergencyReadOnly } from '@/lib/gateway/policy';
 
 export const dynamic = 'force-dynamic';
 
+function asPlainObject(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith('{')) return undefined;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const val of values) {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function normalizeIntentMode(value: unknown): 'thematic_slice' | 'full_repo' | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === 'thematic_slice' || trimmed === 'full_repo' ? trimmed : undefined;
+}
+
 export const POST = defineRoute({
   scope: 'POST /api/ingest',
   auth: 'user',
@@ -29,7 +64,7 @@ export const POST = defineRoute({
 
     const req = request as NextRequest;
     const body = await req.json();
-    let { owner, repo, branch, prefixFilter, prefix, useAi, menuStyle, targetLanguage, customPrompt, transcriptionPreset, editionLabel, aiGranularity, aiCondensation, teachingDepth, category, tags, customOutline, outline, repoUrl, versionLabel, customExtensions, starCount, profile, versions, currentSha, draftOutline } = body;
+    let { owner, repo, branch, prefixFilter, prefix, useAi, menuStyle, targetLanguage, customPrompt, transcriptionPreset, editionLabel, focusSummary, intentMode, aiGranularity, aiCondensation, teachingDepth, category, tags, customOutline, outline, repoUrl, versionLabel, customExtensions, starCount, profile, versions, currentSha, draftOutline } = body;
 
     assert(body.isPublic === undefined || typeof body.isPublic === 'boolean', 'INVALID_PARAM');
     const publishRequested = body.isPublic === true;
@@ -135,6 +170,22 @@ export const POST = defineRoute({
       return NextResponse.json(repoLimitErrorResponse(userId, repoLimit), { status: 403 });
     }
 
+    const draftObj = asPlainObject(draftOutline);
+    const profileObj = asPlainObject(profile);
+    const draftStatsObj = asPlainObject(draftObj?.stats);
+    const draftDiagnosticsObj = asPlainObject(draftStatsObj?.diagnostics);
+
+    const resolvedFocusSummary = firstNonEmptyString(
+      focusSummary,
+      profileObj?.focusSummary,
+      draftObj?.focusSummary,
+    );
+    const resolvedIntentMode =
+      normalizeIntentMode(intentMode) ??
+      normalizeIntentMode(profileObj?.intentMode) ??
+      normalizeIntentMode(draftObj?.intentMode) ??
+      normalizeIntentMode(draftDiagnosticsObj?.intentMode);
+
     const tagRegistry = await getActiveTagRegistry();
     const draftTags = await resolveDraftTags(draftOutline);
     const rawCategory = repoCategoryInputSchema.safeParse(category).success ? String(category).trim() : undefined;
@@ -153,6 +204,7 @@ export const POST = defineRoute({
     const canonicalCategory = reconcileCategoryWithEvidence({
       category: candidateCategory,
       tags: finalTags,
+      summary: resolvedFocusSummary,
     });
 
     let activeModelId = '';
@@ -170,11 +222,13 @@ export const POST = defineRoute({
       activeModelId;
 
     const mergedProfile = {
-      ...(profile && typeof profile === 'object' ? profile : {}),
-      ...(probedDescription && !(profile as Record<string, unknown> | undefined)?.description
+      ...(profileObj ?? {}),
+      ...(probedDescription && !profileObj?.description
         ? { description: probedDescription }
         : {}),
       ...(resolvedModel ? { transcriptionModel: resolvedModel } : {}),
+      ...(resolvedFocusSummary ? { focusSummary: resolvedFocusSummary } : {}),
+      ...(resolvedIntentMode ? { intentMode: resolvedIntentMode } : {}),
     };
 
     const { jobId, deduped } = await createImportJob(
@@ -202,6 +256,8 @@ export const POST = defineRoute({
           transcriptionModel: resolvedModel || undefined,
           edition,
           editionLabel,
+          ...(resolvedFocusSummary ? { focusSummary: resolvedFocusSummary } : {}),
+          ...(resolvedIntentMode ? { intentMode: resolvedIntentMode } : {}),
           aiGranularity,
           aiCondensation,
           teachingDepth,

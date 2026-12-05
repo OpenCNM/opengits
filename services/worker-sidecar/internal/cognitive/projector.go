@@ -102,9 +102,35 @@ func ProjectModuleIntelligence(artifact *SemanticGraphArtifact, directories []st
 		}
 	}
 
-	seen := make(map[string]bool)
 	callFlow := make([]ModuleCallStep, 0)
-	if artifact != nil {
+	if artifact != nil && len(artifact.CallEdges) > 0 {
+		nodePR := make(map[string]float64, len(artifact.Nodes))
+		for _, n := range artifact.Nodes {
+			nodePR[n.Path] = n.PageRank
+		}
+		calleeExported := make(map[string]bool)
+		calleeType := make(map[string]bool)
+		for file, syms := range artifact.SymbolsByFile {
+			for _, s := range syms {
+				key := file + "::" + s.Name
+				if s.Exported {
+					calleeExported[key] = true
+				}
+				if s.Kind == "type" {
+					calleeType[key] = true
+				} else if s.Kind == "function" {
+					calleeType[key] = false
+				}
+			}
+		}
+
+		type rankedCallCandidate struct {
+			edge      CallEdge
+			crossFile bool
+			exported  bool
+			score     float64
+		}
+		var ranked []rankedCallCandidate
 		for _, edge := range artifact.CallEdges {
 			if !ModulePathMatches(edge.CallerFile, directories) || !ModulePathMatches(edge.CalleeFile, directories) {
 				continue
@@ -112,15 +138,48 @@ func ProjectModuleIntelligence(artifact *SemanticGraphArtifact, directories []st
 			if edge.CallerSymbol == edge.CalleeSymbol {
 				continue
 			}
-			key := edge.CallerSymbol + "→" + edge.CalleeSymbol
+			calleeKey := edge.CalleeFile + "::" + edge.CalleeSymbol
+			if isTypeOnly, known := calleeType[calleeKey]; known && isTypeOnly {
+				continue
+			}
+			ranked = append(ranked, rankedCallCandidate{
+				edge:      edge,
+				crossFile: edge.CallerFile != edge.CalleeFile,
+				exported:  calleeExported[calleeKey],
+				score:     nodePR[edge.CalleeFile]*2.0 + nodePR[edge.CallerFile],
+			})
+		}
+
+		sort.SliceStable(ranked, func(i, j int) bool {
+			if ranked[i].crossFile != ranked[j].crossFile {
+				return ranked[i].crossFile
+			}
+			if ranked[i].exported != ranked[j].exported {
+				return ranked[i].exported
+			}
+			if ranked[i].score != ranked[j].score {
+				return ranked[i].score > ranked[j].score
+			}
+			if ranked[i].edge.CallerSymbol != ranked[j].edge.CallerSymbol {
+				return ranked[i].edge.CallerSymbol < ranked[j].edge.CallerSymbol
+			}
+			if ranked[i].edge.CalleeSymbol != ranked[j].edge.CalleeSymbol {
+				return ranked[i].edge.CalleeSymbol < ranked[j].edge.CalleeSymbol
+			}
+			return ranked[i].edge.CalleeFile < ranked[j].edge.CalleeFile
+		})
+
+		seen := make(map[string]bool)
+		for _, cand := range ranked {
+			key := cand.edge.CallerSymbol + "→" + cand.edge.CalleeSymbol
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
 			callFlow = append(callFlow, ModuleCallStep{
-				Caller:     edge.CallerSymbol,
-				Callee:     edge.CalleeSymbol,
-				CalleeFile: edge.CalleeFile,
+				Caller:     cand.edge.CallerSymbol,
+				Callee:     cand.edge.CalleeSymbol,
+				CalleeFile: cand.edge.CalleeFile,
 			})
 			if len(callFlow) >= maxModuleCallSteps {
 				break

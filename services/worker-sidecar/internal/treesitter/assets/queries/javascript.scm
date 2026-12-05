@@ -23,16 +23,22 @@
   name: (identifier) @name) @definition.class
 
 (call_expression
-  function: [
-    (identifier) @name
-    (member_expression property: (property_identifier) @name)
-  ]) @reference.call
+  function: (identifier) @name) @reference.call
+
+(call_expression
+  function: (member_expression
+    object: (_) @call.operand
+    property: (property_identifier) @name)) @reference.call
 
 (import_statement
   source: (string) @import.source) @import
 
 (import_specifier
-  name: (identifier) @import.binding)
+  name: (identifier) @import.binding
+  alias: (identifier)? @import.alias)
+
+(namespace_import
+  (identifier) @import.binding)
 
 (import_clause
   (identifier) @import.binding)

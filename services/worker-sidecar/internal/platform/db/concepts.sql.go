@@ -258,6 +258,22 @@ func (q *Queries) BatchUpsertConcepts(ctx context.Context, arg BatchUpsertConcep
 	return items, nil
 }
 
+const bindConceptGlobalId = `-- name: BindConceptGlobalId :exec
+UPDATE "TutorialConceptNode"
+SET "globalConceptId" = $2, "updatedAt" = now()
+WHERE id = $1
+`
+
+type BindConceptGlobalIdParams struct {
+	ID              string      `db:"id" json:"id"`
+	GlobalConceptId pgtype.Text `db:"globalConceptId" json:"globalConceptId"`
+}
+
+func (q *Queries) BindConceptGlobalId(ctx context.Context, arg BindConceptGlobalIdParams) error {
+	_, err := q.db.Exec(ctx, bindConceptGlobalId, arg.ID, arg.GlobalConceptId)
+	return err
+}
+
 const clearTutorialConceptChunkRef = `-- name: ClearTutorialConceptChunkRef :exec
 UPDATE "TutorialConceptNode" SET "chunkId" = NULL WHERE "documentId" = $1
 `
@@ -473,10 +489,11 @@ func (q *Queries) GetDocsHavingConcepts(ctx context.Context, arg GetDocsHavingCo
 }
 
 const getDocumentChunksForConcepts = `-- name: GetDocumentChunksForConcepts :many
-SELECT id, heading, "headingPath", content
-FROM "DocumentChunk"
-WHERE "documentId" = $1
-ORDER BY "order" ASC
+SELECT dc.id, dc.heading, dc."headingPath", dc.content
+FROM "DocumentChunk" dc
+JOIN "Document" d ON (dc."documentId" = d.id OR (dc."contentId" IS NOT NULL AND dc."contentId" = d."contentId"))
+WHERE d.id = $1::text
+ORDER BY dc."order" ASC NULLS LAST, dc.id ASC
 `
 
 type GetDocumentChunksForConceptsRow struct {
@@ -678,4 +695,51 @@ func (q *Queries) ListRecentCanonicalConcepts(ctx context.Context, arg ListRecen
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertGlobalConcept = `-- name: UpsertGlobalConcept :one
+INSERT INTO "GlobalConcept" (id, "canonicalName", aliases, description, "createdAt", "updatedAt")
+VALUES (
+    gen_random_uuid()::text,
+    $1::text,
+    COALESCE($2::text[], ARRAY[]::text[]),
+    NULLIF($3::text, ''),
+    now(),
+    now()
+)
+ON CONFLICT ("canonicalName") DO UPDATE SET
+    aliases = ARRAY(
+        SELECT DISTINCT a
+        FROM unnest(COALESCE("GlobalConcept".aliases, ARRAY[]::text[]) || COALESCE(EXCLUDED.aliases, ARRAY[]::text[])) AS a
+        WHERE a <> ''
+        ORDER BY a
+    ),
+    description = COALESCE(NULLIF(EXCLUDED.description, ''), "GlobalConcept".description),
+    "updatedAt" = now()
+RETURNING id, "canonicalName", aliases, description
+`
+
+type UpsertGlobalConceptParams struct {
+	CanonicalName string      `db:"canonicalName" json:"canonicalName"`
+	Aliases       []string    `db:"aliases" json:"aliases"`
+	Description   pgtype.Text `db:"description" json:"description"`
+}
+
+type UpsertGlobalConceptRow struct {
+	ID            string      `db:"id" json:"id"`
+	CanonicalName string      `db:"canonicalName" json:"canonicalName"`
+	Aliases       []string    `db:"aliases" json:"aliases"`
+	Description   pgtype.Text `db:"description" json:"description"`
+}
+
+func (q *Queries) UpsertGlobalConcept(ctx context.Context, arg UpsertGlobalConceptParams) (UpsertGlobalConceptRow, error) {
+	row := q.db.QueryRow(ctx, upsertGlobalConcept, arg.CanonicalName, arg.Aliases, arg.Description)
+	var i UpsertGlobalConceptRow
+	err := row.Scan(
+		&i.ID,
+		&i.CanonicalName,
+		&i.Aliases,
+		&i.Description,
+	)
+	return i, err
 }

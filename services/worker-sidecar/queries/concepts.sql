@@ -2,10 +2,11 @@
 UPDATE "TutorialConceptNode" SET "chunkId" = NULL WHERE "documentId" = $1;
 
 -- name: GetDocumentChunksForConcepts :many
-SELECT id, heading, "headingPath", content
-FROM "DocumentChunk"
-WHERE "documentId" = $1
-ORDER BY "order" ASC;
+SELECT dc.id, dc.heading, dc."headingPath", dc.content
+FROM "DocumentChunk" dc
+JOIN "Document" d ON (dc."documentId" = d.id OR (dc."contentId" IS NOT NULL AND dc."contentId" = d."contentId"))
+WHERE d.id = sqlc.narg('documentId')::text
+ORDER BY dc."order" ASC NULLS LAST, dc.id ASC;
 
 -- name: BatchUpsertConcepts :many
 INSERT INTO "TutorialConceptNode" (
@@ -202,3 +203,29 @@ FROM "TutorialConceptNode"
 WHERE "repositoryId" = $1
 ORDER BY "updatedAt" DESC
 LIMIT $2;
+
+-- name: UpsertGlobalConcept :one
+INSERT INTO "GlobalConcept" (id, "canonicalName", aliases, description, "createdAt", "updatedAt")
+VALUES (
+    gen_random_uuid()::text,
+    sqlc.arg('canonicalName')::text,
+    COALESCE(sqlc.arg('aliases')::text[], ARRAY[]::text[]),
+    NULLIF(sqlc.narg('description')::text, ''),
+    now(),
+    now()
+)
+ON CONFLICT ("canonicalName") DO UPDATE SET
+    aliases = ARRAY(
+        SELECT DISTINCT a
+        FROM unnest(COALESCE("GlobalConcept".aliases, ARRAY[]::text[]) || COALESCE(EXCLUDED.aliases, ARRAY[]::text[])) AS a
+        WHERE a <> ''
+        ORDER BY a
+    ),
+    description = COALESCE(NULLIF(EXCLUDED.description, ''), "GlobalConcept".description),
+    "updatedAt" = now()
+RETURNING id, "canonicalName", aliases, description;
+
+-- name: BindConceptGlobalId :exec
+UPDATE "TutorialConceptNode"
+SET "globalConceptId" = $2, "updatedAt" = now()
+WHERE id = $1;

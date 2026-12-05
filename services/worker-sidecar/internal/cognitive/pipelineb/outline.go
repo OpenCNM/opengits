@@ -270,7 +270,7 @@ func walkContentFiles(root string, patterns cognitive.Patterns, prefixScope ...s
 		if patterns.IsBinaryOrArchiveFile(rel) || patterns.IsNonContentFile(rel) {
 			return nil
 		}
-		if !patterns.IsCodeFile(rel) && !patterns.IsDocFile(rel) {
+		if !patterns.IsCodeFile(rel) && !patterns.IsDocFile(rel) && !isMonorepoManifestBasename(d.Name()) {
 			return nil
 		}
 		var size int64

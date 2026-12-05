@@ -42,7 +42,24 @@ type rawGlobalChunkRow struct {
 	Stage        int
 }
 
-func appendRepoChunkRows(rows pgx.Rows, stage int, defaultRank *float64, seenChunkIDs map[string]bool, rawRows *[]rawRepoChunkRow) {
+func chunkPassesGotchaGate(gotchasOnly bool, title *string, path string, heading, headingPath *string, content string) bool {
+	if !gotchasOnly {
+		return true
+	}
+	var t, h, hp string
+	if title != nil {
+		t = *title
+	}
+	if heading != nil {
+		h = *heading
+	}
+	if headingPath != nil {
+		hp = *headingPath
+	}
+	return ogis.IsGotchaChunk(t, path, h, hp, content)
+}
+
+func appendRepoChunkRows(rows pgx.Rows, stage int, defaultRank *float64, gotchasOnly bool, seenChunkIDs map[string]bool, rawRows *[]rawRepoChunkRow) {
 	for rows.Next() {
 		var r rawRepoChunkRow
 		var rankVal float64
@@ -52,6 +69,9 @@ func appendRepoChunkRows(rows pgx.Rows, stage int, defaultRank *float64, seenChu
 		if seenChunkIDs[r.ChunkID] {
 			continue
 		}
+		if !chunkPassesGotchaGate(gotchasOnly, r.Title, r.Path, r.Heading, r.HeadingPath, r.Content) {
+			continue
+		}
 		seenChunkIDs[r.ChunkID] = true
 		if defaultRank != nil {
 			r.FtsRank = defaultRank
@@ -64,7 +84,7 @@ func appendRepoChunkRows(rows pgx.Rows, stage int, defaultRank *float64, seenChu
 	}
 }
 
-func appendGlobalChunkRows(rows pgx.Rows, stage int, defaultRank *float64, seenChunkIDs map[string]bool, rawRows *[]rawGlobalChunkRow) {
+func appendGlobalChunkRows(rows pgx.Rows, stage int, defaultRank *float64, gotchasOnly bool, seenChunkIDs map[string]bool, rawRows *[]rawGlobalChunkRow) {
 	for rows.Next() {
 		var r rawGlobalChunkRow
 		var rankVal float64
@@ -74,26 +94,7 @@ func appendGlobalChunkRows(rows pgx.Rows, stage int, defaultRank *float64, seenC
 		if seenChunkIDs[r.ChunkID] {
 			continue
 		}
-		seenChunkIDs[r.ChunkID] = true
-		if defaultRank != nil {
-			r.FtsRank = defaultRank
-		} else {
-			v := rankVal
-			r.FtsRank = &v
-		}
-		r.Stage = stage
-		*rawRows = append(*rawRows, r)
-	}
-}
-
-func appendScopedChunkRows(rows pgx.Rows, stage int, defaultRank *float64, seenChunkIDs map[string]bool, rawRows *[]rawGlobalChunkRow) {
-	for rows.Next() {
-		var r rawGlobalChunkRow
-		var rankVal float64
-		if err := rows.Scan(&r.ChunkID, &r.DocID, &r.Heading, &r.HeadingPath, &r.Content, &r.Title, &r.Path, &r.RepositoryID, &r.RepoOwner, &r.RepoName, &r.RepoEdition, &r.RepoProfile, &rankVal); err != nil {
-			continue
-		}
-		if seenChunkIDs[r.ChunkID] {
+		if !chunkPassesGotchaGate(gotchasOnly, r.Title, r.Path, r.Heading, r.HeadingPath, r.Content) {
 			continue
 		}
 		seenChunkIDs[r.ChunkID] = true
@@ -108,17 +109,51 @@ func appendScopedChunkRows(rows pgx.Rows, stage int, defaultRank *float64, seenC
 	}
 }
 
-func appendScopedMultiTokenRows(rows pgx.Rows, tokens []string, seenChunkIDs map[string]bool, rawRows *[]rawGlobalChunkRow) {
+func scopedHitDedupeKey(repoID, docID, chunkID string) string {
+	return repoID + "\x00" + docID + "\x00" + chunkID
+}
+
+func appendScopedChunkRows(rows pgx.Rows, stage int, defaultRank *float64, gotchasOnly bool, seenScopedKeys map[string]bool, rawRows *[]rawGlobalChunkRow) {
 	for rows.Next() {
 		var r rawGlobalChunkRow
 		var rankVal float64
 		if err := rows.Scan(&r.ChunkID, &r.DocID, &r.Heading, &r.HeadingPath, &r.Content, &r.Title, &r.Path, &r.RepositoryID, &r.RepoOwner, &r.RepoName, &r.RepoEdition, &r.RepoProfile, &rankVal); err != nil {
 			continue
 		}
-		if seenChunkIDs[r.ChunkID] {
+		key := scopedHitDedupeKey(r.RepositoryID, r.DocID, r.ChunkID)
+		if seenScopedKeys[key] {
 			continue
 		}
-		seenChunkIDs[r.ChunkID] = true
+		if !chunkPassesGotchaGate(gotchasOnly, r.Title, r.Path, r.Heading, r.HeadingPath, r.Content) {
+			continue
+		}
+		seenScopedKeys[key] = true
+		if defaultRank != nil {
+			r.FtsRank = defaultRank
+		} else {
+			v := rankVal
+			r.FtsRank = &v
+		}
+		r.Stage = stage
+		*rawRows = append(*rawRows, r)
+	}
+}
+
+func appendScopedMultiTokenRows(rows pgx.Rows, tokens []string, gotchasOnly bool, seenScopedKeys map[string]bool, rawRows *[]rawGlobalChunkRow) {
+	for rows.Next() {
+		var r rawGlobalChunkRow
+		var rankVal float64
+		if err := rows.Scan(&r.ChunkID, &r.DocID, &r.Heading, &r.HeadingPath, &r.Content, &r.Title, &r.Path, &r.RepositoryID, &r.RepoOwner, &r.RepoName, &r.RepoEdition, &r.RepoProfile, &rankVal); err != nil {
+			continue
+		}
+		key := scopedHitDedupeKey(r.RepositoryID, r.DocID, r.ChunkID)
+		if seenScopedKeys[key] {
+			continue
+		}
+		if !chunkPassesGotchaGate(gotchasOnly, r.Title, r.Path, r.Heading, r.HeadingPath, r.Content) {
+			continue
+		}
+		seenScopedKeys[key] = true
 		v := rankVal
 		r.FtsRank = &v
 		r.Stage = 3
@@ -153,7 +188,7 @@ func countTokenMatches(content string, heading *string, title *string, tokens []
 	return mc
 }
 
-func appendMultiTokenRows(rows pgx.Rows, tokens []string, seenChunkIDs map[string]bool, rawRows *[]rawRepoChunkRow) {
+func appendMultiTokenRows(rows pgx.Rows, tokens []string, gotchasOnly bool, seenChunkIDs map[string]bool, rawRows *[]rawRepoChunkRow) {
 	for rows.Next() {
 		var r rawRepoChunkRow
 		var rankVal float64
@@ -161,6 +196,9 @@ func appendMultiTokenRows(rows pgx.Rows, tokens []string, seenChunkIDs map[strin
 			continue
 		}
 		if seenChunkIDs[r.ChunkID] {
+			continue
+		}
+		if !chunkPassesGotchaGate(gotchasOnly, r.Title, r.Path, r.Heading, r.HeadingPath, r.Content) {
 			continue
 		}
 		seenChunkIDs[r.ChunkID] = true

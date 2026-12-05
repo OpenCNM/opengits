@@ -9,6 +9,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/archive"
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
+	"github.com/opengits/worker-sidecar/internal/rsg"
 )
 
 type ExcludedCategoryDef struct {
@@ -129,12 +130,15 @@ func (p *IngestPatterns) IsTestFile(path string) bool {
 	if path == "" {
 		return false
 	}
-	for _, re := range p.testPatterns {
-		if re.MatchString(path) {
-			return true
+	if p != nil && len(p.testPatterns) > 0 {
+		for _, re := range p.testPatterns {
+			if re.MatchString(path) {
+				return true
+			}
 		}
+		return false
 	}
-	return false
+	return rsg.IsTestFile(path)
 }
 
 func (p *IngestPatterns) IsMetaOrProtocolDoc(fileName string) bool {

@@ -151,3 +151,72 @@ func TestEnsurePostCommitSemanticGraph(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildCodePlanFromSnapshots_MultiEditionUnionOnSameSha(t *testing.T) {
+	archiveRoot := t.TempDir()
+	graphDir := t.TempDir()
+	sha := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	owner, repo := "acme", "multi-edition-mono"
+
+	writeSource := func(rel, body string) GitNode {
+		t.Helper()
+		full := filepath.Join(archive.ArchiveDirFor(archiveRoot, owner, repo, sha), filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(body), 0o644))
+		return GitNode{Path: rel, Type: "blob", Size: int64(len(body))}
+	}
+
+	var allNodes []GitNode
+	allNodes = append(allNodes, writeSource("crates/alpha/entry.ts", "export function AlphaBoot(): string { return 'alpha'; }\n"))
+	allNodes = append(allNodes, writeSource("crates/beta/entry.ts", "export function BetaWorker(): string { return 'beta'; }\n"))
+	// Exceed graphBuildMaxValidFiles (1500) so bounded multi-edition union is exercised directly.
+	for i := 0; i < 1520; i++ {
+		rel := "crates/bulk/mod_" + strconv.Itoa(i) + ".ts"
+		allNodes = append(allNodes, writeSource(rel, "export const N"+strconv.Itoa(i)+" = "+strconv.Itoa(i)+";\n"))
+	}
+
+	repoStore := newFakePostCommitGraphRepo()
+	patterns := DefaultPatterns()
+	deps := IngestBodyDeps{
+		ArchiveRoot: archiveRoot,
+		GraphDir:    graphDir,
+		GraphRepo:   repoStore,
+		Patterns:    patterns,
+		Languages:   rsg.DefaultLanguageDefinitions(),
+	}
+	cfg := Config{ArchiveRoot: archiveRoot, SemanticGraphDir: graphDir}
+	job := JobRow{Owner: owner, Repo: repo}
+
+	_, err := buildCodePlanFromSnapshots(
+		context.Background(),
+		cfg,
+		deps,
+		job,
+		sha,
+		allNodes,
+		[]GitNode{{Path: "crates/alpha/entry.ts", Type: "blob"}},
+		patterns,
+		"zh-CN",
+		[]ModuleSnapshot{{Title: "Edition 1 Alpha", Files: []string{"crates/alpha/entry.ts#AlphaBoot"}}},
+	)
+	require.NoError(t, err)
+
+	_, err = buildCodePlanFromSnapshots(
+		context.Background(),
+		cfg,
+		deps,
+		job,
+		sha,
+		allNodes,
+		[]GitNode{{Path: "crates/beta/entry.ts", Type: "blob"}},
+		patterns,
+		"zh-CN",
+		[]ModuleSnapshot{{Title: "Edition 2 Beta", Files: []string{"crates/beta/entry.ts#BetaWorker"}}},
+	)
+	require.NoError(t, err)
+
+	finalArt := repoStore.artifacts[owner+"/"+repo+"@"+sha]
+	require.NotNil(t, finalArt)
+	require.NotEmpty(t, finalArt.SymbolsByFile["crates/alpha/entry.ts"], "edition 2 must preserve edition 1 curated symbols")
+	require.NotEmpty(t, finalArt.SymbolsByFile["crates/beta/entry.ts"], "edition 2 must enrich graph with its own curated symbols")
+}

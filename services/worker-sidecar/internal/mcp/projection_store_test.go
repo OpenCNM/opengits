@@ -533,3 +533,50 @@ func TestProjectionStore_SecondaryIndexCleanup(t *testing.T) {
 	assert.NotContains(t, ps.repoIDToKeys["repo-id-v1"], "octo/dynamic:", "old repoIDToKeys must be purged on overwrite")
 	assert.Contains(t, ps.repoIDToKeys["repo-id-v2"], "octo/dynamic:")
 }
+
+func TestProjectionStore_ResolvedEditionAliasAndInvalidation(t *testing.T) {
+	ps := newProjectionStore()
+	proj := &RepoStructuralProjection{
+		RepoID:             "repo-fq-1",
+		Owner:              "OpenAI",
+		Repo:               "Codex",
+		Branch:             "main",
+		Edition:            "ed_fq_sandbox",
+		IsPublic:           true,
+		McpStatus:          "ACTIVE",
+		PreRenderedOutline: "Sandbox Outline",
+		ExpiresAt:          time.Now().Add(60 * time.Second),
+	}
+
+	ps.SetResolved(proj, "")
+
+	tests := []struct {
+		name    string
+		edition string
+		wantHit bool
+	}{
+		{name: "omitted edition hits alias key", edition: "", wantHit: true},
+		{name: "explicit edition hits canonical key", edition: "ed_fq_sandbox", wantHit: true},
+		{name: "unknown edition misses", edition: "ed_typo", wantHit: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, hit := ps.Get("openai", "codex", tt.edition)
+			assert.Equal(t, tt.wantHit, hit)
+			if tt.wantHit {
+				require.NotNil(t, got)
+				assert.Equal(t, "repo-fq-1", got.RepoID)
+			}
+		})
+	}
+
+	assert.Contains(t, ps.repoIDToKeys["repo-fq-1"], "openai/codex:ed_fq_sandbox")
+	assert.Contains(t, ps.repoIDToKeys["repo-fq-1"], "openai/codex:")
+
+	ps.InvalidateByID("repo-fq-1")
+	_, hitEmpty := ps.Get("openai", "codex", "")
+	_, hitExplicit := ps.Get("openai", "codex", "ed_fq_sandbox")
+	assert.False(t, hitEmpty)
+	assert.False(t, hitExplicit)
+}

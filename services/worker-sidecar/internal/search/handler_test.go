@@ -203,9 +203,9 @@ func TestSearchHandler_HandleSearchChunks(t *testing.T) {
 			},
 		},
 		{
-			name:  "token budget and snippet max length parameters forwarding",
+			name:  "token budget, snippet max length, and gotchasOnly parameters forwarding",
 			token: "test-secret-token",
-			body:  `{"query":"cache","repositoryId":"repo-1","tokenBudget":1000,"snippetMaxLen":160}`,
+			body:  `{"query":"cache","repositoryId":"repo-1","tokenBudget":1000,"snippetMaxLen":320,"gotchasOnly":true}`,
 			store: &mockSearchStore{
 				repoHits: []SearchChunkHit{},
 			},
@@ -214,7 +214,8 @@ func TestSearchHandler_HandleSearchChunks(t *testing.T) {
 			wantCheckReq: func(t *testing.T, s *mockSearchStore) {
 				t.Helper()
 				assert.Equal(t, 1000, s.lastRepoReq.TokenBudget)
-				assert.Equal(t, 160, s.lastRepoReq.SnippetMaxLen)
+				assert.Equal(t, 320, s.lastRepoReq.SnippetMaxLen)
+				assert.True(t, s.lastRepoReq.GotchasOnly)
 			},
 		},
 		{

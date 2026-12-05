@@ -194,73 +194,62 @@ func TestSearchStore_TokenBudgetCalculation(t *testing.T) {
 }
 
 func TestSearchStore_BuildSearchFromJoin(t *testing.T) {
-	tests := []struct {
-		name        string
-		isRepo      bool
-		userArgIdx  int
-		wantContain []string
-		wantOmit    []string
-	}{
-		{
-			name:       "repo search without user filters by repoId $1 and owner null",
-			isRepo:     true,
-			userArgIdx: 0,
-			wantContain: []string{
-				`d2."repositoryId" = $1`,
-				`d2."ownerUserId" IS NULL`,
-				`JOIN "Repository" ON "Document"."repositoryId" = "Repository"."id"`,
-			},
-			wantOmit: []string{`d2."ownerUserId" = $`},
-		},
-		{
-			name:       "repo search with user filters by repoId $1 and owner $2",
-			isRepo:     true,
-			userArgIdx: 2,
-			wantContain: []string{
-				`d2."repositoryId" = $1`,
-				`(d2."ownerUserId" IS NULL OR d2."ownerUserId" = $2)`,
-				`JOIN "Repository" ON "Document"."repositoryId" = "Repository"."id"`,
-			},
-			wantOmit: []string{},
-		},
-		{
-			name:       "global search without user filters by owner null without repoId constraint",
-			isRepo:     false,
-			userArgIdx: 0,
-			wantContain: []string{
-				`d2."ownerUserId" IS NULL`,
-				`JOIN "Repository" ON "Document"."repositoryId" = "Repository"."id"`,
-			},
-			wantOmit: []string{`d2."repositoryId" = $1`, `d2."ownerUserId" = $`},
-		},
-		{
-			name:       "global search with user filters by owner $1 without repoId constraint",
-			isRepo:     false,
-			userArgIdx: 1,
-			wantContain: []string{
-				`(d2."ownerUserId" IS NULL OR d2."ownerUserId" = $1)`,
-				`JOIN "Repository" ON "Document"."repositoryId" = "Repository"."id"`,
-			},
-			wantOmit: []string{`d2."repositoryId" = $1`},
-		},
-	}
+	sql := buildSearchFromJoin()
+	assert.Contains(t, sql, `JOIN "Document" ON (`)
+	assert.Contains(t, sql, `"DocumentChunk"."documentId" = "Document"."id"`)
+	assert.Contains(t, sql, `"DocumentChunk"."contentId" IS NOT NULL AND "DocumentChunk"."contentId" = "Document"."contentId"`)
+	assert.Contains(t, sql, `JOIN "Repository" ON "Document"."repositoryId" = "Repository"."id"`)
+	assert.NotContains(t, sql, `LIMIT 1`, "direct CAS OR-join must not collapse shared contentId to arbitrary single doc")
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var sql string
-			if tt.isRepo {
-				sql = buildRepoSearchFromJoin(tt.userArgIdx)
-			} else {
-				sql = buildGlobalSearchFromJoin(tt.userArgIdx)
-			}
-			for _, c := range tt.wantContain {
-				assert.Contains(t, sql, c)
-			}
-			for _, o := range tt.wantOmit {
-				assert.NotContains(t, sql, o)
-			}
-		})
-	}
+func TestSearchStore_GotchasOnlyFiltersAndSnippets(t *testing.T) {
+	t.Run("appendTypeAndGotchaFilters keeps structural content types orthogonal", func(t *testing.T) {
+		filters, args, nextIdx := appendTypeAndGotchaFilters(
+			[]string{`"Document"."repositoryId" = $1`},
+			[]any{"repo-1"},
+			2,
+			SearchChunksRequest{
+				ContentTypes: []string{"warning"},
+				GotchasOnly:  true,
+			},
+		)
+		assert.Equal(t, 2, nextIdx)
+		assert.Len(t, args, 1)
+		joined := strings.Join(filters, " AND ")
+		assert.NotContains(t, joined, `"DocumentChunk"."contentType" = ANY($`)
+		assert.Contains(t, joined, `"DocumentChunk"."content" ILIKE '%[!WARNING]%'`)
+		assert.Contains(t, joined, `"DocumentChunk"."content" ILIKE '%[!CAUTION]%'`)
+		assert.Contains(t, joined, `"DocumentChunk"."content" ILIKE '%:::warning%'`)
+		assert.Contains(t, joined, `"DocumentChunk"."contentType" = 'warning'`)
+	})
+
+	t.Run("resolveChunkSnippetLen defaults to 320 for GotchasOnly and 100 otherwise", func(t *testing.T) {
+		assert.Equal(t, 100, resolveChunkSnippetLen(SearchChunksRequest{}))
+		assert.Equal(t, 320, resolveChunkSnippetLen(SearchChunksRequest{GotchasOnly: true}))
+		assert.Equal(t, 280, resolveChunkSnippetLen(SearchChunksRequest{GotchasOnly: true, SnippetMaxLen: 280}))
+	})
+
+	t.Run("extractHitSnippet anchors on non-fenced admonition for GotchasOnly", func(t *testing.T) {
+		body := strings.Repeat("Intro text about runtime options. ", 18) +
+			"\n\n```md\n> [!WARNING]\n> Fake fenced alert.\n```\n\n" +
+			"> [!WARNING]\n> Real runtime pitfall: never block inside async poll.\n\n" +
+			strings.Repeat("More notes. ", 15)
+		got := extractHitSnippet(true, body, "runtime", 320)
+		assert.Contains(t, got, "[!WARNING]")
+		assert.Contains(t, got, "Real runtime pitfall: never block inside async poll")
+		assert.NotContains(t, got, "Fake fenced alert")
+	})
+
+	t.Run("chunkPassesGotchaGate rejects fenced warning examples", func(t *testing.T) {
+		title := "Markdown Formatting"
+		heading := "Callout Examples"
+		fencedOnly := "Write warnings like this:\n\n```markdown\n> [!WARNING]\n> Example inside fence.\n```"
+		assert.False(t, chunkPassesGotchaGate(true, &title, "docs/markdown.md", &heading, nil, fencedOnly))
+		assert.True(t, chunkPassesGotchaGate(false, &title, "docs/markdown.md", &heading, nil, fencedOnly))
+
+		realBody := "Runtime rule:\n\n> [!CAUTION]\n> Never mutate shared slice."
+		assert.True(t, chunkPassesGotchaGate(true, &title, "docs/runtime.md", &heading, nil, realBody))
+	})
 }
 
 func TestSearchStore_FallbackSignals(t *testing.T) {
@@ -348,22 +337,24 @@ func TestBuildTsQuery_CJKScriptCoverage(t *testing.T) {
 }
 
 func TestSearchExactConceptStage0(t *testing.T) {
-	t.Run("Stage 0 SQL structure enforces exact TutorialConceptNode match and repository boundary", func(t *testing.T) {
-		repoJoin := buildRepoSearchFromJoin(0)
+	t.Run("Stage 0 SQL structure enforces exact TutorialConceptNode match with headingPath fallback and repository boundary", func(t *testing.T) {
+		joinSQL := buildSearchFromJoin()
 		baseFilters := []string{`"Document"."repositoryId" = $1`, `"Document"."status" = 'PROCESSED'`}
-		repoSQL := buildStage0ConceptSQL(repoJoin, baseFilters, 2, 3, 4)
+		repoSQL := buildStage0ConceptSQL(joinSQL, baseFilters, 2, 3, 4)
 
-		assert.Contains(t, repoSQL, `JOIN "TutorialConceptNode" ON "TutorialConceptNode"."chunkId" = "DocumentChunk"."id"`)
-		assert.Contains(t, repoSQL, `"TutorialConceptNode"."repositoryId" = "Repository"."id"`)
+		assert.Contains(t, repoSQL, `JOIN "TutorialConceptNode" ON "TutorialConceptNode"."repositoryId" = "Repository"."id"`)
+		assert.Contains(t, repoSQL, `"TutorialConceptNode"."chunkId" = "DocumentChunk"."id"`)
+		assert.Contains(t, repoSQL, `"TutorialConceptNode"."documentId" = "Document"."id"`)
+		assert.Contains(t, repoSQL, `"DocumentChunk"."headingPath" = "TutorialConceptNode"."headingPath"`)
 		assert.Contains(t, repoSQL, `"TutorialConceptNode"."conceptName" ILIKE $2`)
 		assert.Contains(t, repoSQL, `"TutorialConceptNode"."slug" = $3`)
 		assert.Contains(t, repoSQL, `LIMIT $4`)
 
-		globalJoin := buildGlobalSearchFromJoin(0)
 		globalFilters := []string{`"Document"."status" = 'PROCESSED'`, `"Repository"."isPublic" = true`}
-		globalSQL := buildGlobalStage0ConceptSQL(globalJoin, globalFilters, 1, 2, 3)
+		globalSQL := buildGlobalStage0ConceptSQL(joinSQL, globalFilters, 1, 2, 3)
 
-		assert.Contains(t, globalSQL, `JOIN "TutorialConceptNode" ON "TutorialConceptNode"."chunkId" = "DocumentChunk"."id"`)
+		assert.Contains(t, globalSQL, `"TutorialConceptNode"."chunkId" = "DocumentChunk"."id"`)
+		assert.Contains(t, globalSQL, `"TutorialConceptNode"."documentId" = "Document"."id"`)
 		assert.Contains(t, globalSQL, `"TutorialConceptNode"."repositoryId" = "Repository"."id"`)
 		assert.Contains(t, globalSQL, `"TutorialConceptNode"."conceptName" ILIKE $1`)
 		assert.Contains(t, globalSQL, `"TutorialConceptNode"."slug" = $2`)

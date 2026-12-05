@@ -1,6 +1,7 @@
 package pipelineb
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -446,4 +447,77 @@ func TestRenderSkeletonRegression(t *testing.T) {
 		"  cmd/tool | files:1 | loc:150 | hot:1 | .go×1\n" +
 		"  cmp | files:3 | loc:780 | hot:12 | .go×3\n"
 	assert.Equal(t, want, RenderSkeleton(root))
+}
+
+func TestRenderThematicSkeleton_WorkspaceProportional(t *testing.T) {
+	mkWorkspaceFiles := func(withExports bool) []FileMap {
+		var files []FileMap
+		for i := 0; i < 6; i++ {
+			files = append(files, FileMap{Path: fmt.Sprintf("docs/guide-%d.md", i), LOC: 800, IsDoc: true})
+		}
+		for i := 0; i < 4; i++ {
+			files = append(files, FileMap{Path: fmt.Sprintf("third_party/vend-%d.rs", i), LOC: 40})
+		}
+		files = append(files,
+			FileMap{Path: "codex-rs/core/Cargo.toml", LOC: 20, IsConfig: true},
+			FileMap{Path: "codex-rs/tui/Cargo.toml", LOC: 20, IsConfig: true},
+			FileMap{Path: "codex-rs/execpolicy/Cargo.toml", LOC: 20, IsConfig: true},
+		)
+		addCrate := func(prefix string, count, loc, hot int) {
+			for i := 0; i < count; i++ {
+				fm := FileMap{Path: fmt.Sprintf("%s/src/mod_%02d.rs", prefix, i), LOC: loc}
+				if withExports {
+					fm.Exports = []string{fmt.Sprintf("Sym_%s_%d", filepath.Base(prefix), i)}
+					fm.Hotness = hot
+				}
+				files = append(files, fm)
+			}
+		}
+		addCrate("codex-rs/core", 20, 400, 30)
+		addCrate("codex-rs/tui", 8, 250, 15)
+		addCrate("codex-rs/execpolicy", 4, 200, 10)
+		return files
+	}
+
+	tests := []struct {
+		name        string
+		withExports bool
+		budget      int
+	}{
+		{name: "AST 稀疏工作区按生产 LOC 与核心度比例分配而非 docs/third_party 平分", withExports: false, budget: 20},
+		{name: "AST 丰富工作区符号索引按子系统比例分配避免单 crate 垄断", withExports: true, budget: 16},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := BuildRepoTree(mkWorkspaceFiles(tt.withExports), "codex")
+			out := RenderThematicSkeleton(root, tt.budget)
+
+			require.True(t, strings.HasPrefix(out, RenderSkeleton(root)))
+			assert.Contains(t, out, "工作区子系统分布")
+			assert.Contains(t, out, "codex-rs/core")
+			assert.Contains(t, out, "codex-rs/tui")
+			assert.Contains(t, out, "codex-rs/execpolicy")
+
+			if !tt.withExports {
+				off := strings.Index(out, "代表性文件清单")
+				require.GreaterOrEqual(t, off, 0)
+				section := out[off:]
+				coreHits := strings.Count(section, "codex-rs/core/")
+				tuiHits := strings.Count(section, "codex-rs/tui/")
+				docHits := strings.Count(section, "docs/")
+				tpHits := strings.Count(section, "third_party/")
+				assert.Greater(t, coreHits, tuiHits, "高产代码子系统 core 应获得多于 tui 的配额")
+				assert.Greater(t, coreHits, tpHits, "core 应显著多于 third_party")
+				assert.LessOrEqual(t, docHits, 2, "docs 不得与 Rust workspace crates 均分槽位")
+			} else {
+				off := strings.Index(out, "定向符号索引")
+				require.GreaterOrEqual(t, off, 0)
+				section := out[off:]
+				assert.Greater(t, strings.Count(section, "codex-rs/core/"), 0)
+				assert.Greater(t, strings.Count(section, "codex-rs/tui/"), 0)
+				assert.Greater(t, strings.Count(section, "codex-rs/execpolicy/"), 0)
+			}
+		})
+	}
 }

@@ -94,7 +94,14 @@ async function runGetConceptDetails(args: ConceptDetailsArgs, runtime: RepoRunti
 
     if (isWebDocRepository(ctx.repository)) {
       const profile = (ctx.repository.repoProfile && typeof ctx.repository.repoProfile === 'object' ? ctx.repository.repoProfile : {}) as Record<string, unknown>;
-      const liveUrl = resolveDocLiveUrl(ctx.repository.navTree, docPath, (profile.originalUrl as string) || null);
+      const effectiveNavTree = await resolveEffectiveNavTree(ctx.repository.id, {
+        owner: ctx.repository.owner,
+        repo: ctx.repository.repo,
+        fallbackNavTree: ctx.repository.navTree,
+      });
+      const liveUrl =
+        resolveDocLiveUrl(effectiveNavTree, docPath, null) ||
+        resolveDocLiveUrl(ctx.repository.navTree, docPath, (profile.originalUrl as string) || null);
       if (liveUrl) {
         outputText += `- 原站链接 (Live URL): ${liveUrl}\n`;
       }

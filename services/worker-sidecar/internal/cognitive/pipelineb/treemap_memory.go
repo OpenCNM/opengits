@@ -549,36 +549,12 @@ func BuildRepoMapFromTree(
 		m.Anchors = cognitive.ExtractSubFileAnchors(codeCandidates, docCandidates, allNodes, fileReader, defs, patterns)
 	}
 
-	extractedByPath := make(map[string]FileMap, len(extracted))
-	for _, fm := range extracted {
-		extractedByPath[fm.Path] = fm
-	}
-	for i := range fullTreeFiles {
-		if fm, ok := extractedByPath[fullTreeFiles[i].Path]; ok {
-			fullTreeFiles[i].Exports = fm.Exports
-			fullTreeFiles[i].TopSymbols = fm.TopSymbols
-			fullTreeFiles[i].Imports = fm.Imports
-			fullTreeFiles[i].Hotness = fm.Hotness
-			fullTreeFiles[i].Layer = fm.Layer
-			fullTreeFiles[i].LOC = fm.LOC
-		}
-	}
+	mergeExtractedIntoFullTree(fullTreeFiles, extracted)
 
 	m.Tree = BuildRepoTree(fullTreeFiles, m.RepoName)
 	m.EstTokens = mdpat.EstimateTokens(RenderMap(m))
 
 	return m, nil
-}
-
-func topSegmentScoped(p, scope string) string {
-	p = strings.TrimPrefix(filepath.ToSlash(p), "/")
-	if scope != "" {
-		p = strings.TrimPrefix(p, strings.Trim(filepath.ToSlash(scope), "/")+"/")
-	}
-	if idx := strings.Index(p, "/"); idx > 0 {
-		return p[:idx]
-	}
-	return "(root)"
 }
 
 func spreadSelectTreeEntries(
@@ -592,71 +568,29 @@ func spreadSelectTreeEntries(
 	if len(prefixScope) > 0 {
 		scope = strings.Trim(filepath.ToSlash(prefixScope[0]), "/ ")
 	}
-
-	byTop := map[string][]client.GitTreeEntry{}
-	var order []string
-	for _, e := range entries {
-		rel := strings.TrimPrefix(filepath.ToSlash(e.Path), "/")
-		top := topSegmentScoped(rel, scope)
-		if _, ok := byTop[top]; !ok {
-			byTop[top] = nil
-			order = append(order, top)
-		}
-		byTop[top] = append(byTop[top], e)
-	}
-
-	out := make([]client.GitTreeEntry, 0, cap)
-	seen := map[string]bool{}
-
-	for _, e := range entries {
-		rel := strings.TrimPrefix(filepath.ToSlash(e.Path), "/")
-		if _, ok := coreFiles[rel]; ok {
-			out = append(out, e)
-			seen[rel] = true
-			if len(out) >= cap {
-				return out
-			}
-		}
-	}
-
-	for _, e := range entries {
-		rel := strings.TrimPrefix(filepath.ToSlash(e.Path), "/")
-		relScoped := rel
-		if scope != "" {
-			relScoped = strings.TrimPrefix(rel, scope+"/")
-		}
-		if !seen[rel] && patterns != nil && patterns.IsDocFile(rel) && strings.Count(relScoped, "/") == 0 {
-			out = append(out, e)
-			seen[rel] = true
-			if len(out) >= cap {
-				return out
-			}
-		}
-	}
-
-	idx := 0
-	for len(out) < cap {
-		progressed := false
-		for _, top := range order {
-			list := byTop[top]
-			if idx < len(list) {
-				candidate := list[idx]
-				rel := strings.TrimPrefix(filepath.ToSlash(candidate.Path), "/")
-				if !seen[rel] {
-					out = append(out, candidate)
-					seen[rel] = true
-					progressed = true
-					if len(out) >= cap {
-						return out
-					}
+	return roundRobinSpreadSelect(
+		entries,
+		cap,
+		scope,
+		func(e client.GitTreeEntry) string { return e.Path },
+		[]func(client.GitTreeEntry) bool{
+			func(e client.GitTreeEntry) bool {
+				rel := strings.TrimPrefix(filepath.ToSlash(e.Path), "/")
+				_, ok := coreFiles[rel]
+				return ok
+			},
+			func(e client.GitTreeEntry) bool {
+				rel := strings.TrimPrefix(filepath.ToSlash(e.Path), "/")
+				relScoped := rel
+				if scope != "" {
+					relScoped = strings.TrimPrefix(rel, scope+"/")
 				}
-			}
-		}
-		if !progressed {
-			break
-		}
-		idx++
-	}
-
-	return out
+				return patterns != nil && patterns.IsDocFile(rel) && strings.Count(relScoped, "/") == 0
+			},
+		},
+		func(e client.GitTreeEntry) bool {
+			rel := strings.TrimPrefix(filepath.ToSlash(e.Path), "/")
+			return patterns != nil && patterns.IsTestFile(rel)
+		},
+	)
 }

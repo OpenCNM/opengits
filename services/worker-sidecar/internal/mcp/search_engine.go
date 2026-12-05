@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/opengits/worker-sidecar/internal/mdpat"
+	"github.com/opengits/worker-sidecar/internal/ogis"
 	"github.com/opengits/worker-sidecar/internal/platform/storeutil"
 )
 
@@ -364,7 +365,11 @@ func (s *readService) locateSectionsWithLimit(ctx context.Context, p searchParam
 
 		snippet := sc.hit.Snippet
 		if snippet == "" && sc.hit.Content != "" {
-			snippet = buildLocatorSnippet(sc.hit.Content, fallbackKeywords)
+			if p.GotchasOnly {
+				snippet = ogis.ExtractGotchaSnippet(sc.hit.Content, fallbackQuery, p.SnippetMaxLen)
+			} else {
+				snippet = buildLocatorSnippet(sc.hit.Content, fallbackKeywords)
+			}
 		}
 
 		hits = append(hits, LocatorHit{

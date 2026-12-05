@@ -18,7 +18,8 @@ export async function searchBundleDocs(
   limitPerRepo: number = 4,
   totalLimit: number = 10,
   contentTypes?: string[],
-  locale?: string
+  locale?: string,
+  options?: { gotchasOnly?: boolean }
 ): Promise<BundleSearchResult[]> {
   try {
     if (!bundleId || typeof bundleId !== 'string' || !query || typeof query !== 'string' || !query.trim()) {
@@ -69,6 +70,11 @@ export async function searchBundleDocs(
       rrfScore: number;
     }
 
+    const isGotchasMode = Boolean(
+      options?.gotchasOnly || (contentTypes?.length === 1 && contentTypes[0] === 'warning')
+    );
+    const effectiveContentTypes = isGotchasMode ? undefined : contentTypes;
+
     const repoPromises = repositoryIds.map(async (repoId) => {
       try {
         const repoMeta = repoMap.get(repoId)!;
@@ -77,9 +83,12 @@ export async function searchBundleDocs(
           query,
           safeLimitPerRepo * 2,
           undefined,
-          contentTypes,
+          effectiveContentTypes,
           undefined,
-          locale
+          locale,
+          undefined,
+          undefined,
+          isGotchasMode ? { gotchasOnly: true, snippetMaxLen: 320 } : undefined
         );
 
         return docs.map((d, index) => ({

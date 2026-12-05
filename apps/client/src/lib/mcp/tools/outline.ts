@@ -107,7 +107,7 @@ export async function runOutline(
         // Prefer contentId for content-addressed chunks, falling back to documentId for legacy rows.
         where: doc.contentId ? { contentId: doc.contentId } : { documentId: doc.id },
         select: { heading: true, headingPath: true, contentType: true },
-        orderBy: { id: 'asc' },
+        orderBy: [{ order: 'asc' }, { id: 'asc' }],
         take: 100,
       })
       .catch(() => []);

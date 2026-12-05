@@ -109,6 +109,46 @@ func DiscoverSubsystems(sources []SubsystemSource, patterns cognitive.Patterns) 
 	return finalizeSubsystemSpecs(specs, clean)
 }
 
+func SubsystemSourcesFromLeaves(leaves []FileMap) []SubsystemSource {
+	out := make([]SubsystemSource, 0, len(leaves))
+	for i := range leaves {
+		p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(leaves[i].Path)), "/")
+		if p == "" {
+			continue
+		}
+		out = append(out, SubsystemSource{Path: p, LOC: leaves[i].LOC})
+	}
+	return out
+}
+
+// Identify repositories organized into workspace crates/packages (Cargo/npm/Go/Python manifests or package anchors)
+// so small flat repos keep exact unweighted skeleton compatibility.
+func HasWorkspaceSubsystems(leaves []FileMap) bool {
+	manifests := 0
+	anchorDirs := make(map[string]bool)
+	for i := range leaves {
+		p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(leaves[i].Path)), "/")
+		if p == "" {
+			continue
+		}
+		segs := strings.Split(p, "/")
+		depth := len(segs) - 1
+		if depth >= 1 && depth <= 2 && isMonorepoManifestBasename(segs[depth]) && !isAuxiliaryDirName(segs[depth-1]) {
+			manifests++
+			if manifests >= 2 {
+				return true
+			}
+		}
+		if len(segs) >= 3 && isNaturalPackageAnchor(segs[0]) && !strings.Contains(segs[1], ".") && !isAuxiliaryDirName(segs[1]) {
+			anchorDirs[segs[0]+"/"+segs[1]] = true
+			if len(anchorDirs) >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func SubsystemSourcesFromTreeEntries(entries []client.GitTreeEntry) []SubsystemSource {
 	out := make([]SubsystemSource, 0, len(entries))
 	for _, e := range entries {

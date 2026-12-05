@@ -115,10 +115,11 @@ func BuildScopedRepoMap(root, repoName, prefixScope string, defs *rsg.LanguageDe
 	}
 	fullTreeFiles := make([]FileMap, 0, len(all))
 	for _, f := range all {
+		isManifest := isMainConfigFile(strings.ToLower(filepath.Base(f.rel)))
 		fullTreeFiles = append(fullTreeFiles, FileMap{
 			Path: f.rel, LOC: int(f.size)/32 + 1,
 			IsDoc: patterns.IsDocFile(f.rel), IsTest: patterns.IsTestFile(f.rel),
-			IsConfig: patterns.IsConfigFile(f.rel),
+			IsConfig: patterns.IsConfigFile(f.rel) || isManifest,
 		})
 	}
 	files := all
@@ -134,12 +135,11 @@ func BuildScopedRepoMap(root, repoName, prefixScope string, defs *rsg.LanguageDe
 		if err != nil {
 			continue
 		}
+		isManifest := isMainConfigFile(strings.ToLower(filepath.Base(f.rel)))
 		fm := FileMap{
 			Path: f.rel, LOC: strings.Count(content, "\n") + 1,
 			IsDoc: patterns.IsDocFile(f.rel), IsTest: patterns.IsTestFile(f.rel),
-		}
-		if patterns.IsConfigFile(f.rel) {
-			fm.IsConfig = true
+			IsConfig: patterns.IsConfigFile(f.rel) || isManifest,
 		}
 		if defs != nil {
 			ext := defs.ExtractFileAst(content, f.rel)
@@ -231,6 +231,7 @@ func BuildScopedRepoMap(root, repoName, prefixScope string, defs *rsg.LanguageDe
 		m.Anchors = cognitive.ExtractSubFileAnchors(codeCandidates, docCandidates, allNodes, fileReader, defs, patterns)
 	}
 
+	mergeExtractedIntoFullTree(fullTreeFiles, extracted)
 	m.EstTokens = mdpat.EstimateTokens(RenderMap(m))
 	m.Tree = BuildRepoTree(fullTreeFiles, m.RepoName)
 	if !m.Truncated {
@@ -239,49 +240,134 @@ func BuildScopedRepoMap(root, repoName, prefixScope string, defs *rsg.LanguageDe
 	return m, nil
 }
 
-func spreadSelect(files []walkedFile, cap int, patterns cognitive.Patterns) []walkedFile {
-	byTop := map[string][]walkedFile{}
-	var order []string
-	for _, f := range files {
-		top := topSegment(f.rel)
-		if _, ok := byTop[top]; !ok {
-			byTop[top] = nil
-			order = append(order, top)
-		}
-		byTop[top] = append(byTop[top], f)
+// Preserve AST signals extracted from sampled files across the full directory tree so persisted treemaps stay AST-backed.
+func mergeExtractedIntoFullTree(fullTreeFiles, extracted []FileMap) {
+	if len(fullTreeFiles) == 0 || len(extracted) == 0 {
+		return
 	}
-	out := make([]walkedFile, 0, cap)
-	seen := map[string]bool{}
-	for _, f := range files {
-		if patterns.IsDocFile(f.rel) && strings.Count(f.rel, "/") == 0 {
-			out = append(out, f)
-			seen[f.rel] = true
+	extractedByPath := make(map[string]FileMap, len(extracted))
+	for _, fm := range extracted {
+		extractedByPath[fm.Path] = fm
+	}
+	for i := range fullTreeFiles {
+		if fm, ok := extractedByPath[fullTreeFiles[i].Path]; ok {
+			fullTreeFiles[i].Exports = fm.Exports
+			fullTreeFiles[i].TopSymbols = fm.TopSymbols
+			fullTreeFiles[i].Imports = fm.Imports
+			fullTreeFiles[i].Hotness = fm.Hotness
+			fullTreeFiles[i].Layer = fm.Layer
+			fullTreeFiles[i].LOC = fm.LOC
+		}
+	}
+}
+
+func spreadSelect(files []walkedFile, cap int, patterns cognitive.Patterns) []walkedFile {
+	return roundRobinSpreadSelect(
+		files,
+		cap,
+		"",
+		func(f walkedFile) string { return f.rel },
+		[]func(walkedFile) bool{
+			func(f walkedFile) bool {
+				return patterns.IsDocFile(f.rel) && strings.Count(f.rel, "/") == 0
+			},
+		},
+		func(f walkedFile) bool { return patterns.IsTestFile(f.rel) },
+	)
+}
+
+func spreadBucketKey(rel, scope string) string {
+	p := strings.TrimPrefix(filepath.ToSlash(rel), "/")
+	if scope != "" {
+		p = strings.TrimPrefix(p, strings.Trim(filepath.ToSlash(scope), "/")+"/")
+	}
+	segs := strings.Split(p, "/")
+	if len(segs) >= 3 && segs[0] != "" && segs[1] != "" {
+		return segs[0] + "/" + segs[1]
+	}
+	if len(segs) >= 2 && segs[0] != "" {
+		return segs[0]
+	}
+	return "(root)"
+}
+
+func roundRobinSpreadSelect[T any](
+	items []T,
+	cap int,
+	scope string,
+	pathFn func(T) string,
+	priorityPhases []func(T) bool,
+	isTestFn func(T) bool,
+) []T {
+	if cap <= 0 || len(items) == 0 {
+		return nil
+	}
+	out := make([]T, 0, min(cap, len(items)))
+	seen := make(map[string]bool, len(items))
+
+	for _, pred := range priorityPhases {
+		for _, item := range items {
+			if pred == nil || !pred(item) {
+				continue
+			}
+			rel := strings.TrimPrefix(filepath.ToSlash(pathFn(item)), "/")
+			if seen[rel] {
+				continue
+			}
+			out = append(out, item)
+			seen[rel] = true
 			if len(out) >= cap {
 				return out
 			}
 		}
 	}
-	idx := 0
-	for len(out) < cap {
+
+	byBucket := make(map[string][]T)
+	testByBucket := make(map[string][]T)
+	var order []string
+	for _, item := range items {
+		rel := strings.TrimPrefix(filepath.ToSlash(pathFn(item)), "/")
+		if seen[rel] {
+			continue
+		}
+		bucket := spreadBucketKey(rel, scope)
+		if _, ok := byBucket[bucket]; !ok {
+			byBucket[bucket] = nil
+			order = append(order, bucket)
+		}
+		if isTestFn != nil && isTestFn(item) {
+			testByBucket[bucket] = append(testByBucket[bucket], item)
+		} else {
+			byBucket[bucket] = append(byBucket[bucket], item)
+		}
+	}
+	for _, bucket := range order {
+		if tests := testByBucket[bucket]; len(tests) > 0 {
+			byBucket[bucket] = append(byBucket[bucket], tests...)
+		}
+	}
+
+	for idx := 0; len(out) < cap; idx++ {
 		progressed := false
-		for _, top := range order {
-			list := byTop[top]
-			if idx < len(list) {
-				candidate := list[idx]
-				if !seen[candidate.rel] {
-					out = append(out, candidate)
-					seen[candidate.rel] = true
-					progressed = true
-					if len(out) >= cap {
-						return out
-					}
+		for _, bucket := range order {
+			list := byBucket[bucket]
+			if idx >= len(list) {
+				continue
+			}
+			candidate := list[idx]
+			rel := strings.TrimPrefix(filepath.ToSlash(pathFn(candidate)), "/")
+			if !seen[rel] {
+				out = append(out, candidate)
+				seen[rel] = true
+				progressed = true
+				if len(out) >= cap {
+					return out
 				}
 			}
 		}
 		if !progressed {
 			break
 		}
-		idx++
 	}
 	return out
 }

@@ -42,6 +42,7 @@ type fakeRepoQuerier struct {
 	defaultBranchHits int
 	branchEditionHits int
 	editionHits       int
+	outlinesByRepo    []db.MCPListActiveOutlinesByRepoIDsRow
 }
 
 func newFakeRepoQuerier(t *testing.T, repos ...repoFixture) *fakeRepoQuerier {
@@ -192,6 +193,23 @@ func (f *fakeRepoQuerier) MCPHasPrivateDocs(_ context.Context, _ db.MCPHasPrivat
 	return 0, pgx.ErrNoRows
 }
 
+func (f *fakeRepoQuerier) MCPListActiveOutlinesByRepoIDs(_ context.Context, repositoryids []string) ([]db.MCPListActiveOutlinesByRepoIDsRow, error) {
+	if len(repositoryids) == 0 || len(f.outlinesByRepo) == 0 {
+		return nil, nil
+	}
+	allowed := make(map[string]bool, len(repositoryids))
+	for _, id := range repositoryids {
+		allowed[id] = true
+	}
+	var out []db.MCPListActiveOutlinesByRepoIDsRow
+	for _, row := range f.outlinesByRepo {
+		if allowed[row.RepositoryId] {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
 type pgxRepoBackedFakeStore struct {
 	*readFakeStore
 	pgx *pgxStore
@@ -224,7 +242,7 @@ func newPgxRepoTestStore(t *testing.T, q *fakeRepoQuerier) *pgxStore {
 	return &pgxStore{querier: q}
 }
 
-func newPgxBackedReadServer(t *testing.T, q *fakeRepoQuerier) *httptest.Server {
+func newPgxBackedReadServerWithServer(t *testing.T, q *fakeRepoQuerier) (*httptest.Server, *server, *pgxRepoBackedFakeStore) {
 	t.Helper()
 	pgStore := newPgxRepoTestStore(t, q)
 	base := newReadFakeStore()
@@ -248,6 +266,12 @@ func newPgxBackedReadServer(t *testing.T, q *fakeRepoQuerier) *httptest.Server {
 	srv := newServer(cfg, wrapped)
 	ts := httptest.NewServer(srv.routes(http.HandlerFunc(srv.handleRoot)))
 	t.Cleanup(ts.Close)
+	return ts, srv, wrapped
+}
+
+func newPgxBackedReadServer(t *testing.T, q *fakeRepoQuerier) *httptest.Server {
+	t.Helper()
+	ts, _, _ := newPgxBackedReadServerWithServer(t, q)
 	return ts
 }
 
@@ -325,7 +349,7 @@ func TestPgxStore_ResolveSingleRepo_NonMainAndSingleEdition(t *testing.T) {
 			wantFallbackCalled: true,
 		},
 		{
-			name: "unknown requested edition falls back to canonical dev Free Queue edition",
+			name: "unknown requested edition fails closed with ErrEditionNotFound instead of falling back",
 			fixtures: []repoFixture{
 				{
 					id: "repo-dev-fq", owner: "anomalyco", repo: "rune",
@@ -336,11 +360,8 @@ func TestPgxStore_ResolveSingleRepo_NonMainAndSingleEdition(t *testing.T) {
 			repo:               "rune",
 			defaultBranch:      "main",
 			edition:            "ed_nonexistent",
-			wantID:             "repo-dev-fq",
-			wantBranch:         "dev",
-			wantEdition:        "ed_fq_1234",
-			wantTargetLabel:    "dev",
-			wantFallbackCalled: true,
+			wantErrSubstr:      ErrEditionNotFound.Error(),
+			wantFallbackCalled: false,
 		},
 		{
 			name: "explicit Free Queue edition on dev branch resolves directly without fallback",
@@ -823,4 +844,81 @@ func TestPgxStore_LoadLatestSemanticGraph(t *testing.T) {
 			assert.Nil(t, art)
 		})
 	}
+}
+
+func TestDispatchEditionCacheKeyAndFailClosedTypo(t *testing.T) {
+	now := time.Now().UTC()
+	fq := newFakeRepoQuerier(t, repoFixture{
+		id: "repo-fq-only", owner: "openai", repo: "codex",
+		branch: "main", edition: "ed_fq_1234", mcpStatus: "ACTIVE", category: "CLI", isPublic: true, updatedAt: now,
+	})
+	fq.docsByRepoID["repo-fq-only"] = []db.MCPListRepoDocumentsRow{
+		{ID: "doc-1", Path: "01-sandbox.md", Title: pgtype.Text{String: "Sandbox Architecture", Valid: true}},
+	}
+
+	ts, srv, _ := newPgxBackedReadServerWithServer(t, fq)
+
+	resp1, body1 := callRead(t, ts, "/api/mcp/openai/codex", "browse", `{}`)
+	defer resp1.Body.Close()
+	require.Equal(t, http.StatusOK, resp1.StatusCode)
+	text1, isErr1 := parseResultText(t, body1)
+	require.False(t, isErr1)
+	assert.Contains(t, text1, "Sandbox Architecture")
+
+	projEmpty, hitEmpty := srv.projectionStore.Get("openai", "codex", "")
+	require.True(t, hitEmpty, "omitted edition request must warm empty-edition projection alias")
+	assert.Equal(t, "ed_fq_1234", projEmpty.Edition)
+	projExact, hitExact := srv.projectionStore.Get("openai", "codex", "ed_fq_1234")
+	require.True(t, hitExact, "canonical ed_fq_ projection must also be cached")
+	assert.Equal(t, projEmpty.RepoID, projExact.RepoID)
+
+	prevHits := fq.branchEditionHits
+	resp2, body2 := callRead(t, ts, "/api/mcp/openai/codex", "browse", `{}`)
+	defer resp2.Body.Close()
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	text2, isErr2 := parseResultText(t, body2)
+	require.False(t, isErr2)
+	assert.Contains(t, text2, "Sandbox Architecture")
+	assert.Equal(t, prevHits, fq.branchEditionHits, "second request omitting ?edition= must hit ProjectionStore fast track without DB queries")
+
+	respTypo, bodyTypo := callRead(t, ts, "/api/mcp/openai/codex?edition=typo_ed", "browse", `{}`)
+	defer respTypo.Body.Close()
+	assert.Equal(t, http.StatusNotFound, respTypo.StatusCode)
+	errMsg, _ := parseResultText(t, bodyTypo)
+	assert.Equal(t, `Edition "typo_ed" not found for openai/codex`, errMsg)
+}
+
+func TestPgxStore_ListActiveOutlinesByRepoIDs(t *testing.T) {
+	fq := newFakeRepoQuerier(t)
+	fq.outlinesByRepo = []db.MCPListActiveOutlinesByRepoIDsRow{
+		{
+			RepositoryId: "r-parts", OutlineID: "ol-1", OutlineMode: "hybrid", OutlineVersion: 2,
+			ChapterID: "ch-1", PartID: pgtype.Text{String: "p-1", Valid: true}, PartTitle: pgtype.Text{String: "Part One", Valid: true}, PartOrder: pgtype.Int4{Int32: 1, Valid: true},
+			ChapterTitle: "Intro", ChapterSummary: pgtype.Text{String: "Intro sum", Valid: true}, ChapterOrder: 1,
+			NodeID: pgtype.Text{String: "n-1", Valid: true}, NodeTitle: pgtype.Text{String: "Intro", Valid: true}, DocPath: pgtype.Text{String: "01.md", Valid: true},
+		},
+		{
+			RepositoryId: "r-parts", OutlineID: "ol-1", OutlineMode: "hybrid", OutlineVersion: 2,
+			ChapterID: "ch-2", PartID: pgtype.Text{String: "p-1", Valid: true}, PartTitle: pgtype.Text{String: "Part One", Valid: true}, PartOrder: pgtype.Int4{Int32: 1, Valid: true},
+			ChapterTitle: "Engine", ChapterSummary: pgtype.Text{String: "Engine sum", Valid: true}, ChapterOrder: 2,
+			NodeID: pgtype.Text{String: "n-2a", Valid: true}, NodeTitle: pgtype.Text{String: "Loop", Valid: true}, DocPath: pgtype.Text{String: "02a.md", Valid: true},
+		},
+		{
+			RepositoryId: "r-parts", OutlineID: "ol-1", OutlineMode: "hybrid", OutlineVersion: 2,
+			ChapterID: "ch-2", PartID: pgtype.Text{String: "p-1", Valid: true}, PartTitle: pgtype.Text{String: "Part One", Valid: true}, PartOrder: pgtype.Int4{Int32: 1, Valid: true},
+			ChapterTitle: "Engine", ChapterSummary: pgtype.Text{String: "Engine sum", Valid: true}, ChapterOrder: 2,
+			NodeID: pgtype.Text{String: "n-2b", Valid: true}, NodeTitle: pgtype.Text{String: "Queue", Valid: true}, DocPath: pgtype.Text{String: "02b.md", Valid: true},
+		},
+	}
+
+	store := newPgxRepoTestStore(t, fq)
+	got, err := store.ListActiveOutlinesByRepoIDs(context.Background(), []string{"r-parts", "r-missing"})
+	require.NoError(t, err)
+	require.Contains(t, got, "r-parts")
+	assert.NotContains(t, got, "r-missing")
+
+	chs := extractTeachingChapters(got["r-parts"].NavTree)
+	require.Len(t, chs, 2)
+	assert.Equal(t, chapterLite{Title: "Intro", Summary: "Intro sum"}, chs[0])
+	assert.Equal(t, chapterLite{Title: "Engine", Summary: "Engine sum"}, chs[1])
 }

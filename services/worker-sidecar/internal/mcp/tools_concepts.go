@@ -390,6 +390,7 @@ func (s *readService) runConceptDetails(ctx context.Context, repo RepoRow, userI
 				_ = json.Unmarshal(repo.RepoProfile, &profile)
 			}
 			originalURL, _ := profile["originalUrl"].(string)
+			s.hydrateNavTreeFromOutline(ctx, &repo, false)
 			if liveURL := resolveDocLiveURL(repo.NavTree, docPath, originalURL); liveURL != "" {
 				b.WriteString("- 原站链接 (Live URL): " + liveURL + "\n")
 			}

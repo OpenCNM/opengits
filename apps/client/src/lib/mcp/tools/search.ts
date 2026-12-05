@@ -94,6 +94,7 @@ export async function expandSearchQuery(rawQuery: string): Promise<ExpandedQuery
 interface SearchKindConfig {
   dimension: string;
   contentTypes?: string[];
+  gotchasOnly?: boolean;
   headerPrefix: string;
   supportsSummary: boolean;
   noun: string;
@@ -139,6 +140,7 @@ const SEARCH_KINDS: Record<'docs' | 'architecture' | 'code' | 'gotchas', SearchK
   gotchas: {
     dimension: 'documents',
     contentTypes: undefined,
+    gotchasOnly: true,
     headerPrefix: 'Breaking Changes & Gotchas Locator',
     supportsSummary: false,
     noun: 'breaking changes or migration gotchas',
@@ -221,15 +223,16 @@ async function runSearchToolInner(
       return rerankChunkResults(await searchRepositoryDocs(ctx.repository.id, expandedQuery, 6, effectiveVersion, undefined, token_budget, undefined, query, runtime.userId), query);
     };
 
+    const searchOpts = cfg.gotchasOnly ? { gotchasOnly: true, snippetMaxLen: 320 } : undefined;
     let results: Awaited<ReturnType<typeof searchRepositoryDocs>> = [];
     let locatorHits: LocatorHit[] = [];
     if (locatorMode) {
-      locatorHits = await locateRepositorySections(ctx.repository.id, expandedQuery, 15, effectiveVersion, cfg.contentTypes, undefined, query, runtime.userId);
+      locatorHits = await locateRepositorySections(ctx.repository.id, expandedQuery, 15, effectiveVersion, cfg.contentTypes, undefined, query, runtime.userId, searchOpts);
       if (kind === 'code' && locatorHits.length === 0) {
         locatorHits = (await codeFallback()) as LocatorHit[];
       }
     } else {
-      results = rerankChunkResults(await searchRepositoryDocs(ctx.repository.id, expandedQuery, 6, effectiveVersion, cfg.contentTypes, token_budget, undefined, query, runtime.userId), query);
+      results = rerankChunkResults(await searchRepositoryDocs(ctx.repository.id, expandedQuery, 6, effectiveVersion, cfg.contentTypes, token_budget, undefined, query, runtime.userId, searchOpts), query);
       if (kind === 'code' && results.length > 0) {
         results = await fallbackToUnfilteredCodeResults(results, ctx.repository.id, expandedQuery, effectiveVersion, token_budget, query, runtime.userId);
       }
@@ -336,7 +339,7 @@ async function runSearchToolInner(
     async (ctx) => {
       try {
         const hits = await withTimeout(
-          locateRepositorySections(ctx.repository.id, expandedQuery, 6, ctx.targetVersionLabel, cfg.contentTypes, undefined, query, runtime.userId),
+          locateRepositorySections(ctx.repository.id, expandedQuery, 6, ctx.targetVersionLabel, cfg.contentTypes, undefined, query, runtime.userId, cfg.gotchasOnly ? { gotchasOnly: true, snippetMaxLen: 320 } : undefined),
           MCP_FANOUT_PER_REPO_TIMEOUT_MS,
           [] as LocatorHit[]
         );

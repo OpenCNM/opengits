@@ -222,12 +222,16 @@ func TestSampleOrFallbackCoreFiles(t *testing.T) {
 		{Path: "src/engine.ts", Type: "blob", Size: 600},
 	}
 
+	assert.Greater(t, defaultSamplerTimeout, 5*time.Second, "sampler timeout must exceed 5s gateway budget")
+	assert.LessOrEqual(t, defaultSamplerTimeout, 15*time.Second, "sampler timeout must stay bounded within 15s")
+
 	tests := []struct {
 		name       string
 		sampler    OutlineSampler
 		entries    []client.GitTreeEntry
 		subsystems []SubsystemSpec
 		sreq       SampleRequest
+		ctxTimeout time.Duration
 		want       []string
 		wantMode   string
 	}{
@@ -266,10 +270,11 @@ func TestSampleOrFallbackCoreFiles(t *testing.T) {
 		{
 			name: "ai sampler timeout (deadline exceeded) -> fail-open fallback",
 			sampler: &fakeSamplerImpl{
-				wait: 5 * time.Second,
+				wait: 2 * time.Second,
 			},
-			want:     []string{"README.md", "package.json", "src/index.ts", "src/engine.ts"},
-			wantMode: SamplingStrategyFallback8,
+			ctxTimeout: 30 * time.Millisecond,
+			want:       []string{"README.md", "package.json", "src/index.ts", "src/engine.ts"},
+			wantMode:   SamplingStrategyFallback8,
 		},
 		{
 			name:     "nil sampler -> fail-open fallback",
@@ -346,7 +351,13 @@ func TestSampleOrFallbackCoreFiles(t *testing.T) {
 			if testEntries == nil {
 				testEntries = entries
 			}
-			got, mode := SampleOrFallbackCoreFiles(context.Background(), tt.sampler, testEntries, sreq, patterns, tt.subsystems)
+			ctx := context.Background()
+			if tt.ctxTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.ctxTimeout)
+				defer cancel()
+			}
+			got, mode := SampleOrFallbackCoreFiles(ctx, tt.sampler, testEntries, sreq, patterns, tt.subsystems)
 			assert.Equal(t, tt.wantMode, mode, "采样模式标签必须如实上浮")
 			if tt.want != nil {
 				assert.Equal(t, tt.want, got)

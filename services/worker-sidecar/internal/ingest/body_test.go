@@ -2716,3 +2716,172 @@ func TestBuildSnapshotsFromCustomOutline_PrimaryFilesBeforeCompanions(t *testing
 		"crates/rune-cli/src/helper2.rs",
 	}, snaps[0].Files)
 }
+
+func TestCommitIngest_DeterministicIntentMode(t *testing.T) {
+	tests := []struct {
+		name           string
+		scopePrefix    string
+		customPrompt   string
+		intentMode     string
+		draftOutline   string
+		wantIntentMode string
+		wantFocus      string
+	}{
+		{
+			name:           "defaults to full_repo when neither scope nor prompt nor diagnostics set",
+			wantIntentMode: "full_repo",
+		},
+		{
+			name:           "derives thematic_slice from non-empty customPrompt",
+			customPrompt:   "focus on scheduler state machine",
+			wantIntentMode: "thematic_slice",
+		},
+		{
+			name:           "derives thematic_slice from scopePrefix",
+			scopePrefix:    "packages/core",
+			wantIntentMode: "thematic_slice",
+		},
+		{
+			name:           "preserves explicit intentMode from draft diagnostics",
+			draftOutline:   `{"focusSummary":"分析网络传输层","stats":{"diagnostics":{"intentMode":"thematic_slice"}}}`,
+			wantIntentMode: "thematic_slice",
+			wantFocus:      "分析网络传输层",
+		},
+		{
+			name:           "explicit options full_repo overrides scope heuristic",
+			scopePrefix:    "packages/core",
+			intentMode:     "full_repo",
+			wantIntentMode: "full_repo",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &fakeIngestStore{}
+			jobAPI := &fakeJobAPI{}
+			deps, sha := makeBodyDeps(t, store, jobAPI)
+			plan := ChapterPlan{
+				Chapters: []ChapterInput{{Title: "Ch1", Files: []ChapterFile{{Path: "docs/a.md", ShortTitle: "A"}}}},
+				NavTree:  []*NavNode{{Name: "ch-1", Title: "Ch1", Type: "file", Path: "docs/a.md"}},
+				ScopePrefix: tt.scopePrefix,
+				RawNodes: []GitNode{{Path: "docs/a.md", Type: "blob"}},
+			}
+			envelope := ImportJobEnvelope{
+				Kind:   "repo",
+				UserId: "u1",
+				Options: EnvelopeOptions{
+					IsPublic:     true,
+					CustomPrompt: tt.customPrompt,
+					IntentMode:   tt.intentMode,
+					DraftOutline: json.RawMessage(tt.draftOutline),
+				},
+			}
+			job := JobRow{Id: "job-im", Owner: "o", Repo: "r", Branch: "main"}
+			out, _, _ := commitIngest(context.Background(), deps, job, envelope, sha, plan)
+			assert.Equal(t, ingestDone, out)
+			require.NotNil(t, store.lastRepoParams)
+			var prof map[string]any
+			require.NoError(t, json.Unmarshal(store.lastRepoParams.ProfileJSON, &prof))
+			assert.Equal(t, tt.wantIntentMode, prof["intentMode"])
+			if tt.wantFocus != "" {
+				assert.Equal(t, tt.wantFocus, prof["focusSummary"])
+			}
+		})
+	}
+}
+
+func TestIngestBody_FullTreeSniffBeforeOutlineKeep(t *testing.T) {
+	tests := []struct {
+		name           string
+		docPaths       []string
+		codeCount      int
+		outlineFiles   []map[string]any
+		wantTier       string
+		wantRepoType   string
+		wantIngestMode string
+		wantCodeFiles  int
+		wantDocFiles   int
+	}{
+		{
+			name:         "small doc slice in codebase preserves Tier D and code_only instead of hybrid",
+			docPaths:     []string{"README.md"},
+			codeCount:    20,
+			outlineFiles: []map[string]any{{"path": "README.md", "shortTitle": "Overview"}, {"path": "src/runtime/entry.ts", "shortTitle": "Entry"}},
+			wantTier:     "D",
+			wantRepoType: "codebase",
+			wantIngestMode: "code_only",
+			wantCodeFiles:  22,
+			wantDocFiles:   1,
+		},
+		{
+			name:      "doc-heavy customOutline on 100+ file codebase preserves full-tree DocCodeRatio and code_only",
+			docPaths:  []string{"README.md", "notes/a.md", "notes/b.md", "notes/c.md", "notes/d.md"},
+			codeCount: 100,
+			outlineFiles: []map[string]any{
+				{"path": "README.md", "shortTitle": "Overview"},
+				{"path": "notes/a.md", "shortTitle": "A"},
+				{"path": "notes/b.md", "shortTitle": "B"},
+				{"path": "src/runtime/entry.ts", "shortTitle": "Entry"},
+			},
+			wantTier:       "B",
+			wantRepoType:   "docs",
+			wantIngestMode: "code_only",
+			wantCodeFiles:  102,
+			wantDocFiles:   5,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{
+				"src/runtime/entry.ts":  "import { run } from './runner';\nexport function boot() { return run(); }\n",
+				"src/runtime/runner.ts": "export function run() { return 42; }\n",
+			}
+			for _, d := range tt.docPaths {
+				files[d] = "# Doc\n\nContent.\n"
+			}
+			for i := 0; i < tt.codeCount; i++ {
+				files[fmt.Sprintf("src/pkg/mod_%03d.ts", i)] = fmt.Sprintf("export function fn%d() { return %d; }\n", i, i)
+			}
+
+			store := &fakeIngestStore{}
+			jobAPI := &fakeJobAPI{}
+			deps, sha := makeLadderDeps(t, store, jobAPI, files, true)
+
+			paramsBytes, err := json.Marshal(map[string]any{
+				"kind":   "code",
+				"userId": "u1",
+				"branch": "main",
+				"options": map[string]any{
+					"isPublic": true,
+					"gitSha":   sha,
+					"customOutline": []map[string]any{{
+						"name":  "精选专题",
+						"files": tt.outlineFiles,
+					}},
+				},
+			})
+			require.NoError(t, err)
+
+			out := runIngestBody(context.Background(), loadConfigFromEnv(), deps, JobRow{
+				Id:     "job-full-sniff",
+				Owner:  "o",
+				Repo:   "r",
+				Branch: "main",
+				Params: paramsBytes,
+			})
+			assert.Equal(t, ingestDone, out)
+			require.NotNil(t, store.lastRepoParams)
+
+			var prof map[string]any
+			require.NoError(t, json.Unmarshal(store.lastRepoParams.ProfileJSON, &prof))
+			assert.Equal(t, tt.wantTier, prof["tier"])
+			assert.Equal(t, tt.wantRepoType, prof["repoType"])
+			assert.Equal(t, tt.wantIngestMode, prof["ingestMode"])
+			ratio, ok := prof["docCodeRatio"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, float64(tt.wantCodeFiles), ratio["codeFiles"])
+			assert.Equal(t, float64(tt.wantDocFiles), ratio["docFiles"])
+		})
+	}
+}

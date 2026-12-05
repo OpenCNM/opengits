@@ -8,6 +8,7 @@ import (
 
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
+	"github.com/opengits/worker-sidecar/internal/rsg"
 )
 
 const (
@@ -77,19 +78,11 @@ func detectSpecializedBranch(p string) (bool, string, string) {
 }
 
 func isTestPath(p string) bool {
-	lower := strings.ToLower(filepath.ToSlash(p))
-	base := filepath.Base(lower)
-	return strings.Contains(lower, "/test/") ||
-		strings.Contains(lower, "/tests/") ||
-		strings.HasPrefix(lower, "test/") ||
-		strings.HasPrefix(lower, "tests/") ||
-		strings.HasSuffix(lower, "_test.go") ||
-		strings.HasSuffix(lower, ".test.ts") ||
-		strings.HasSuffix(lower, ".test.js") ||
-		strings.HasSuffix(lower, ".spec.ts") ||
-		strings.HasSuffix(lower, ".spec.js") ||
-		strings.HasSuffix(lower, "_test.py") ||
-		strings.HasPrefix(base, "test_")
+	if rsg.IsTestFile(p) {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(filepath.ToSlash(p)))
+	return strings.HasPrefix(base, "test_")
 }
 
 func isVerificationPath(p string) bool {

@@ -268,38 +268,96 @@ func (s *PgGraphStore) MergeFileSymbols(ctx context.Context, owner, repo, sha st
 	return merged, nil
 }
 
+func normalizeCuratedPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(s, '#'); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	s = strings.TrimPrefix(s, "./")
+	return strings.TrimLeft(s, "/")
+}
+
+// ExtractCuratedPathsFromProfiles unions codeClusters[*].files across ordered repoProfile JSON payloads.
+func ExtractCuratedPathsFromProfiles(profiles [][]byte) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, raw := range profiles {
+		if len(raw) == 0 {
+			continue
+		}
+		var profile struct {
+			CodeClusters []struct {
+				Files []string `json:"files"`
+			} `json:"codeClusters"`
+		}
+		if err := json.Unmarshal(raw, &profile); err != nil {
+			continue
+		}
+		for _, c := range profile.CodeClusters {
+			for _, f := range c.Files {
+				clean := normalizeCuratedPath(f)
+				if clean != "" && !seen[clean] {
+					seen[clean] = true
+					out = append(out, clean)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (s *PgGraphStore) LoadCuratedPaths(ctx context.Context, owner, repo string) ([]string, error) {
+	return s.LoadCuratedPathsForSha(ctx, owner, repo, "")
+}
+
+// LoadCuratedPathsForSha unions curated cluster files across all editions of (owner, repo), prioritizing matching gitSha.
+func (s *PgGraphStore) LoadCuratedPathsForSha(ctx context.Context, owner, repo, gitSha string) ([]string, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil
 	}
-	raw, err := db.New(s.pool).GetRepositoryCuratedProfile(ctx, db.GetRepositoryCuratedProfileParams{
-		Owner: strings.TrimSpace(owner),
-		Repo:  strings.TrimSpace(repo),
+	rows, err := db.New(s.pool).GetRepositoryCuratedProfiles(ctx, db.GetRepositoryCuratedProfilesParams{
+		Owner:  strings.TrimSpace(owner),
+		Repo:   strings.TrimSpace(repo),
+		GitSha: strings.TrimSpace(gitSha),
 	})
-	if errors.Is(err, pgx.ErrNoRows) || len(raw) == 0 {
+	if errors.Is(err, pgx.ErrNoRows) || len(rows) == 0 {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var profile struct {
-		CodeClusters []struct {
-			Files []string `json:"files"`
-		} `json:"codeClusters"`
+	profiles := make([][]byte, 0, len(rows))
+	for _, r := range rows {
+		profiles = append(profiles, r.RepoProfile)
 	}
-	if err := json.Unmarshal(raw, &profile); err != nil {
-		return nil, err
+	return ExtractCuratedPathsFromProfiles(profiles), nil
+}
+
+// WithGraphLock coordinates concurrent multi-edition RSG builds for the same (owner, repo, sha) via PG advisory lock.
+func (s *PgGraphStore) WithGraphLock(ctx context.Context, owner, repo, sha string, fn func() error) error {
+	if fn == nil {
+		return nil
 	}
-	seen := make(map[string]bool)
-	var out []string
-	for _, c := range profile.CodeClusters {
-		for _, f := range c.Files {
-			clean := strings.TrimSpace(f)
-			if clean != "" && !seen[clean] {
-				seen[clean] = true
-				out = append(out, clean)
-			}
-		}
+	if s == nil || s.pool == nil {
+		return fn()
 	}
-	return out, nil
+	o, r, g := normalizeGraphKey(owner, repo, sha)
+	if o == "" || r == "" || g == "" {
+		return fn()
+	}
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+
+	lockKey := "rsg:" + o + "/" + r + "@" + g
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, lockKey); err != nil {
+		return fmt.Errorf("acquire rsg lock: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext($1))`, lockKey)
+	}()
+	return fn()
 }

@@ -68,6 +68,72 @@ export interface TutorialCapabilityManifest {
   };
 }
 
+function defaultManifestBestUsedFor(displayName: string, owner: string, repo: string, isWeb: boolean): string[] {
+  if (isWeb) {
+    return [
+      `Consult official ${displayName} API reference, configuration, and guides`,
+      `Verify accurate usage patterns and official best practices for ${displayName}`,
+      `Search documentation and tutorials for ${displayName}`,
+    ];
+  }
+  return [
+    `Learn ${owner}/${repo} architectural patterns and concepts`,
+    `Reference code examples and API usage for ${repo}`,
+    `Understand project structure and key features`,
+  ];
+}
+
+export function isGenericBestUsedFor(
+  items: string[] | null | undefined,
+  displayName: string,
+  owner: string,
+  repo: string,
+  isWeb: boolean
+): boolean {
+  if (!items || items.length === 0) return true;
+  const trimmed = items.map((s) => s.trim());
+  const enTmpl = defaultManifestBestUsedFor(displayName, owner, repo, isWeb);
+  return trimmed.length === enTmpl.length && trimmed.every((s, idx) => s === enTmpl[idx]);
+}
+
+function resolveManifestBestUsedFor(params: {
+  stored: string[] | null | undefined;
+  displayName: string;
+  owner: string;
+  repo: string;
+  isWeb: boolean;
+  rawProfile: Record<string, unknown>;
+  reviewLlm: unknown;
+  chapters: ChapterCapability[];
+}): string[] {
+  if (!isGenericBestUsedFor(params.stored, params.displayName, params.owner, params.repo, params.isWeb)) {
+    return params.stored!;
+  }
+  const review =
+    params.reviewLlm && typeof params.reviewLlm === 'object' && !Array.isArray(params.reviewLlm)
+      ? (params.reviewLlm as Record<string, unknown>)
+      : {};
+  const focusSummary =
+    (!review.unavailable && typeof review.focusSummary === 'string' && review.focusSummary.trim()) ||
+    (typeof params.rawProfile.focusSummary === 'string' && params.rawProfile.focusSummary.trim()) ||
+    '';
+
+  const projected: string[] = [];
+  if (focusSummary) {
+    projected.push(focusSummary);
+  }
+  for (const ch of params.chapters.slice(0, 3)) {
+    const title = ch.title.trim();
+    if (title && !projected.includes(title)) {
+      projected.push(title);
+    }
+  }
+  if (projected.length > 0) {
+    return projected;
+  }
+  return defaultManifestBestUsedFor(params.displayName, params.owner, params.repo, params.isWeb);
+}
+
 export async function buildCapabilityManifest(
   repositoryId: string,
   opts?: { graphStatsLight?: boolean }
@@ -99,12 +165,16 @@ export async function buildCapabilityManifest(
   const codebaseProfile = profile.codebaseProfile;
 
   const dimensionCountsRaw = await prisma.$queryRaw<Array<{ contentType: string; count: bigint }>>`
-    SELECT "contentType", COUNT(*)::bigint as count
-    FROM "DocumentChunk"
-    JOIN "Document" ON "DocumentChunk"."documentId" = "Document"."id"
-    WHERE "Document"."repositoryId" = ${repositoryId}
-      AND "Document"."ownerUserId" IS NULL
-    GROUP BY "contentType"
+    SELECT dc."contentType", COUNT(*)::bigint as count
+    FROM "DocumentChunk" dc
+    JOIN "Document" d ON (
+      dc."documentId" = d."id"
+      OR (dc."contentId" IS NOT NULL AND dc."contentId" = d."contentId")
+    )
+    WHERE d."repositoryId" = ${repositoryId}
+      AND d."ownerUserId" IS NULL
+      AND d."status" = 'PROCESSED'
+    GROUP BY dc."contentType"
   `;
 
   const contentDimensions = {
@@ -212,19 +282,16 @@ export async function buildCapabilityManifest(
       chapters,
       contentDimensions,
     },
-    bestUsedFor: repo.bestUsedFor && repo.bestUsedFor.length > 0
-      ? repo.bestUsedFor
-      : (isWeb
-          ? [
-              `Consult official ${displayName} API reference, configuration, and guides`,
-              `Verify accurate usage patterns and official best practices for ${displayName}`,
-              `Search documentation and tutorials for ${displayName}`,
-            ]
-          : [
-              `Learn ${repo.owner}/${repo.repo} architectural patterns and concepts`,
-              `Reference code examples and API usage for ${repo.repo}`,
-              `Understand project structure and key features`,
-            ]),
+    bestUsedFor: resolveManifestBestUsedFor({
+      stored: repo.bestUsedFor,
+      displayName,
+      owner: repo.owner,
+      repo: repo.repo,
+      isWeb,
+      rawProfile,
+      reviewLlm: repo.reviewLlm,
+      chapters,
+    }),
     mcpEndpoint: {
       url: `/api/mcp/${repo.owner}/${repo.repo}`,
       availableTools: [...MCP_AVAILABLE_TOOLS],

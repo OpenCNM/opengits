@@ -354,14 +354,31 @@ export async function getRepositoryVersions(owner: string, repo: string): Promis
 
   const chunkVersions = await prisma.documentChunk.findMany({
     where: {
-      document: {
-        repository: {
-          owner: ownerWhere,
-          repo: repoWhere
+      semVerLabel: { not: null },
+      OR: [
+        {
+          document: {
+            repository: {
+              owner: ownerWhere,
+              repo: repoWhere
+            },
+            ownerUserId: null
+          }
         },
-        ownerUserId: null
-      },
-      semVerLabel: { not: null }
+        {
+          contentRef: {
+            documents: {
+              some: {
+                repository: {
+                  owner: ownerWhere,
+                  repo: repoWhere
+                },
+                ownerUserId: null
+              }
+            }
+          }
+        }
+      ]
     },
     distinct: ['semVerLabel'],
     select: { semVerLabel: true }

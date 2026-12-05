@@ -73,6 +73,7 @@ func TestSearchTypes_Serialization(t *testing.T) {
 				Locale:         "en",
 				Version:        "v1.0",
 				ContentTypes:   []string{"markdown", "code"},
+				GotchasOnly:    true,
 				IsGlobal:       false,
 				SnippetMaxLen:  300,
 				IncludeContent: true,
@@ -102,6 +103,7 @@ func TestSearchTypes_Serialization(t *testing.T) {
 				assert.Equal(t, "ast parsing", r.Query)
 				assert.Equal(t, 20, r.Limit)
 				assert.Equal(t, "user-admin", *r.UserID)
+				assert.True(t, r.GotchasOnly)
 				assert.Equal(t, 4000, r.TokenBudget)
 
 				var h SearchChunkHit

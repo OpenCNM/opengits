@@ -11,6 +11,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
 	"github.com/opengits/worker-sidecar/internal/platform/client"
+	"github.com/opengits/worker-sidecar/internal/rsg"
 )
 
 func snapshotsFromCustomOutline(categories []CustomOutlineCategory, activeModuleNames []string, nodes []GitNode) []ModuleSnapshot {
@@ -147,9 +148,38 @@ func attachCognitiveMetadata(artifact *SemanticGraphArtifact, snapshots []Module
 	}
 }
 
-func buildGraphArtifact(ctx context.Context, cfg Config, deps IngestBodyDeps, job JobRow, sha string, nodes []GitNode) (*SemanticGraphArtifact, error) {
+func extractCuratedPathsFromSnapshots(snapshots []ModuleSnapshot) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, s := range snapshots {
+		for _, f := range s.Files {
+			p, _ := mdpat.SplitPathAnchor(strings.TrimSpace(f))
+			if p != "" && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func extractBlobPaths(nodes []GitNode) []string {
+	out := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if n.Type == "blob" && n.Path != "" {
+			out = append(out, n.Path)
+		}
+	}
+	return out
+}
+
+func buildGraphArtifact(ctx context.Context, cfg Config, deps IngestBodyDeps, job JobRow, sha string, fullNodes []GitNode, curatedPaths []string) (*SemanticGraphArtifact, error) {
 	if deps.Languages == nil {
 		return nil, fmt.Errorf("language definitions not configured — semantic graph build unavailable for %s/%s", job.Owner, job.Repo)
+	}
+	archiveRoot := deps.ArchiveRoot
+	if archiveRoot == "" {
+		archiveRoot = cfg.ArchiveRoot
 	}
 	graphDir := deps.GraphDir
 	if graphDir == "" {
@@ -158,14 +188,26 @@ func buildGraphArtifact(ctx context.Context, cfg Config, deps IngestBodyDeps, jo
 	if graphDir == "" {
 		graphDir = "storage/graphs"
 	}
-	artifact, err := BuildRepoSemanticGraph(ctx, deps.ArchiveRoot, graphDir, job.Owner, job.Repo, sha, deps.Languages, deps.Patterns, nodes)
+	var pat rsg.Patterns
+	if deps.Patterns != nil {
+		pat = deps.Patterns
+	}
+	artifact, err := rsg.EnsureBoundedSemanticGraph(
+		ctx,
+		archiveRoot,
+		graphDir,
+		job.Owner,
+		job.Repo,
+		sha,
+		deps.Languages,
+		pat,
+		fullNodes,
+		curatedPaths,
+		deps.GraphRepo,
+		nil, // Outer RunIngestBody holds MemoryGate lease; nil avoids re-entrant deadlock.
+	)
 	if err != nil {
 		return nil, fmt.Errorf("semantic graph build failed for %s/%s: %w", job.Owner, job.Repo, err)
-	}
-	if deps.GraphRepo != nil && artifact != nil {
-		if serr := deps.GraphRepo.SaveArtifact(ctx, job.Owner, job.Repo, sha, artifact); serr != nil {
-			log.Printf("[ingest] persist semantic graph to DB failed (%s/%s@%s): %v", job.Owner, job.Repo, sha, serr)
-		}
 	}
 	return artifact, nil
 }
@@ -203,8 +245,15 @@ func snapshotsFromOutlineChapters(chapters []cognitive.OutlineChapter) []ModuleS
 }
 
 // Build RSG lazily only when higher-authority steps yield no chapters to avoid wasted tree-sitter work.
-func ladderRSGProjection(ctx context.Context, cfg Config, deps IngestBodyDeps, job JobRow, sha string, nodes []GitNode, targetLanguage string) ([]ModuleSnapshot, bool, error) {
-	artifact, err := buildGraphArtifact(ctx, cfg, deps, job, sha, nodes)
+func ladderRSGProjection(ctx context.Context, cfg Config, deps IngestBodyDeps, job JobRow, sha string, fullNodes, nodes []GitNode, targetLanguage string) ([]ModuleSnapshot, bool, error) {
+	if len(fullNodes) == 0 {
+		fullNodes = nodes
+	}
+	var curatedPaths []string
+	if len(fullNodes) > len(nodes) && len(nodes) > 0 {
+		curatedPaths = extractBlobPaths(nodes)
+	}
+	artifact, err := buildGraphArtifact(ctx, cfg, deps, job, sha, fullNodes, curatedPaths)
 	if err != nil {
 		return nil, false, err
 	}
@@ -577,6 +626,7 @@ type IngestContext struct {
 	Job               JobRow
 	Sha               string
 	Nodes             []GitNode
+	FullNodes         []GitNode
 	TextNodes         []GitNode
 	Patterns          *Patterns
 	Profile           SniffProfile
@@ -588,6 +638,13 @@ type IngestContext struct {
 	UserId            string
 	TargetLanguage    string
 	ActiveModuleNames []string
+}
+
+func (e *IngestContext) EffectiveFullNodes() []GitNode {
+	if len(e.FullNodes) > 0 {
+		return e.FullNodes
+	}
+	return e.Nodes
 }
 
 type EvidenceLadderStep interface {
@@ -628,7 +685,7 @@ func (s *customOutlineCodeStep) Evaluate(ctx context.Context, env *IngestContext
 	if len(snapshots) == 0 {
 		return nil, false, nil
 	}
-	plan, gerr := buildCodePlanFromSnapshots(ctx, env.Cfg, env.Deps, env.Job, env.Sha, env.Nodes, env.Patterns, env.TargetLanguage, snapshots)
+	plan, gerr := buildCodePlanFromSnapshots(ctx, env.Cfg, env.Deps, env.Job, env.Sha, env.EffectiveFullNodes(), env.Nodes, env.Patterns, env.TargetLanguage, snapshots)
 	if gerr != nil {
 		log.Printf("[ingest-body] %v", gerr)
 		if payload, ok := client.FormatGatewaySSEErrorPayload("语义图谱构建失败：", gerr); ok {
@@ -683,7 +740,7 @@ func (s *draftModulesCodeStep) Evaluate(ctx context.Context, env *IngestContext)
 	if len(snapshots) == 0 {
 		return nil, false, nil
 	}
-	plan, gerr := buildCodePlanFromSnapshots(ctx, env.Cfg, env.Deps, env.Job, env.Sha, env.Nodes, env.Patterns, env.TargetLanguage, snapshots)
+	plan, gerr := buildCodePlanFromSnapshots(ctx, env.Cfg, env.Deps, env.Job, env.Sha, env.EffectiveFullNodes(), env.Nodes, env.Patterns, env.TargetLanguage, snapshots)
 	if gerr != nil {
 		log.Printf("[ingest-body] %v", gerr)
 		if payload, ok := client.FormatGatewaySSEErrorPayload("语义图谱构建失败：", gerr); ok {
@@ -765,7 +822,7 @@ func (s *rsgProjectionStep) Evaluate(ctx context.Context, env *IngestContext) (*
 	if !env.CodeRepo {
 		return nil, false, nil
 	}
-	snapshots, built, gerr := ladderRSGProjection(ctx, env.Cfg, env.Deps, env.Job, env.Sha, env.Nodes, env.TargetLanguage)
+	snapshots, built, gerr := ladderRSGProjection(ctx, env.Cfg, env.Deps, env.Job, env.Sha, env.EffectiveFullNodes(), env.Nodes, env.TargetLanguage)
 	if gerr != nil {
 		log.Printf("[ingest-body] %v", gerr)
 		if payload, ok := client.FormatGatewaySSEErrorPayload("语义图谱构建失败：", gerr); ok {

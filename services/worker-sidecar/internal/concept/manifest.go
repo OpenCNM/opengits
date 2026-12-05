@@ -29,6 +29,17 @@ type ExtractedConcept struct {
 	Tags              []string `json:"tags"`
 	SourceHeading     string   `json:"sourceHeading,omitempty"`
 	AnchorText        string   `json:"anchorText,omitempty"`
+	CanonicalTerm     string   `json:"canonicalTerm,omitempty"`
+	Aliases           []string `json:"aliases,omitempty"`
+	Prerequisites     []string `json:"prerequisites,omitempty"`
+}
+
+type ConceptRelation struct {
+	From     string  `json:"from"`
+	To       string  `json:"to"`
+	Type     string  `json:"type,omitempty"`
+	Evidence string  `json:"evidence,omitempty"`
+	Weight   float64 `json:"weight,omitempty"`
 }
 
 type ExtractedManifestResult struct {
@@ -36,6 +47,7 @@ type ExtractedManifestResult struct {
 	CleanMdx       string             `json:"cleanMdx"`
 	CleanContent   string             `json:"cleanContent"`
 	Concepts       []ExtractedConcept `json:"concepts"`
+	Relations      []ConceptRelation  `json:"relations,omitempty"`
 	Quizzes        []CompanionQuiz    `json:"quizzes,omitempty"`
 	Takeaways      []string           `json:"takeaways,omitempty"`
 	Summary        string             `json:"summary,omitempty"`
@@ -147,6 +159,7 @@ func ExtractConceptManifest(rawContent string, docPath string) ExtractedManifest
 				if concepts == nil {
 					concepts = []ExtractedConcept{}
 				}
+				relations := parseRelationsFromList(fmObj["relations"])
 				quizzes := parseQuizzesFromList(fmObj["quizzes"])
 				takeaways := parseTakeawaysFromList(fmObj["takeaways"])
 
@@ -155,6 +168,7 @@ func ExtractConceptManifest(rawContent string, docPath string) ExtractedManifest
 					CleanMdx:       cleanMdx,
 					CleanContent:   cleanMdx,
 					Concepts:       concepts,
+					Relations:      relations,
 					Quizzes:        quizzes,
 					Takeaways:      takeaways,
 					Summary:        summary,
@@ -177,6 +191,7 @@ func ExtractConceptManifest(rawContent string, docPath string) ExtractedManifest
 	cleanContent, payloads := stripAndExtractManifestXml(rawContent)
 
 	var rawItems []any
+	var rawRelations []any
 	var rawQuizzes []any
 	var rawTakeaways []any
 	summary := ""
@@ -208,6 +223,9 @@ func ExtractConceptManifest(rawContent string, docPath string) ExtractedManifest
 			if cList, ok := val["concepts"].([]any); ok {
 				rawItems = append(rawItems, cList...)
 			}
+			if rList, ok := val["relations"].([]any); ok {
+				rawRelations = append(rawRelations, rList...)
+			}
 			if qList, ok := val["quizzes"].([]any); ok {
 				rawQuizzes = append(rawQuizzes, qList...)
 			}
@@ -226,6 +244,7 @@ func ExtractConceptManifest(rawContent string, docPath string) ExtractedManifest
 	if concepts == nil {
 		concepts = []ExtractedConcept{}
 	}
+	relations := parseRelationsFromList(rawRelations)
 	quizzes := parseQuizzesFromList(rawQuizzes)
 	takeaways := parseTakeawaysFromList(rawTakeaways)
 
@@ -234,6 +253,7 @@ func ExtractConceptManifest(rawContent string, docPath string) ExtractedManifest
 		CleanMdx:       cleanContent,
 		CleanContent:   cleanContent,
 		Concepts:       concepts,
+		Relations:      relations,
 		Quizzes:        quizzes,
 		Takeaways:      takeaways,
 		Summary:        summary,
@@ -307,6 +327,13 @@ func parseConceptsFromList(raw any, docPath string) []ExtractedConcept {
 			anchor = rawName
 		}
 
+		canonicalTerm := parseTrimmedString(m["canonicalTerm"], 100)
+		if canonicalTerm == "" {
+			canonicalTerm = parseTrimmedString(m["canonicalName"], 100)
+		}
+		aliases := parseStringList(m["aliases"], 10, 100)
+		prerequisites := parseStringList(m["prerequisites"], 10, 100)
+
 		labels := LabelsForLocale("")
 		concepts = append(concepts, ExtractedConcept{
 			ConceptName:       rawName,
@@ -320,6 +347,9 @@ func parseConceptsFromList(raw any, docPath string) []ExtractedConcept {
 			Tags:              []string{labels.ExperienceTag, cat},
 			SourceHeading:     sourceHeading,
 			AnchorText:        anchor,
+			CanonicalTerm:     canonicalTerm,
+			Aliases:           aliases,
+			Prerequisites:     prerequisites,
 		})
 
 		if len(concepts) >= 15 {
@@ -416,9 +446,113 @@ func parseTakeawaysFromList(raw any) []string {
 	return takeaways
 }
 
+func parseTrimmedString(raw any, maxRunes int) string {
+	s, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	if maxRunes > 0 && len([]rune(trimmed)) > maxRunes {
+		return ""
+	}
+	return trimmed
+}
+
+func parseStringList(raw any, maxItems, maxRunes int) []string {
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(list))
+	var out []string
+	for _, item := range list {
+		s := parseTrimmedString(item, maxRunes)
+		if s == "" {
+			continue
+		}
+		key := strings.ToLower(s)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, s)
+		if maxItems > 0 && len(out) >= maxItems {
+			break
+		}
+	}
+	return out
+}
+
+func normalizeManifestRelationType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "prerequisite", "prereq":
+		return "prerequisite"
+	case "depends_on", "depends-on", "depends", "requires":
+		return "depends_on"
+	case "builds_on", "builds-on", "extends":
+		return "builds_on"
+	case "part_of", "part-of", "belongs_to":
+		return "part_of"
+	case "contrasts_with", "contrasts-with", "versus", "vs":
+		return "contrasts_with"
+	case "successor":
+		return "successor"
+	default:
+		return "related"
+	}
+}
+
+func parseRelationsFromList(raw any) []ConceptRelation {
+	list, ok := raw.([]any)
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	var out []ConceptRelation
+	seen := make(map[string]struct{}, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		from := parseTrimmedString(m["from"], 100)
+		if from == "" {
+			from = parseTrimmedString(m["source"], 100)
+		}
+		to := parseTrimmedString(m["to"], 100)
+		if to == "" {
+			to = parseTrimmedString(m["target"], 100)
+		}
+		if from == "" || to == "" || strings.EqualFold(from, to) {
+			continue
+		}
+		relType := normalizeManifestRelationType(parseTrimmedString(m["type"], 40))
+		key := strings.ToLower(from) + "->" + strings.ToLower(to) + "|" + relType
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		weight := 0.85
+		if w, ok := m["weight"].(float64); ok && w > 0 && w <= 1 {
+			weight = w
+		}
+		out = append(out, ConceptRelation{
+			From:     from,
+			To:       to,
+			Type:     relType,
+			Evidence: parseTrimmedString(m["evidence"], 300),
+			Weight:   weight,
+		})
+	}
+	return out
+}
+
 var knownFrontmatterKeys = map[string]bool{
 	"summary":   true,
 	"concepts":  true,
+	"relations": true,
 	"quizzes":   true,
 	"takeaways": true,
 	"title":     true,

@@ -119,44 +119,31 @@ func BuildVersionFilterPredicate(exactIdx, prefixIdx int) string {
 	)
 }
 
-func buildSearchFromJoin(userArgIdx int, repoFilter string) string {
-	d2OwnerPred := `d2."ownerUserId" IS NULL`
-	if userArgIdx > 0 {
-		d2OwnerPred = fmt.Sprintf(`(d2."ownerUserId" IS NULL OR d2."ownerUserId" = $%d)`, userArgIdx)
-	}
-	repoPred := ""
-	if repoFilter != "" {
-		repoPred = "\n      AND " + repoFilter
-	}
-	return fmt.Sprintf(`
+func buildGotchaSQLFilter() string {
+	return fmt.Sprintf(`(
+  "DocumentChunk"."contentType" = 'warning'
+  OR "DocumentChunk"."content" ILIKE '%%[!WARNING]%%'
+  OR "DocumentChunk"."content" ILIKE '%%[!CAUTION]%%'
+  OR "DocumentChunk"."content" ILIKE '%%:::warning%%'
+  OR "DocumentChunk"."content" ~* '(?:^|\n)[ \t]{0,3}#{1,6}[ \t]+[^\n]*%s'
+  OR COALESCE("DocumentChunk"."heading", '') ~* '%s'
+  OR COALESCE("DocumentChunk"."headingPath", '') ~* '%s'
+  OR "Document"."path" ~* '%s'
+  OR COALESCE("Document"."title", '') ~* '%s'
+)`, mdpat.GotchaPgRegexPattern, mdpat.GotchaPgRegexPattern, mdpat.GotchaPgRegexPattern, mdpat.GotchaPgRegexPattern, mdpat.GotchaPgRegexPattern)
+}
+
+func buildSearchFromJoin() string {
+	return `
 FROM "DocumentChunk"
-JOIN "Document" ON "Document"."id" = COALESCE(
-  "DocumentChunk"."documentId",
-  (
-    SELECT d2."id" FROM "Document" d2
-    WHERE d2."contentId" = "DocumentChunk"."contentId"
-      AND d2."status" = 'PROCESSED'%s
-      AND %s
-    ORDER BY (d2."ownerUserId" IS NULL) DESC, d2."id" ASC
-    LIMIT 1
-  )
+JOIN "Document" ON (
+  "DocumentChunk"."documentId" = "Document"."id"
+  OR ("DocumentChunk"."contentId" IS NOT NULL AND "DocumentChunk"."contentId" = "Document"."contentId")
 )
-JOIN "Repository" ON "Document"."repositoryId" = "Repository"."id"`, repoPred, d2OwnerPred)
+JOIN "Repository" ON "Document"."repositoryId" = "Repository"."id"`
 }
 
-func buildRepoSearchFromJoin(userArgIdx int) string {
-	return buildSearchFromJoin(userArgIdx, `d2."repositoryId" = $1`)
-}
-
-func buildScopedSearchFromJoin(userArgIdx int) string {
-	return buildSearchFromJoin(userArgIdx, `d2."repositoryId" = ANY($1)`)
-}
-
-func buildGlobalSearchFromJoin(userArgIdx int) string {
-	return buildSearchFromJoin(userArgIdx, "")
-}
-
-func buildStage0ConceptSQL(searchFromJoin string, baseFilters []string, conceptIdx, slugIdx, limitIdx int) string {
+func buildStage0ConceptQuery(extraCols, searchFromJoin string, baseFilters []string, conceptIdx, slugIdx, limitIdx int) string {
 	return fmt.Sprintf(`
 			SELECT "DocumentChunk"."id" AS chunk_id,
 			       "Document"."id" AS doc_id,
@@ -165,16 +152,27 @@ func buildStage0ConceptSQL(searchFromJoin string, baseFilters []string, conceptI
 			       "DocumentChunk"."content",
 			       "Document"."title",
 			       "Document"."path",
-			       COALESCE("Repository"."edition", '') AS repo_edition,
+			       %sCOALESCE("Repository"."edition", '') AS repo_edition,
 			       COALESCE("Repository"."repoProfile"::text, '{}') AS repo_profile,
 			       1.0::float8 AS fts_rank
 			%s
-			JOIN "TutorialConceptNode" ON "TutorialConceptNode"."chunkId" = "DocumentChunk"."id"
-			  AND "TutorialConceptNode"."repositoryId" = "Repository"."id"
+			JOIN "TutorialConceptNode" ON "TutorialConceptNode"."repositoryId" = "Repository"."id"
+			  AND (
+			    "TutorialConceptNode"."chunkId" = "DocumentChunk"."id"
+			    OR (
+			      "TutorialConceptNode"."documentId" = "Document"."id"
+			      AND COALESCE("TutorialConceptNode"."headingPath", '') <> ''
+			      AND (
+			        "DocumentChunk"."headingPath" = "TutorialConceptNode"."headingPath"
+			        OR "DocumentChunk"."heading" = "TutorialConceptNode"."headingPath"
+			      )
+			    )
+			  )
 			WHERE %s
 			  AND ("TutorialConceptNode"."conceptName" ILIKE $%d OR "TutorialConceptNode"."slug" = $%d)
 			ORDER BY "DocumentChunk"."id" ASC
 			LIMIT $%d`,
+		extraCols,
 		searchFromJoin,
 		strings.Join(baseFilters, " AND "),
 		conceptIdx,
@@ -183,62 +181,21 @@ func buildStage0ConceptSQL(searchFromJoin string, baseFilters []string, conceptI
 	)
 }
 
+func buildStage0ConceptSQL(searchFromJoin string, baseFilters []string, conceptIdx, slugIdx, limitIdx int) string {
+	return buildStage0ConceptQuery("", searchFromJoin, baseFilters, conceptIdx, slugIdx, limitIdx)
+}
+
 func buildGlobalStage0ConceptSQL(searchFromJoin string, baseFilters []string, conceptIdx, slugIdx, limitIdx int) string {
-	return fmt.Sprintf(`
-			SELECT "DocumentChunk"."id" AS chunk_id,
-			       "Document"."id" AS doc_id,
-			       "DocumentChunk"."heading",
-			       "DocumentChunk"."headingPath",
-			       "DocumentChunk"."content",
-			       "Document"."title",
-			       "Document"."path",
-			       "Repository"."owner" AS repo_owner,
-			       "Repository"."repo" AS repo_name,
-			       COALESCE("Repository"."edition", '') AS repo_edition,
-			       COALESCE("Repository"."repoProfile"::text, '{}') AS repo_profile,
-			       1.0::float8 AS fts_rank
-			%s
-			JOIN "TutorialConceptNode" ON "TutorialConceptNode"."chunkId" = "DocumentChunk"."id"
-			  AND "TutorialConceptNode"."repositoryId" = "Repository"."id"
-			WHERE %s
-			  AND ("TutorialConceptNode"."conceptName" ILIKE $%d OR "TutorialConceptNode"."slug" = $%d)
-			ORDER BY "DocumentChunk"."id" ASC
-			LIMIT $%d`,
-		searchFromJoin,
-		strings.Join(baseFilters, " AND "),
-		conceptIdx,
-		slugIdx,
-		limitIdx,
+	return buildStage0ConceptQuery(
+		`"Repository"."owner" AS repo_owner, "Repository"."repo" AS repo_name, `,
+		searchFromJoin, baseFilters, conceptIdx, slugIdx, limitIdx,
 	)
 }
 
 func buildScopedStage0ConceptSQL(searchFromJoin string, baseFilters []string, conceptIdx, slugIdx, limitIdx int) string {
-	return fmt.Sprintf(`
-			SELECT "DocumentChunk"."id" AS chunk_id,
-			       "Document"."id" AS doc_id,
-			       "DocumentChunk"."heading",
-			       "DocumentChunk"."headingPath",
-			       "DocumentChunk"."content",
-			       "Document"."title",
-			       "Document"."path",
-			       "Document"."repositoryId" AS repo_id,
-			       "Repository"."owner" AS repo_owner,
-			       "Repository"."repo" AS repo_name,
-			       COALESCE("Repository"."edition", '') AS repo_edition,
-			       COALESCE("Repository"."repoProfile"::text, '{}') AS repo_profile,
-			       1.0::float8 AS fts_rank
-			%s
-			JOIN "TutorialConceptNode" ON "TutorialConceptNode"."chunkId" = "DocumentChunk"."id"
-			  AND "TutorialConceptNode"."repositoryId" = "Repository"."id"
-			WHERE %s
-			  AND ("TutorialConceptNode"."conceptName" ILIKE $%d OR "TutorialConceptNode"."slug" = $%d)
-			ORDER BY "DocumentChunk"."id" ASC
-			LIMIT $%d`,
-		searchFromJoin,
-		strings.Join(baseFilters, " AND "),
-		conceptIdx,
-		slugIdx,
-		limitIdx,
+	return buildStage0ConceptQuery(
+		`"Document"."repositoryId" AS repo_id, "Repository"."owner" AS repo_owner, "Repository"."repo" AS repo_name, `,
+		searchFromJoin, baseFilters, conceptIdx, slugIdx, limitIdx,
 	)
 }
 

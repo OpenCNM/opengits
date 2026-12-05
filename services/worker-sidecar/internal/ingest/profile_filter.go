@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/opengits/worker-sidecar/internal/archive"
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/concept"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
@@ -32,6 +33,10 @@ func parseProvidedProfile(raw json.RawMessage) *envelopeRepoProfile {
 	return &p
 }
 
+func isDocCodeRatioEmpty(r archive.DocCodeRatio) bool {
+	return r.TotalFiles == 0 && r.DocFiles == 0 && r.CodeFiles == 0 && r.OtherFiles == 0 && r.CodeBytes == 0 && r.DocBytes == 0
+}
+
 func mergeProvidedProfile(provided *envelopeRepoProfile, rule SniffProfile) SniffProfile {
 	merged := provided.SniffProfile
 	if merged.IngestMode == "" {
@@ -43,6 +48,23 @@ func mergeProvidedProfile(provided *envelopeRepoProfile, rule SniffProfile) Snif
 	}
 	if merged.Tier == "" {
 		merged.Tier = rule.Tier
+	}
+	if merged.RepoType == "" {
+		merged.RepoType = rule.RepoType
+	}
+	if isDocCodeRatioEmpty(merged.DocCodeRatio) {
+		merged.DocCodeRatio = rule.DocCodeRatio
+	} else {
+		if merged.DocCodeRatio.CodeBytes == 0 && merged.DocCodeRatio.DocBytes == 0 {
+			merged.DocCodeRatio.CodeBytes = rule.DocCodeRatio.CodeBytes
+			merged.DocCodeRatio.DocBytes = rule.DocCodeRatio.DocBytes
+		}
+		if len(merged.DocCodeRatio.CodeExtensions) == 0 {
+			merged.DocCodeRatio.CodeExtensions = rule.DocCodeRatio.CodeExtensions
+		}
+		if len(merged.DocCodeRatio.DocExtensions) == 0 {
+			merged.DocCodeRatio.DocExtensions = rule.DocCodeRatio.DocExtensions
+		}
 	}
 	seen := make(map[string]bool, len(provided.TranslationRoots)+len(rule.TranslationRoots))
 	roots := make([]string, 0, len(provided.TranslationRoots)+len(rule.TranslationRoots))
@@ -224,17 +246,100 @@ var presetDisplayName = map[string]string{
 	"analogy":    "类比桥接",
 }
 
+type normalizedEnvelopeExtras struct {
+	FocusSummary string
+	IntentMode   string
+	CustomPrompt string
+	ProvidedRaw  map[string]any
+	Draft        DraftOutlineContent
+}
+
+func validIntentMode(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "thematic_slice":
+		return "thematic_slice"
+	case "full_repo":
+		return "full_repo"
+	default:
+		return ""
+	}
+}
+
+func firstTrimmedString(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func rawStringField(m map[string]any, keys ...string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func unmarshalRawObject(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+func extractEnvelopeNarrativeExtras(o EnvelopeOptions) normalizedEnvelopeExtras {
+	providedRaw := unmarshalRawObject(o.RepoProfile)
+	draftContent, _ := parseDraftOutline(o.DraftOutline)
+	diagIntent := ""
+	if draftContent.Stats != nil && draftContent.Stats.Diagnostics != nil {
+		diagIntent = draftContent.Stats.Diagnostics.IntentMode
+	}
+	return normalizedEnvelopeExtras{
+		FocusSummary: firstTrimmedString(
+			o.FocusSummary,
+			rawStringField(providedRaw, "focusSummary"),
+			draftContent.FocusSummary,
+		),
+		IntentMode: firstTrimmedString(
+			validIntentMode(o.IntentMode),
+			validIntentMode(rawStringField(providedRaw, "intentMode")),
+			validIntentMode(draftContent.IntentMode),
+			validIntentMode(diagIntent),
+		),
+		CustomPrompt: firstTrimmedString(
+			o.CustomPrompt,
+			rawStringField(providedRaw, "customPrompt", "transcriptionPrompt"),
+			draftContent.CustomPrompt,
+		),
+		ProvidedRaw: providedRaw,
+		Draft:       draftContent,
+	}
+}
+
 func applyEnvelopeProfileExtras(m map[string]any, o EnvelopeOptions, scopePrefix, edition string) {
 	if m == nil {
 		return
 	}
+	extras := extractEnvelopeNarrativeExtras(o)
 	m["ingestPrefix"] = scopePrefix
 	m["enableAiEnhance"] = o.UseAi
 	if o.TargetLanguage != "" {
 		m["targetLanguage"] = o.TargetLanguage
 	}
-	if o.CustomPrompt != "" {
-		m["transcriptionPrompt"] = o.CustomPrompt
+	if extras.CustomPrompt != "" {
+		m["transcriptionPrompt"] = extras.CustomPrompt
 	}
 	if o.TranscriptionPreset != "" {
 		m["transcriptionPreset"] = o.TranscriptionPreset
@@ -261,23 +366,26 @@ func applyEnvelopeProfileExtras(m map[string]any, o EnvelopeOptions, scopePrefix
 	if o.StrictPreferredModel {
 		m["strictPreferredModel"] = true
 	}
-	if fs := strings.TrimSpace(o.FocusSummary); fs != "" {
-		m["focusSummary"] = fs
+	if extras.FocusSummary != "" {
+		m["focusSummary"] = extras.FocusSummary
 	}
-	if im := strings.TrimSpace(o.IntentMode); im == "thematic_slice" || im == "full_repo" {
-		m["intentMode"] = im
+	if extras.IntentMode != "" {
+		m["intentMode"] = extras.IntentMode
 	}
-	if len(o.RepoProfile) > 0 && string(o.RepoProfile) != "null" {
-		var providedRaw map[string]any
-		if err := json.Unmarshal(o.RepoProfile, &providedRaw); err == nil {
-			for _, key := range []string{"description", "descriptionZh", "descriptionEn", "officialFreeQueueId"} {
-				if val, ok := providedRaw[key].(string); ok {
-					if trimmed := strings.TrimSpace(val); trimmed != "" {
-						m[key] = trimmed
-					}
-				}
-			}
+	for _, key := range []string{"description", "descriptionZh", "descriptionEn", "officialFreeQueueId"} {
+		if val := rawStringField(extras.ProvidedRaw, key); val != "" {
+			m[key] = val
 		}
+	}
+	if cbp := unmarshalRawObject(o.CodebaseProfile); len(cbp) > 0 {
+		m["codebaseProfile"] = cbp
+	} else if cbp, ok := extras.ProvidedRaw["codebaseProfile"].(map[string]any); ok && len(cbp) > 0 {
+		m["codebaseProfile"] = cbp
+	}
+	if mt := unmarshalRawObject(o.MacroTopology); len(mt) > 0 {
+		m["macroTopology"] = mt
+	} else if mt, ok := extras.ProvidedRaw["macroTopology"].(map[string]any); ok && len(mt) > 0 {
+		m["macroTopology"] = mt
 	}
 	if edition != "" {
 		label := strings.TrimSpace(o.EditionLabel)
@@ -290,7 +398,7 @@ func applyEnvelopeProfileExtras(m map[string]any, o EnvelopeOptions, scopePrefix
 		}
 		m["editionLabel"] = label
 		m["editionPreset"] = o.TranscriptionPreset
-		m["editionFingerprint"] = concept.BuildEditionFingerprint(o.TranscriptionPreset, o.CustomPrompt, o.TargetLanguage, o.TeachingDepth)
+		m["editionFingerprint"] = concept.BuildEditionFingerprint(o.TranscriptionPreset, extras.CustomPrompt, o.TargetLanguage, o.TeachingDepth)
 	} else {
 		if label := strings.TrimSpace(o.EditionLabel); label != "" {
 			m["editionLabel"] = label

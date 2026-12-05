@@ -3,17 +3,17 @@ package chunker
 import (
 	"regexp"
 	"strings"
+
+	"github.com/opengits/worker-sidecar/internal/mdpat"
 )
 
 var (
 	classifierMermaidRe   = regexp.MustCompile(`(?i)(?:` + "```" + `|~~~)\s*mermaid`)
-	classifierWarningRe   = regexp.MustCompile(`(?i)\[!(?:WARNING|CAUTION|IMPORTANT)\]|:::warning`)
 	classifierCodeBlockRe = regexp.MustCompile(`(?s)(?:` + "```.*?```" + `|~~~.*?~~~)` + "")
 	classifierTableRe     = regexp.MustCompile(`\|(?:\s*:?-+:?\s*\|)+`)
 	// Require word boundaries on both sides so substrings like rapid/flowchart do not match api/flow.
-	classifierHeadingArchRe    = regexp.MustCompile(`(?i)\b(?:architecture|design|workflow|flow|overview|system)\b`)
-	classifierHeadingApiRe     = regexp.MustCompile(`(?i)\b(?:api|reference|parameters?|configs?|props)\b`)
-	classifierHeadingWarningRe = regexp.MustCompile(`(?i)\b(?:breaking|gotchas?|pitfalls?|anti-?patterns?)\b|踩坑|陷阱|反模式|破坏性变更|避坑`)
+	classifierHeadingArchRe = regexp.MustCompile(`(?i)\b(?:architecture|design|workflow|flow|overview|system)\b`)
+	classifierHeadingApiRe  = regexp.MustCompile(`(?i)\b(?:api|reference|parameters?|configs?|props)\b`)
 )
 
 // Count UTF-16 code units to match JavaScript string.length across surrogate pairs.
@@ -44,14 +44,6 @@ func ClassifyChunk(content, headingPath, blueprintRole string) string {
 		return "architecture_diagram"
 	}
 
-	if classifierWarningRe.MatchString(content) {
-		return "warning"
-	}
-
-	if headingPath != "" && classifierHeadingWarningRe.MatchString(headingPath) {
-		return "warning"
-	}
-
 	// Physical code density >= 50% overrides macro blueprint role.
 	codeMatches := classifierCodeBlockRe.FindAllString(content, -1)
 	codeLength := 0
@@ -77,6 +69,8 @@ func ClassifyChunk(content, headingPath, blueprintRole string) string {
 			return "api_reference"
 		case "code", "function_impl", "type_definition":
 			return "code"
+		case "entry_point":
+			return "entry_point"
 		case "warning":
 			return "warning"
 		case "module_overview":
@@ -91,6 +85,14 @@ func ClassifyChunk(content, headingPath, blueprintRole string) string {
 		if classifierHeadingApiRe.MatchString(headingPath) {
 			return "api_reference"
 		}
+	}
+
+	// Only classify plain prose chunks as warning so structural contentType is never overwritten.
+	if mdpat.ScanGotchaSignals(content).AdmonitionMarker != "" {
+		return "warning"
+	}
+	if headingPath != "" && mdpat.HasGotchaTextSignal(headingPath) {
+		return "warning"
 	}
 
 	return "prose"

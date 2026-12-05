@@ -21,12 +21,30 @@ export interface TutorialFocusProjection {
   cleanChapters: CleanChapterItem[];
 }
 
+const GENERIC_THEMATIC_EDITION_LABEL = '自定义专题';
+
 const GENERIC_EDITION_LABELS = new Set([
   '标准教程',
   '默认',
   '教学解读',
   '教学解读版',
+  GENERIC_THEMATIC_EDITION_LABEL,
 ]);
+
+const THEMATIC_PROMPT_MAX_CHARS = 160;
+
+const PEDAGOGICAL_ARCHETYPE_LABELS: Record<string, string> = {
+  CODE_DIVER: '深度源码',
+  SYSTEM_ARCHITECT: '宏观架构',
+  ARCHITECTURE: '宏观架构',
+  HOLISTIC_PRIMER: '通俗入门',
+  COMPREHENSIVE: '通俗入门',
+  TUTORIAL: '通俗入门',
+  FOCUSED_CORE: '直击核心',
+  PRACTICAL: '直击核心',
+  PRODUCTION: '直击核心',
+  BALANCED: '全能综合',
+};
 
 function asRecord(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -38,13 +56,78 @@ function readString(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+function normalizeInlineText(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+function truncateText(raw: string, maxChars: number): string {
+  const norm = normalizeInlineText(raw);
+  if (!norm || maxChars <= 0) return norm;
+  const chars = Array.from(norm);
+  if (chars.length <= maxChars) return norm;
+  return `${chars.slice(0, maxChars).join('').trim()}...`;
+}
+
+function extractConciseClause(raw: string, maxChars = 20): string {
+  const norm = normalizeInlineText(raw);
+  if (!norm) return '';
+  for (const sep of ['。', '；', '，', '.', ';', ',']) {
+    const idx = norm.indexOf(sep);
+    if (idx > 0) {
+      const clause = norm.slice(0, idx).trim();
+      if (Array.from(clause).length >= 4) {
+        return truncateText(clause, maxChars);
+      }
+    }
+  }
+  return truncateText(norm, maxChars);
+}
+
 function normalizeScopePath(raw: unknown): string {
   return readString(raw).replace(/^\/+|\/+$/g, '').trim();
 }
 
-function resolveCustomEditionLabel(rawLabel: unknown): string | null {
+function resolveArchetypeLabel(review: Record<string, unknown>): string {
+  if (review.unavailable) return '';
+  const key = readString(review.archetype).toUpperCase();
+  return PEDAGOGICAL_ARCHETYPE_LABELS[key] ?? '';
+}
+
+function resolveCustomEditionLabel(
+  rawLabel: unknown,
+  context?: {
+    focusSummary?: string;
+    customPrompt?: string;
+    scopePath?: string | null;
+    firstChapterTitle?: string;
+    archetypeLabel?: string;
+  },
+): string | null {
   const trimmed = readString(rawLabel);
   if (!trimmed) return null;
+
+  if (trimmed === GENERIC_THEMATIC_EDITION_LABEL) {
+    const arch = context?.archetypeLabel || '';
+    const focusCandidate = context?.focusSummary || context?.customPrompt || '';
+    const shortFocus = focusCandidate ? extractConciseClause(focusCandidate, 20) : '';
+    if (shortFocus) {
+      return arch && !shortFocus.includes(arch) ? `${shortFocus} · ${arch}` : shortFocus;
+    }
+    if (context?.scopePath) {
+      return arch
+        ? `${GENERIC_THEMATIC_EDITION_LABEL} · ${context.scopePath} · ${arch}`
+        : `${GENERIC_THEMATIC_EDITION_LABEL} · ${context.scopePath}`;
+    }
+    if (context?.firstChapterTitle) {
+      const shortChap = truncateText(context.firstChapterTitle, 20);
+      return arch && !shortChap.includes(arch) ? `${shortChap} · ${arch}` : shortChap;
+    }
+    if (arch) {
+      return `${GENERIC_THEMATIC_EDITION_LABEL} · ${arch}`;
+    }
+    return null;
+  }
+
   if (
     GENERIC_EDITION_LABELS.has(trimmed) ||
     /^讲法\s+/i.test(trimmed) ||
@@ -101,8 +184,6 @@ export function resolveTutorialFocus(input: {
         ? 'deep'
         : 'standard';
 
-  const customEditionLabel = resolveCustomEditionLabel(profile.editionLabel);
-
   const cleanChapters: CleanChapterItem[] = [];
   for (const rawTitle of input.chapterTitles ?? []) {
     const trimmed = readString(rawTitle);
@@ -116,6 +197,16 @@ export function resolveTutorialFocus(input: {
   const reviewUnavailable = Boolean(review.unavailable);
   const reviewFocusSummary = !reviewUnavailable ? readString(review.focusSummary) : '';
   const profileFocusSummary = readString(profile.focusSummary);
+  const effectiveFocus = reviewFocusSummary || profileFocusSummary;
+  const archetypeLabel = resolveArchetypeLabel(review);
+
+  const customEditionLabel = resolveCustomEditionLabel(profile.editionLabel, {
+    focusSummary: effectiveFocus,
+    customPrompt,
+    scopePath,
+    firstChapterTitle: cleanChapters[0]?.title,
+    archetypeLabel,
+  });
 
   if (reviewFocusSummary) {
     return {
@@ -139,6 +230,20 @@ export function resolveTutorialFocus(input: {
       presetKey,
       customEditionLabel,
       focusSummary: profileFocusSummary,
+      focusSource: 'llm',
+      backbonePreview: null,
+      cleanChapters,
+    };
+  }
+
+  if (scopeKind === 'thematic' && customPrompt) {
+    return {
+      scopeKind,
+      scopePath,
+      depthKey,
+      presetKey,
+      customEditionLabel,
+      focusSummary: truncateText(customPrompt, THEMATIC_PROMPT_MAX_CHARS),
       focusSource: 'llm',
       backbonePreview: null,
       cleanChapters,

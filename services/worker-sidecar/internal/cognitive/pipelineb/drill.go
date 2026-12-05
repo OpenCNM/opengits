@@ -21,6 +21,31 @@ import (
 	"github.com/opengits/worker-sidecar/internal/platform/client"
 )
 
+const (
+	thematicBroadContainerThreshold = 200
+	thematicStubDocMinLOC           = 30
+	onDemandSubtreeASTMaxFiles      = 60
+)
+
+type SubtreeEnricherFunc func(ctx context.Context, files []FileMap) ([]FileMap, []ASTCallEdge)
+
+type subtreeEnricherCtxKey struct{}
+
+func WithSubtreeEnricher(ctx context.Context, fn SubtreeEnricherFunc) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, subtreeEnricherCtxKey{}, fn)
+}
+
+func subtreeEnricherFromContext(ctx context.Context) SubtreeEnricherFunc {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(subtreeEnricherCtxKey{}).(SubtreeEnricherFunc)
+	return fn
+}
+
 type PlanChapter struct {
 	ModuleTitle string   `json:"moduleTitle,omitempty"`
 	Name        string   `json:"name"`
@@ -395,6 +420,9 @@ func runDrillLevel(
 				continue
 			}
 			// Thematic mode skips doc/config entry biases so selection follows AST symbol signal instead of README dominance.
+			if thematic {
+				allSubLeaves = enrichAndFilterThematicSubtree(ctx, m, allSubLeaves)
+			}
 			sortedLeaves := sortSubtreeFilesForContext(allSubLeaves, teachingDepth, stylePreset, thematic)
 			claims := claimingChapters[tp]
 			if len(claims) > 1 {
@@ -506,8 +534,15 @@ func planDegenerate(plan []PlanChapter, root *RepoTreeNode, thematic bool) bool 
 		if len(plan) == 0 {
 			return true
 		}
-		for _, ch := range plan {
+		codeBearing := repoIsCodeBearing(root)
+		for idx, ch := range plan {
 			if !chapterHasResolvableTarget(ch, root) {
+				return true
+			}
+			if _, _, broad := findBroadThematicTarget(ch, root); broad {
+				return true
+			}
+			if !chapterMeetsThematicEvidence(idx, ch, root, codeBearing) {
 				return true
 			}
 		}
@@ -1024,10 +1059,251 @@ func hasAnyFocusFiles(plan []PlanChapter) bool {
 	return false
 }
 
+func hasProductionEvidence(f FileMap) bool {
+	return !f.IsTest && !f.IsConfig && !f.IsDoc
+}
+
+func isSubstantiveThematicFile(f FileMap) bool {
+	return hasProductionEvidence(f) || (f.IsDoc && f.LOC >= thematicStubDocMinLOC)
+}
+
+// Compute physical production-code share aligned with ingest TextOnlyRatioThreshold (1 - 0.7 = 0.3)
+// so pure documentation repositories are not forced into code-chapter convergence rules.
+func repoIsCodeBearing(root *RepoTreeNode) bool {
+	if root == nil {
+		return false
+	}
+	prodFiles, contentFiles := 0, 0
+	for _, f := range root.LeafFiles() {
+		if f.IsConfig || f.IsTest {
+			continue
+		}
+		contentFiles++
+		if hasProductionEvidence(f) {
+			prodFiles++
+		}
+	}
+	if prodFiles == 0 || contentFiles == 0 {
+		return false
+	}
+	return float64(prodFiles)/float64(contentFiles) >= 0.3
+}
+
+func chapterExplicitlyTargetsDocsOrTests(ch PlanChapter, resolved []FileMap) bool {
+	if len(ch.FocusFiles) == 0 {
+		return false
+	}
+	for _, f := range resolved {
+		if f.IsDoc && f.LOC < thematicStubDocMinLOC {
+			return false
+		}
+	}
+	return len(resolved) > 0
+}
+
+func findBroadThematicTarget(ch PlanChapter, root *RepoTreeNode) (string, *RepoTreeNode, bool) {
+	if root == nil || len(ch.FocusFiles) > 0 {
+		return "", nil, false
+	}
+	for _, tp := range ch.TargetPaths {
+		var sub *RepoTreeNode
+		if tp == root.Name || tp == "." {
+			sub = root
+		} else {
+			sub = findSubtree(root, tp)
+		}
+		if sub != nil && sub.FileCount > thematicBroadContainerThreshold && len(sub.Children) > 0 {
+			return tp, sub, true
+		}
+	}
+	return "", nil, false
+}
+
+func resolvedChapterCandidateFiles(ch PlanChapter, root *RepoTreeNode) []FileMap {
+	if root == nil {
+		return nil
+	}
+	leaves, leafIdx := root.leafFilesIndexed()
+	var out []FileMap
+	if len(ch.FocusFiles) > 0 {
+		vf, rt := resolveFocusTargets(root, ch.FocusFiles)
+		for _, p := range vf {
+			if fm, ok := leafIdx[p]; ok {
+				out = append(out, *fm)
+			}
+		}
+		for _, tp := range rt {
+			if sub := findSubtree(root, tp); sub != nil {
+				out = append(out, sub.LeafFiles()...)
+			}
+		}
+		if len(out) > 0 || len(ch.TargetPaths) == 0 {
+			return out
+		}
+	}
+	for _, tp := range ch.TargetPaths {
+		var sub *RepoTreeNode
+		if tp == root.Name || tp == "." {
+			sub = root
+		} else {
+			sub = findSubtree(root, tp)
+		}
+		if sub == nil {
+			continue
+		}
+		if sub == root {
+			out = append(out, leaves...)
+		} else {
+			out = append(out, sub.LeafFiles()...)
+		}
+	}
+	return out
+}
+
+func chapterMeetsThematicEvidence(idx int, ch PlanChapter, root *RepoTreeNode, codeBearing bool) bool {
+	resolved := resolvedChapterCandidateFiles(ch, root)
+	if len(resolved) == 0 {
+		return false
+	}
+	if idx == 0 || !codeBearing || chapterExplicitlyTargetsDocsOrTests(ch, resolved) {
+		for _, f := range resolved {
+			if isSubstantiveThematicFile(f) || (len(ch.FocusFiles) > 0 && f.IsTest) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, f := range resolved {
+		if hasProductionEvidence(f) {
+			return true
+		}
+	}
+	return false
+}
+
+func collectBroadContainerRollups(plan []PlanChapter, root *RepoTreeNode, rollupDepth int, into map[string]string) map[string]string {
+	if root == nil {
+		return into
+	}
+	for _, ch := range plan {
+		tp, sub, broad := findBroadThematicTarget(ch, root)
+		if !broad {
+			continue
+		}
+		if into == nil {
+			into = make(map[string]string)
+		}
+		if _, exists := into[tp]; !exists {
+			into[tp] = renderWorkspaceSubtreeRollup(sub, max(rollupDepth, 1))
+		}
+	}
+	return into
+}
+
+func renderWorkspaceSubtreeRollup(sub *RepoTreeNode, depth int) string {
+	base := RenderSubtreeSkeletonWithFiles(sub, depth, thematicRollupFileBudget)
+	leaves := sub.LeafFiles()
+	specs := DiscoverSubsystems(SubsystemSourcesFromLeaves(leaves), nil)
+	if len(specs) == 0 {
+		return base
+	}
+	var nested []SubsystemSpec
+	for _, sp := range specs {
+		if sp.Prefix != sub.Path && strings.HasPrefix(sp.Prefix, sub.Path+"/") {
+			nested = append(nested, sp)
+		}
+	}
+	if len(nested) == 0 {
+		return base
+	}
+	var sb strings.Builder
+	sb.WriteString(base)
+	sb.WriteString("discoveredChildSubsystems:\n")
+	limit := min(len(nested), 15)
+	for i := 0; i < limit; i++ {
+		fmt.Fprintf(&sb, "  - %s (files:%d, estLoc:%d)\n", nested[i].Prefix, nested[i].FileCount, nested[i].EstLOC)
+	}
+	return sb.String()
+}
+
+func enrichAndFilterThematicSubtree(ctx context.Context, m *RepoMap, subLeaves []FileMap) []FileMap {
+	if len(subLeaves) == 0 {
+		return subLeaves
+	}
+	if enricher := subtreeEnricherFromContext(ctx); enricher != nil && subtreeNeedsOnDemandAST(subLeaves) {
+		updated, newEdges := enricher(ctx, subLeaves)
+		if len(updated) > 0 {
+			byPath := make(map[string]FileMap, len(updated))
+			for _, u := range updated {
+				byPath[u.Path] = u
+			}
+			for i := range subLeaves {
+				if u, ok := byPath[subLeaves[i].Path]; ok {
+					subLeaves[i] = u
+				}
+			}
+			if m != nil && len(newEdges) > 0 {
+				m.CallEdges = append(m.CallEdges, newEdges...)
+			}
+		}
+	}
+	hasProd := false
+	for _, f := range subLeaves {
+		if hasProductionEvidence(f) {
+			hasProd = true
+			break
+		}
+	}
+	if !hasProd {
+		return subLeaves
+	}
+	filtered := make([]FileMap, 0, len(subLeaves))
+	for _, f := range subLeaves {
+		if f.IsDoc && f.LOC < thematicStubDocMinLOC {
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	if len(filtered) > 0 {
+		return filtered
+	}
+	return subLeaves
+}
+
+func subtreeNeedsOnDemandAST(leaves []FileMap) bool {
+	codeFiles, parsed := 0, 0
+	for _, f := range leaves {
+		if f.IsTest || f.IsConfig || f.IsDoc {
+			continue
+		}
+		codeFiles++
+		if len(f.Exports) > 0 || len(f.TopSymbols) > 0 {
+			parsed++
+		}
+	}
+	if codeFiles == 0 {
+		return false
+	}
+	return parsed == 0 || float64(parsed)/float64(codeFiles) < 0.2
+}
+
 func planFeedbackText(plan []PlanChapter, root *RepoTreeNode, thematic bool) string {
 	if thematic {
 		var unresolved []string
-		for _, ch := range plan {
+		var broadMsgs []string
+		var noProdChapters []string
+		childHints := make([]string, 0, 10)
+		hintSeen := make(map[string]bool)
+		addChildHint := func(p string) {
+			if p == "" || hintSeen[p] || len(childHints) >= 10 {
+				return
+			}
+			hintSeen[p] = true
+			childHints = append(childHints, p)
+		}
+
+		codeBearing := repoIsCodeBearing(root)
+		for idx, ch := range plan {
 			for _, tp := range ch.TargetPaths {
 				if tp != root.Name && tp != "." && findSubtree(root, tp) == nil {
 					unresolved = append(unresolved, tp)
@@ -1039,13 +1315,39 @@ func planFeedbackText(plan []PlanChapter, root *RepoTreeNode, thematic bool) str
 					unresolved = append(unresolved, ch.FocusFiles...)
 				}
 			}
+			if tp, sub, broad := findBroadThematicTarget(ch, root); broad {
+				broadMsgs = append(broadMsgs, fmt.Sprintf("%s (%d files)", tp, sub.FileCount))
+				specs := DiscoverSubsystems(SubsystemSourcesFromLeaves(sub.LeafFiles()), nil)
+				for _, sp := range specs {
+					if sp.Prefix != "" && sp.Prefix != tp && !sp.IsAuxiliary {
+						addChildHint(sp.Prefix)
+					}
+				}
+				if len(childHints) == 0 {
+					kids := append([]*RepoTreeNode(nil), sub.Children...)
+					sort.Slice(kids, func(i, j int) bool { return kids[i].LOC > kids[j].LOC })
+					for _, k := range kids {
+						addChildHint(k.Path)
+					}
+				}
+			} else if chapterHasResolvableTarget(ch, root) && !chapterMeetsThematicEvidence(idx, ch, root, codeBearing) {
+				noProdChapters = append(noProdChapters, ch.Name)
+			}
 		}
 		var sb strings.Builder
 		sb.WriteString("上次专题规划未通过物理校验:")
 		if len(unresolved) > 0 {
 			fmt.Fprintf(&sb, "以下 targetPaths/focusFiles 无法解析到骨架图与符号索引中的真实路径: %s;", strings.Join(unresolved, ", "))
 		}
-		if root != nil && len(root.Children) > 0 {
+		if len(broadMsgs) > 0 {
+			fmt.Fprintf(&sb, "以下目录容器过大(>%d 文件)禁止整包模糊切片,必须收敛到具体子系统或 focusFiles: %s;", thematicBroadContainerThreshold, strings.Join(broadMsgs, ", "))
+		}
+		if len(noProdChapters) > 0 {
+			fmt.Fprintf(&sb, "以下非导论章节仅命中测试文件或 <%d 行短文档桩,必须指定真实生产源码或子系统: %s;", thematicStubDocMinLOC, strings.Join(noProdChapters, ", "))
+		}
+		if len(childHints) > 0 {
+			fmt.Fprintf(&sb, "发现的高产子系统候选路径包括: %s;", strings.Join(childHints, ", "))
+		} else if root != nil && len(root.Children) > 0 {
 			sampleDirs := make([]string, 0, min(len(root.Children), 6))
 			for _, c := range root.Children {
 				if len(sampleDirs) >= 6 {
@@ -1057,7 +1359,7 @@ func planFeedbackText(plan []PlanChapter, root *RepoTreeNode, thematic bool) str
 				fmt.Fprintf(&sb, "可用真实子目录包括: %s;", strings.Join(sampleDirs, ", "))
 			}
 		}
-		sb.WriteString("请逐字复制符号索引或骨架行中的路径标识。")
+		sb.WriteString("请逐字复制符号索引、子系统清单或骨架行中的精确路径标识。")
 		return sb.String()
 	}
 	if root.FileCount <= 3 {
@@ -1193,6 +1495,9 @@ func obtainPlan(ctx context.Context, planner PlannerModel, root *RepoTreeNode, t
 	diag.IntentMode = resp.IntentMode
 	if planDegenerate(resp.Chapters, root, thematic) {
 		diag.PlanDegenerateTriggered = true
+		if thematic {
+			lastRollups = collectBroadContainerRollups(resp.Chapters, root, rollupDepth, lastRollups)
+		}
 		log.Printf("[pipelineb] DrillPlan degenerate plan (root=%s, chapters=%d) -> feedback replan\n", root.Name, len(resp.Chapters))
 		raw2, err2 := planner.Plan(ctx, skeleton, lastRollups, planFeedbackText(resp.Chapters, root, thematic), targetLanguage)
 		if err2 != nil {
@@ -1408,6 +1713,21 @@ func scoreSubtreeFileWithPreset(f FileMap, teachingDepth string, stylePreset str
 
 func scoreSubtreeFile(f FileMap, teachingDepth string, thematic bool) int {
 	score := 0
+	if thematic {
+		if f.IsDoc {
+			if f.LOC < thematicStubDocMinLOC {
+				score -= 300
+			} else {
+				score -= 200
+			}
+		} else if !f.IsTest && !f.IsConfig {
+			// Keep production source above stub docs or config files when AST fields were not extracted.
+			score += 40
+			if f.LOC >= thematicStubDocMinLOC {
+				score += 20
+			}
+		}
+	}
 	if f.IsDoc && !thematic {
 		score += 500
 	}

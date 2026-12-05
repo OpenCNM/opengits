@@ -25,43 +25,8 @@ type searchKindConfig struct {
 
 var gotchaContentTypes = []string{"warning"}
 
-var gotchaSignalTokens = []string{
-	"[!warning]",
-	"[!caution]",
-	":::warning",
-	"breaking",
-	"deprecated",
-	"pitfall",
-	"gotcha",
-	"caveat",
-	"anti-pattern",
-	"migration",
-	"workaround",
-	"踩坑",
-	"陷阱",
-	"反模式",
-	"避坑",
-	"破坏性变更",
-	"不兼容",
-	"迁移",
-	"注意",
-	"警告",
-	"慎用",
-}
-
 func hasGotchaSignal(title, heading, text string) bool {
-	for _, part := range []string{title, heading, text} {
-		if part == "" {
-			continue
-		}
-		lowered := strings.ToLower(part)
-		for _, tok := range gotchaSignalTokens {
-			if strings.Contains(lowered, tok) {
-				return true
-			}
-		}
-	}
-	return false
+	return mdpat.HasGotchaSignal(text, title, heading)
 }
 
 func matchesGotchaLocator(h LocatorHit) bool {
@@ -387,7 +352,7 @@ func (s *readService) runBreakingChanges(ctx context.Context, resolved *Resolved
 		RepositoryID: repo.ID,
 		Query:        query,
 		RawQuery:     query,
-		ContentTypes: gotchaContentTypes,
+		GotchasOnly:  true,
 		UserID:       uidPtr,
 	}
 
@@ -395,29 +360,19 @@ func (s *readService) runBreakingChanges(ctx context.Context, resolved *Resolved
 	var locatorHits []LocatorHit
 	if locatorMode {
 		req.IncludeContent = false
+		req.SnippetMaxLen = 320
 		fetchLimit := maxInt(limit, 5)
-		locatorHits = s.locateRepositorySections(ctx, req, fetchLimit)
-		// Fall back to unfiltered search gated by explicit admonition/risk signals for repos indexed without warning classification.
-		if len(locatorHits) == 0 {
-			fallbackReq := req
-			fallbackReq.ContentTypes = nil
-			locatorHits = filterGotchaLocatorHits(s.locateRepositorySections(ctx, fallbackReq, maxInt(fetchLimit*3, 15)))
-			if len(locatorHits) > fetchLimit {
-				locatorHits = locatorHits[:fetchLimit]
-			}
+		locatorHits = filterGotchaLocatorHits(s.locateRepositorySections(ctx, req, maxInt(fetchLimit*2, 15)))
+		if len(locatorHits) > fetchLimit {
+			locatorHits = locatorHits[:fetchLimit]
 		}
 	} else {
 		req.IncludeContent = true
 		req.TokenBudget = 4_000 // Default search token budget to 4000 so unrequested queries do not blow response size limits.
-		docsResults = s.searchRepositoryDocs(ctx, req)
-		if len(docsResults) == 0 {
-			fallbackReq := req
-			fallbackReq.ContentTypes = nil
-			fallbackReq.Limit = maxInt(limit*3, 15)
-			docsResults = filterGotchaChunkResults(s.searchRepositoryDocs(ctx, fallbackReq))
-			if len(docsResults) > limit {
-				docsResults = docsResults[:limit]
-			}
+		req.Limit = maxInt(limit*2, 15)
+		docsResults = filterGotchaChunkResults(s.searchRepositoryDocs(ctx, req))
+		if len(docsResults) > limit {
+			docsResults = docsResults[:limit]
 		}
 	}
 	breakingCount := len(docsResults) + len(locatorHits)

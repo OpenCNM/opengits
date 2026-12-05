@@ -54,12 +54,22 @@ type DraftOutlineChapter struct {
 	Files   []DraftOutlineFile `json:"files"`
 }
 
+type DraftOutlineDiagnostics struct {
+	IntentMode string `json:"intentMode,omitempty"`
+}
+
+type DraftOutlineStats struct {
+	Diagnostics *DraftOutlineDiagnostics `json:"diagnostics,omitempty"`
+}
+
 type DraftOutlineContent struct {
 	Category     string                `json:"category"`
 	Tags         []string              `json:"tags"`
 	BestUsedFor  []string              `json:"bestUsedFor"`
 	FocusSummary string                `json:"focusSummary,omitempty"`
 	IntentMode   string                `json:"intentMode,omitempty"`
+	CustomPrompt string                `json:"customPrompt,omitempty"`
+	Stats        *DraftOutlineStats    `json:"stats,omitempty"`
 	Outline      []DraftOutlineChapter `json:"outline"`
 	Modules      []ConfirmedModule     `json:"modules"`
 }
@@ -308,8 +318,12 @@ func chaptersFromSnapshots(snapshots []ModuleSnapshot) []ChapterInput {
 	return chapters
 }
 
-func buildCodePlanFromSnapshots(ctx context.Context, cfg Config, deps IngestBodyDeps, job JobRow, sha string, nodes []GitNode, patterns *Patterns, targetLang string, snapshots []ModuleSnapshot) (*ChapterPlan, error) {
-	artifact, gerr := buildGraphArtifact(ctx, cfg, deps, job, sha, nodes)
+func buildCodePlanFromSnapshots(ctx context.Context, cfg Config, deps IngestBodyDeps, job JobRow, sha string, fullNodes, nodes []GitNode, patterns *Patterns, targetLang string, snapshots []ModuleSnapshot) (*ChapterPlan, error) {
+	if len(fullNodes) == 0 {
+		fullNodes = nodes
+	}
+	curatedPaths := extractCuratedPathsFromSnapshots(snapshots)
+	artifact, gerr := buildGraphArtifact(ctx, cfg, deps, job, sha, fullNodes, curatedPaths)
 	if gerr != nil {
 		return nil, gerr
 	}

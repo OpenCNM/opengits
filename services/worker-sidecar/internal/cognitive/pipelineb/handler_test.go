@@ -1379,3 +1379,69 @@ func TestTopSymbolsEntrypointAndExplicitPromptEnrich(t *testing.T) {
 	assert.Contains(t, skel, "apps/examples/bot/src/index.ts")
 	assert.Contains(t, skel, "bootstrapAgent")
 }
+
+func TestEnrichMapWithThematicSampling_OfflineLocalArchiveFallback(t *testing.T) {
+	patterns := loadPatterns(t)
+	defs := loadLangDefs(t)
+
+	themeSrc := "import { renderBase } from './base';\nexport function offlineTheme(mode: string) { return renderBase(mode); }\n"
+	baseFiles := []FileMap{
+		{Path: "pkg/base.ts", LOC: 20, Exports: []string{"renderBase"}},
+	}
+	for i := 0; i < 15; i++ {
+		baseFiles = append(baseFiles, FileMap{Path: fmt.Sprintf("pkg/mod_%d.ts", i), LOC: 10})
+	}
+
+	tests := []struct {
+		name       string
+		useRepoDir bool
+	}{
+		{name: "empty GITHUB_TOKEN reads unpacked local archive via ensureDir/statDir", useRepoDir: false},
+		{name: "empty GITHUB_TOKEN reads local RepoDir directly even without remote fetcher", useRepoDir: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			target := filepath.Join(tmp, "pkg", "theme.ts")
+			require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+			require.NoError(t, os.WriteFile(target, []byte(themeSrc), 0o644))
+
+			m, _ := buildThematicFixtureMap(t, append([]FileMap{{Path: "pkg/theme.ts", LOC: 2}}, baseFiles...))
+
+			h := &Handler{
+				patternsFn: func() cognitive.Patterns { return patterns },
+				defsFn:     func() *rsg.LanguageDefinitions { return defs },
+			}
+			h.SetSampler(&customSamplerFunc{fn: func(ctx context.Context, req SampleRequest) (*OutlineSamplerResult, error) {
+				return &OutlineSamplerResult{NeedFiles: []string{"pkg/theme.ts"}}, nil
+			}})
+			h.SetGitHubConfig("", "", "UA-Offline")
+
+			req := TreeOutlineRequest{
+				Owner:        "o",
+				Repo:         "local-repo",
+				SHA:          "sha-local",
+				CustomPrompt: "围绕 offlineTheme 展开",
+			}
+			if tt.useRepoDir {
+				req.RepoDir = tmp
+			} else {
+				h.SetArchiveStat(func(owner, repo, sha string) bool { return owner == "o" && repo == "local-repo" && sha == "sha-local" })
+				h.ensureDir = func(ctx context.Context, owner, repo, sha string) (string, error) { return tmp, nil }
+			}
+
+			got := h.enrichMapWithThematicSampling(context.Background(), m, req, patterns, nil)
+			var enrichedTheme *FileMap
+			for i := range got.Files {
+				if got.Files[i].Path == "pkg/theme.ts" {
+					enrichedTheme = &got.Files[i]
+				}
+			}
+			require.NotNil(t, enrichedTheme)
+			assert.Contains(t, enrichedTheme.Exports, "offlineTheme", "离线本地归档必须成功提取 AST 导出符号")
+			assert.NotEmpty(t, enrichedTheme.Imports)
+			assert.GreaterOrEqual(t, enrichedTheme.Hotness, 1)
+		})
+	}
+}
