@@ -1,0 +1,149 @@
+[
+  {
+    "id": "google",
+    "name": "Google Gemini",
+    "label": "Google Gemini (AI Studio)",
+    "badgeLabel": "🔴 Google Gemini",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "apiFormat": "openai",
+    "defaultModel": "gemini-3.7-flash",
+    "models": [
+      "gemini-3.7-flash",
+      "gemini-3.1-pro",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-2.5-pro",
+      "gemini-2.5-flash"
+    ],
+    "capabilities": {
+      "supportsJsonSchema": true,
+      "thinkingToggle": "openai_reasoning"
+    }
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "label": "DeepSeek API",
+    "badgeLabel": "🔵 DeepSeek",
+    "baseUrl": "https://api.deepseek.com/v1",
+    "apiFormat": "openai",
+    "defaultModel": "deepseek-v4-pro",
+    "models": [
+      "deepseek-v4-pro",
+      "deepseek-v4-flash"
+    ],
+    "capabilities": {
+      "supportsJsonSchema": false,
+      "thinkingToggle": "none"
+    },
+    "platformCascade": {
+      "priority": 1,
+      "modelId": "deepseek-chat",
+      "label": "DeepSeek V3 (主用)"
+    }
+  },
+  {
+    "id": "zhipu",
+    "name": "智谱 GLM",
+    "label": "智谱 GLM (BigModel / Z.ai)",
+    "badgeLabel": "🟣 智谱 GLM",
+    "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+    "apiFormat": "openai",
+    "defaultModel": "glm-5.3",
+    "models": [
+      "glm-5.3",
+      "glm-5.2",
+      "glm-5",
+      "glm-4-plus"
+    ],
+    "capabilities": {
+      "supportsJsonSchema": true,
+      "thinkingToggle": "none"
+    },
+    "platformCascade": {
+      "priority": 3,
+      "modelId": "glm-4-flash",
+      "label": "智谱 GLM-4 Flash (备选二)"
+    }
+  },
+  {
+    "id": "dashscope",
+    "name": "阿里百炼",
+    "label": "阿里云百炼 (DashScope Qwen)",
+    "badgeLabel": "🟠 阿里百炼",
+    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "apiFormat": "openai",
+    "defaultModel": "qwen3.8-max",
+    "models": [
+      "qwen3.8-max",
+      "qwen3.8-27b",
+      "qwen3.6-flash",
+      "qwen-max-latest",
+      "qwen-plus-latest"
+    ],
+    "capabilities": {
+      "supportsJsonSchema": true,
+      "thinkingToggle": "dashscope_enable_thinking"
+    },
+    "platformCascade": {
+      "priority": 2,
+      "modelId": "qwen-plus",
+      "label": "通义千问 Plus (备选一)"
+    }
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "label": "OpenAI 官方",
+    "badgeLabel": "🟢 OpenAI",
+    "baseUrl": "https://api.openai.com/v1",
+    "apiFormat": "openai",
+    "defaultModel": "gpt-5.6-sol",
+    "models": [
+      "gpt-5.6-sol",
+      "gpt-5.6-terra",
+      "gpt-5.6-luna",
+      "o3-mini",
+      "gpt-4o"
+    ],
+    "capabilities": {
+      "supportsJsonSchema": true,
+      "thinkingToggle": "openai_reasoning"
+    }
+  },
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "label": "Anthropic Claude",
+    "badgeLabel": "🟤 Anthropic",
+    "baseUrl": "https://api.anthropic.com/v1",
+    "apiFormat": "anthropic",
+    "defaultModel": "claude-sonnet-5",
+    "models": [
+      "claude-sonnet-5",
+      "claude-opus-5",
+      "claude-fable-5",
+      "claude-haiku-4-5"
+    ],
+    "capabilities": {
+      "supportsJsonSchema": true,
+      "thinkingToggle": "none"
+    }
+  },
+  {
+    "id": "custom",
+    "name": "自定义端点",
+    "label": "自定义 API 端点",
+    "badgeLabel": "⚪ 自定义端点",
+    "baseUrl": "https://api.example.com/v1",
+    "apiFormat": "openai",
+    "defaultModel": "custom-model",
+    "models": [
+      "custom-model"
+    ],
+    "capabilities": {
+      "supportsJsonSchema": true,
+      "thinkingToggle": "none"
+    }
+  }
+]

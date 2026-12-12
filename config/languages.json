@@ -1,0 +1,84 @@
+{
+  "defaultCode": "zh-CN",
+  "defaultName": "简体中文",
+  "noneCode": "none",
+  "languages": [
+    {
+      "code": "none",
+      "name": "不翻译 (保留原版文风)",
+      "nativeName": "不翻译 (保留原版文风)"
+    },
+    {
+      "code": "zh-CN",
+      "name": "简体中文",
+      "nativeName": "简体中文",
+      "curriculum": { "mainText": "正文", "labPrefix": "实验", "chapterFmt": "第 %d 章" }
+    },
+    {
+      "code": "zh-TW",
+      "name": "繁体中文",
+      "nativeName": "繁體中文",
+      "curriculum": { "mainText": "正文", "labPrefix": "實驗", "chapterFmt": "第 %d 章" }
+    },
+    {
+      "code": "en",
+      "name": "英文",
+      "nativeName": "English",
+      "curriculum": { "mainText": "Main Text", "labPrefix": "Lab", "chapterFmt": "Chapter %d" }
+    },
+    {
+      "code": "ja",
+      "name": "日语",
+      "nativeName": "日本語",
+      "curriculum": { "mainText": "本文", "labPrefix": "ラボ", "chapterFmt": "第 %d 章" }
+    },
+    {
+      "code": "ko",
+      "name": "韩语",
+      "nativeName": "한국어",
+      "curriculum": { "mainText": "본문", "labPrefix": "랩", "chapterFmt": "제 %d 장" }
+    },
+    {
+      "code": "fr",
+      "name": "法语",
+      "nativeName": "Français",
+      "curriculum": { "mainText": "Texte principal", "labPrefix": "TP", "chapterFmt": "Chapitre %d" }
+    },
+    {
+      "code": "de",
+      "name": "德语",
+      "nativeName": "Deutsch",
+      "curriculum": { "mainText": "Haupttext", "labPrefix": "Übung", "chapterFmt": "Kapitel %d" }
+    },
+    {
+      "code": "es",
+      "name": "西班牙语",
+      "nativeName": "Español",
+      "curriculum": { "mainText": "Texto principal", "labPrefix": "Laboratorio", "chapterFmt": "Capítulo %d" }
+    },
+    {
+      "code": "it",
+      "name": "意大利语",
+      "nativeName": "Italiano",
+      "curriculum": { "mainText": "Testo principale", "labPrefix": "Laboratorio", "chapterFmt": "Capitolo %d" }
+    },
+    {
+      "code": "ru",
+      "name": "俄语",
+      "nativeName": "Русский",
+      "curriculum": { "mainText": "Основной текст", "labPrefix": "Практикум", "chapterFmt": "Глава %d" }
+    },
+    {
+      "code": "ar",
+      "name": "阿拉伯语",
+      "nativeName": "العربية",
+      "curriculum": { "mainText": "النص الرئيسي", "labPrefix": "مختبر", "chapterFmt": "الفصل %d" }
+    },
+    {
+      "code": "da",
+      "name": "丹麦语",
+      "nativeName": "Dansk",
+      "curriculum": { "mainText": "Hovedtekst", "labPrefix": "Øvelse", "chapterFmt": "Kapitel %d" }
+    }
+  ]
+}

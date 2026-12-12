@@ -1,0 +1,93 @@
+{
+  "enums": {
+    "GenerationLevel": {
+      "ENHANCED": "enhanced",
+      "TRANSLATED": "translated",
+      "ORIGINAL": "original",
+      "CODE_LESSON": "code_lesson"
+    },
+    "ImportJobStatus": {
+      "QUEUED": "QUEUED",
+      "RUNNING": "RUNNING",
+      "COMPLETED": "COMPLETED",
+      "FAILED": "FAILED"
+    },
+    "ChapterUpdateJobStatus": {
+      "PENDING": "PENDING",
+      "CLAIMED": "CLAIMED",
+      "TRIAL": "TRIAL",
+      "SWAPPED": "SWAPPED",
+      "REJECTED": "REJECTED",
+      "FAILED": "FAILED",
+      "CANCELLED": "CANCELLED"
+    },
+    "DocumentStatus": {
+      "UNPROCESSED": "UNPROCESSED",
+      "PROCESSING": "PROCESSING",
+      "PROCESSED": "PROCESSED",
+      "ERROR": "ERROR"
+    },
+    "NotificationType": {
+      "TRANSCRIPTION_DONE": "transcription_done",
+      "TRANSCRIPTION_FAILED": "transcription_failed",
+      "TUTORIAL_PUBLISHED": "tutorial_published",
+      "TUTORIAL_REJECTED": "tutorial_rejected",
+      "TRANSCRIPTION_REWARD": "transcription_reward",
+      "VERSION_WON": "version_won",
+      "RELAY_OPEN": "relay_open",
+      "CHAPTER_TRIAL_OPEN": "chapter_trial_open",
+      "AUTO_SYNC_APPLIED": "auto_sync_applied",
+      "OFFICIAL_QUEUE_COMPLETED": "official_queue_completed"
+    },
+    "AdvisoryLockPrefix": {
+      "CAS_CHUNKS": "cas_chunks:",
+      "WEB_SYNC_REPO": "web-sync-repo:",
+      "CANONICAL_DOC": "doc:",
+      "MCP_TOKEN_USER": "mcp-token-user:",
+      "FREE_QUEUE_USER": "free-queue:",
+      "FREE_QUEUE_VOTE": "free-queue-vote:"
+    }
+  },
+  "strings": {
+    "WebDocOwner": "web-docs",
+    "WebDocPrefix": "web-docs-"
+  },
+  "sets": {
+    "ForbiddenSSRFPorts": [
+      "21",
+      "22",
+      "23",
+      "25",
+      "53",
+      "69",
+      "110",
+      "111",
+      "135",
+      "137",
+      "138",
+      "139",
+      "143",
+      "389",
+      "445",
+      "636",
+      "1433",
+      "1521",
+      "2049",
+      "2375",
+      "2376",
+      "3306",
+      "3389",
+      "5432",
+      "5984",
+      "6379",
+      "9042",
+      "11211",
+      "27017",
+      "27018",
+      "28017"
+    ]
+  },
+  "limits": {
+    "MaxTokensPerUser": 20
+  }
+}

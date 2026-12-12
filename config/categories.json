@@ -1,0 +1,126 @@
+{
+  "categories": [
+    {
+      "id": "Web Docs",
+      "label": "官方文档",
+      "aliases": [
+        "web docs", "web-docs", "web_doc", "webdoc", "web-doc",
+        "doc", "documentation", "official docs", "官方文档", "文档"
+      ]
+    },
+    {
+      "id": "AI",
+      "label": "AI / 大模型",
+      "aliases": [
+        "ai", "ai/ml", "ai-ml", "artificial intelligence", "artificial-intelligence",
+        "machine learning", "machine-learning", "llm", "llms", "deep learning", "deep-learning",
+        "agent", "agents", "ai / 大模型", "人工智能", "大模型", "机器学习", "深度学习"
+      ]
+    },
+    {
+      "id": "Systems",
+      "label": "系统底层",
+      "aliases": [
+        "systems", "system", "systems programming", "rust", "zig", "c", "cpp", "c++",
+        "kernel", "linux", "ebpf", "security", "crypto", "cryptography",
+        "network", "networking", "protocol", "os", "operating system", "compiler", "compilers",
+        "系统底层", "系统编程", "linux 内核", "内核", "安全密码", "网络协议", "操作系统"
+      ]
+    },
+    {
+      "id": "Cloud",
+      "label": "后端与云原生",
+      "aliases": [
+        "cloud", "cloud-native", "cloud native", "cloudnative", "backend", "server",
+        "database", "databases", "db", "storage", "devops", "dev ops", "ops", "infrastructure",
+        "k8s", "kubernetes", "docker", "microservice", "microservices",
+        "distributed", "distributed systems", "serverless",
+        "云原生", "后端开发", "后端与云原生", "后端", "数据库", "数据库与存储", "微服务", "分布式"
+      ]
+    },
+    {
+      "id": "Web",
+      "label": "Web 全栈",
+      "aliases": [
+        "web", "frontend", "front-end", "ui", "fullstack", "full-stack", "web development",
+        "css", "html", "javascript", "js", "web 全栈", "前端架构", "前端", "全栈"
+      ]
+    },
+    {
+      "id": "Mobile",
+      "label": "移动跨端",
+      "aliases": [
+        "mobile", "ios", "android", "flutter", "swift",
+        "react-native", "react native", "native", "mobile dev", "tauri",
+        "移动跨端", "移动端", "移动开发"
+      ]
+    },
+    {
+      "id": "Gaming",
+      "label": "游戏图形",
+      "aliases": [
+        "gaming", "game", "games", "graphics", "gamedev", "game development",
+        "unity", "godot", "webgl", "webgpu", "opengl", "vulkan",
+        "rendering", "3d", "computer graphics", "游戏图形", "游戏开发", "计算机图形"
+      ]
+    },
+    {
+      "id": "Hardware",
+      "label": "硬件嵌入式",
+      "aliases": [
+        "hardware", "embedded", "robotics", "iot", "arduino", "esp32", "stm32",
+        "risc-v", "riscv", "fpga", "ros", "circuits",
+        "硬件嵌入式", "硬件", "嵌入式", "物联网", "机器人"
+      ]
+    },
+    {
+      "id": "Finance",
+      "label": "商业金融",
+      "aliases": [
+        "finance", "economy", "economics", "quant", "quantitative", "fintech",
+        "trading", "crypto trading", "business",
+        "商业金融", "经济金融", "金融", "量化", "量化金融"
+      ]
+    },
+    {
+      "id": "Science",
+      "label": "科学计算",
+      "aliases": [
+        "science", "computer science", "computer-science", "cs",
+        "data science", "data-science", "academic", "math", "mathematics", "physics", "bioinformatics",
+        "科学计算", "计算机科学", "数据科学", "数学逻辑"
+      ]
+    },
+    {
+      "id": "Others",
+      "label": "综合其它",
+      "aliases": [
+        "books", "book", "ebook", "ebooks", "awesome", "curated", "roadmap",
+        "interview", "handbook", "guide", "guides", "classic", "design pattern", "design patterns",
+        "经典图书", "精选合集", "开源专著", "技术路线图",
+        "others", "other", "imported", "general", "misc", "miscellaneous",
+        "gotchas", "gotcha", "pitfall", "design",
+        "综合其它", "其它", "其他", "未分类", "设计", "避坑指北"
+      ]
+    }
+  ],
+  "extraLabels": {
+    "all": "全部",
+    "AI/ML": "AI / 大模型",
+    "Artificial Intelligence": "AI / 大模型",
+    "Kernel": "Linux 内核",
+    "Frontend": "前端架构",
+    "Backend": "后端开发",
+    "Database": "数据库",
+    "DevOps": "DevOps",
+    "Network": "网络协议",
+    "Security": "安全密码",
+    "Computer Science": "计算机科学",
+    "Data Science": "数据科学",
+    "Design": "设计",
+    "Economy": "经济金融",
+    "Gotchas": "避坑指北",
+    "WebDoc": "官方文档",
+    "web-docs": "官方文档"
+  }
+}

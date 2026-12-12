@@ -1,0 +1,291 @@
+package transcription
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/opengits/worker-sidecar/internal/archive"
+	"github.com/opengits/worker-sidecar/internal/chapter"
+	"github.com/opengits/worker-sidecar/internal/cognitive"
+	"github.com/opengits/worker-sidecar/internal/doc"
+	"github.com/opengits/worker-sidecar/internal/pipeline"
+	"github.com/opengits/worker-sidecar/internal/platform/client"
+)
+
+func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps, prep *PrepareResult, requestedBy string) (BodyOutcome, string, error) {
+	reporter := newProgressReporter(deps.Store, prep.Doc.ID, 3*time.Second)
+	reporter.Report(ctx, "正在准备章节材料与上下文...", 15, true)
+
+	mat := collectChapterGroundingMaterials(ctx, cfg, deps, prep, prep.Doc.Path, prep.Doc.Title, prep.Doc.Repository.GitSha)
+	snapshot := mat.snapshot
+	allSnapshots := mat.allSnapshots
+	chapterOrder := mat.chapterOrder
+	totalChapters := mat.totalChapters
+	isFinalChapter := mat.isFinalChapter
+	chapterTitle := mat.chapterTitle
+	chapterDesc := mat.chapterDesc
+	directories := mat.directories
+	filePaths := mat.filePaths
+	ref := mat.ref
+	snippets := mat.snippets
+	refs := mat.refs
+	groundingIndex := mat.groundingIndex
+	ranks := mat.ranks
+	readArchiveFile := mat.readArchiveFile
+	executionSpine := mat.executionSpine
+	focusSymbols := mat.focusSymbols
+	focusList := mat.focusList
+	cog := mat.cog
+	architectureSkeleton := mat.architectureSkeleton
+
+	nextChapterTitle := ""
+	if !isFinalChapter && totalChapters > 0 {
+		nextOrder := chapterOrder + 1
+		for _, s := range allSnapshots {
+			order := s.TeachingOrder
+			if order <= 0 {
+				order = s.ChapterNo
+			}
+			if order == nextOrder {
+				nextChapterTitle = s.Title
+				break
+			}
+		}
+		if nextChapterTitle == "" && chapterOrder < len(allSnapshots) {
+			nextChapterTitle = allSnapshots[chapterOrder].Title
+		}
+	}
+
+	if len(filePaths) > 0 && len(snippets) == 0 {
+		return BodyFailed,
+			fmt.Sprintf("code-chapter archive files unreadable for %s (expected %d files, got 0)", prep.Doc.Path, len(filePaths)),
+			fmt.Errorf("code-chapter archive files unreadable for %s (expected %d files, got 0)", prep.Doc.Path, len(filePaths))
+	}
+
+	evidence := chapter.BuildChapterEvidence(snippets, chapter.EvidenceOptions{
+		SymbolsByFile: groundingIndex.SymbolsByFile,
+		Ranks:         ranks,
+		ReadFile:      readArchiveFile,
+	})
+	filesSummary := evidence.FilesSummary
+
+	executionSpineSection := chapter.FormatExecutionSpineSection(executionSpine)
+	var repoTreePaths []string
+	if nodes, ok := archive.TreeFromArchive(cfg.ArchiveRoot, prep.Doc.Repository.Owner, prep.Doc.Repository.Repo, ref); ok {
+		repoTreePaths = make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			if n.Type == "blob" && n.Path != "" {
+				repoTreePaths = append(repoTreePaths, n.Path)
+			}
+		}
+	}
+	commitIntents := fetchChapterCommitIntents(ctx, deps, prep.Doc.Repository.Owner, prep.Doc.Repository.Repo, ref, filePaths)
+	intentBrief := chapter.BuildChapterIntentBrief(chapter.IntentOptions{
+		ChapterFiles:  filePaths,
+		FocusSymbols:  focusList,
+		SymbolsByFile: groundingIndex.SymbolsByFile,
+		ReadFile:      readArchiveFile,
+		RepoTreePaths: repoTreePaths,
+		CommitIntents: commitIntents,
+	})
+	intentBriefSection := chapter.FormatChapterIntentSection(intentBrief)
+
+	scaffold := ""
+	if snapshot != nil && cog.Phase != "" {
+		scaffold = BuildCognitiveScaffoldSection(cog, chapterOrder)
+	}
+	if executionSpineSection != "" {
+		if scaffold != "" {
+			scaffold = scaffold + "\n\n" + executionSpineSection
+		} else {
+			scaffold = executionSpineSection
+		}
+	}
+	if intentBriefSection != "" {
+		if scaffold != "" {
+			scaffold = scaffold + "\n\n" + intentBriefSection
+		} else {
+			scaffold = intentBriefSection
+		}
+	}
+
+	var precedentItems []UpstreamPrecedentItem
+	if deps.Store != nil && prep.Doc.RepositoryID != "" {
+		items, err := deps.Store.GetUpstreamChapterPrecedents(ctx, prep.Doc.RepositoryID, cog.UpstreamModules, chapterOrder)
+		if err == nil && len(items) > 0 {
+			precedentItems = items
+		}
+	}
+	if len(precedentItems) == 0 && len(allSnapshots) > 0 {
+		precedentItems = ExtractPrecedentsFromSnapshots(allSnapshots, cog.UpstreamModules, chapterOrder)
+	}
+	upstreamTerminology := BuildUpstreamTerminologySection(precedentItems)
+
+	targetLang := "zh"
+	if prep.Effective.TargetLanguage != nil && *prep.Effective.TargetLanguage != "" && *prep.Effective.TargetLanguage != "none" {
+		targetLang = *prep.Effective.TargetLanguage
+	}
+
+	teachingDepth := "standard"
+	if prep.Effective.TeachingDepth != nil && strings.TrimSpace(*prep.Effective.TeachingDepth) != "" {
+		teachingDepth = strings.ToLower(strings.TrimSpace(*prep.Effective.TeachingDepth))
+	} else if td, ok := prep.Doc.RepoProfile["teachingDepth"].(string); ok && strings.TrimSpace(td) != "" {
+		teachingDepth = strings.ToLower(strings.TrimSpace(td))
+	} else if prep.Effective.TranscriptionPreset != nil && *prep.Effective.TranscriptionPreset != "" {
+		if d, ok := presetTeachingDepth[*prep.Effective.TranscriptionPreset]; ok {
+			teachingDepth = d
+		}
+	}
+
+	vars := map[string]any{
+		"chapterIndex":                chapterOrder,
+		"totalChapters":               totalChapters,
+		"isFinalChapter":              isFinalChapter,
+		"nextChapterTitle":            nextChapterTitle,
+		"chapterTitle":                chapterTitle,
+		"chapterDescription":          chapterDesc,
+		"targetLanguage":              targetLang,
+		"teachingDepth":               teachingDepth,
+		"moduleDirectories":           directories,
+		"cognitiveScaffold":           scaffold,
+		"executionSpineSection":       executionSpineSection,
+		"intentBriefSection":          intentBriefSection,
+		"architectureSkeletonSection": architectureSkeleton,
+		"upstreamTerminologySection":  upstreamTerminology,
+		"groundingFeedback":           "",
+		"filesSummary":                filesSummary,
+		"slotMenu":                    evidence.SlotMenu,
+		"slotMenuText":                chapter.FormatSlotMenuWithSpine(evidence.SlotMenu, focusSymbols),
+		"chapterOutlineSection":       BuildChapterOutlineSection(allSnapshots, chapterOrder),
+	}
+	if v := prep.Effective.CustomPrompt; v != nil && *v != "" {
+		vars["styleDirective"] = *v
+	}
+	if v := prep.Effective.TranscriptionPreset; v != nil && *v != "" {
+		vars["stylePreset"] = *v
+	} else if prep.Doc.RepoProfile != nil {
+		if tp, ok := prep.Doc.RepoProfile["transcriptionPreset"].(string); ok && strings.TrimSpace(tp) != "" {
+			vars["stylePreset"] = strings.TrimSpace(tp)
+		} else if ep, ok := prep.Doc.RepoProfile["editionPreset"].(string); ok && strings.TrimSpace(ep) != "" {
+			vars["stylePreset"] = strings.TrimSpace(ep)
+		}
+	}
+
+	var uid *string
+	if strings.TrimSpace(requestedBy) != "" {
+		uid = &requestedBy
+	} else if prep.Doc.OwnerUserID != nil && strings.TrimSpace(*prep.Doc.OwnerUserID) != "" {
+		uid = prep.Doc.OwnerUserID
+	}
+
+	llmCtx := reporter.WrapContext(ctx, 20, 85, "代码章节")
+	llmRes, err := withLlmRetry(ctx, func() (LlmTextResult, error) {
+		return deps.Llm.Complete(llmCtx, "code_chapter_lesson", vars, uid)
+	})
+	if err != nil {
+		if isDeferrableErr(err) {
+			return BodyDeferred, "", err
+		}
+		// Failed or empty LLM output fails closed rather than publishing a scaffold fallback.
+		return BodyFailed, fmt.Sprintf("code-chapter LLM failed for %s: %v", prep.Doc.Path, err), fmt.Errorf("code-chapter llm: %w", err)
+	}
+	if strings.TrimSpace(llmRes.Text) == "" {
+		return BodyFailed,
+			fmt.Sprintf("code-chapter empty completion for %s (finish_reason=%s — reasoning budget burn?)", prep.Doc.Path, llmRes.FinishReason),
+			fmt.Errorf("code-chapter llm: empty completion (finish_reason=%s)", llmRes.FinishReason)
+	}
+	reporter.Report(ctx, "正在执行 AST 校验与装甲收敛...", 90, true)
+
+	snappedSlots := 0
+	// Omitting FallbackBuilder retains sanitized LLM text with ValidationError set for the final fail-closed gate.
+	convPipeline := buildChapterConvergencePipeline(ctx, cfg, deps, prep, prep.Doc.Path, mat, true, &snappedSlots)
+
+	isTruncated := pipeline.IsTruncatedFinishReason(llmRes.FinishReason)
+	firstPass := convPipeline.Execute(ctx, llmRes.Text, uid, isTruncated)
+
+	res, ledger, gateErr := runGroundingGate(groundingGateParams{
+		Ctx:              ctx,
+		Llm:              deps.Llm,
+		RewriteCtx:       reporter.WrapContext(ctx, 92, 96, "定向重写"),
+		Uid:              uid,
+		Vars:             vars,
+		Pipeline:         &convPipeline,
+		Index:            groundingIndex,
+		Ranks:            ranks,
+		Refs:             refs,
+		DocPath:          prep.Doc.Path,
+		ChapterFilePaths: filePaths,
+		FirstPass:        firstPass,
+		FirstCallID:      llmRes.CallID,
+		FirstBriefState:  llmRes.BriefState,
+		SnappedSlots:     &snappedSlots,
+		OnRewrite: func() {
+			reporter.Report(ctx, "事实校验未通过，正在定向重写...", 92, true)
+		},
+	})
+	if gateErr != nil {
+		if isDeferrableErr(gateErr) {
+			return BodyDeferred, "", gateErr
+		}
+		return BodyFailed, fmt.Sprintf("code-chapter grounding gate rejected %s: %v", prep.Doc.Path, gateErr), fmt.Errorf("code-chapter grounding: %w", gateErr)
+	}
+	log.Printf("%s", ledger.LogLine())
+
+	// Final fail-closed gate rejects unrepairable JSX/frontmatter so broken MDX never reaches readers.
+	if res.ValidationError != "" {
+		return BodyFailed,
+			fmt.Sprintf("code-chapter mdx convergence failed for %s: %s", prep.Doc.Path, res.ValidationError),
+			fmt.Errorf("code-chapter mdx convergence: %s", res.ValidationError)
+	}
+
+	sourceFiles := intersectChapterSourceFiles(ledger.Report, filePaths)
+
+	prep.Doc.Title = chapterTitle
+	prep.Doc.SourceFiles = sourceFiles
+	prep.GenerationLevel = doc.GenerationLevelCodeLesson
+	return BodyDone, res.FinalContent, nil
+}
+
+func fetchChapterCommitIntents(ctx context.Context, deps BodyDeps, owner, repo, ref string, filePaths []string) []chapter.CommitIntent {
+	if len(filePaths) == 0 || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || strings.TrimSpace(ref) == "" {
+		return nil
+	}
+	prodFiles := make([]string, 0, len(filePaths))
+	for _, f := range filePaths {
+		if !cognitive.IsAuxiliaryPath(f) && !cognitive.IsGeneratedCodeArtifact(f) {
+			prodFiles = append(prodFiles, f)
+		}
+	}
+	if len(prodFiles) == 0 {
+		return nil
+	}
+	if deps.FetchCommitIntents != nil {
+		return deps.FetchCommitIntents(ctx, owner, repo, ref, prodFiles)
+	}
+	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("OCTOKIT_PERSONAL_ACCESS_TOKEN"))
+	}
+	if token == "" {
+		return nil
+	}
+	apiBase := strings.TrimSpace(os.Getenv("GITHUB_API_BASE"))
+	raw := client.FetchMultiLineFileCommits(ctx, apiBase, token, owner, repo, ref, prodFiles)
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]chapter.CommitIntent, 0, len(raw))
+	for _, r := range raw {
+		out = append(out, chapter.CommitIntent{
+			File:    r.File,
+			Sha:     r.Sha,
+			Subject: r.Subject,
+			Body:    r.Body,
+		})
+	}
+	return out
+}
