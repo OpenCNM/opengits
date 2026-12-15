@@ -111,12 +111,23 @@ func ParseOutlineWithMeta(raw string) ([]cognitive.OutlineChapter, *cognitive.Bo
 
 	var items []rawChapterItem
 	var owner map[string]json.RawMessage
+	var rootMap map[string]json.RawMessage
 	assemble := func() ([]cognitive.OutlineChapter, *cognitive.BookNarrativeBrief, error) {
 		out, err := validateAndAssembleOutline(items)
-		if owner == nil {
-			return out, nil, err
+		if err != nil {
+			return nil, nil, err
 		}
-		return out, cognitive.DecodeBookBrief(owner["bookBrief"]), err
+		if owner != nil {
+			if brief := cognitive.DecodeBookBrief(owner["bookBrief"]); brief != nil {
+				return out, brief, nil
+			}
+		}
+		if rootMap != nil {
+			if brief := cognitive.DecodeBookBrief(rootMap["bookBrief"]); brief != nil {
+				return out, brief, nil
+			}
+		}
+		return out, nil, nil
 	}
 
 	if strings.HasPrefix(clean, "[") && strings.HasSuffix(clean, "]") {
@@ -141,8 +152,9 @@ func ParseOutlineWithMeta(raw string) ([]cognitive.OutlineChapter, *cognitive.Bo
 		jsonStr := clean[braceStart : braceEnd+1]
 		var rawMap map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(jsonStr), &rawMap); err == nil && len(rawMap) > 0 {
+			rootMap = rawMap
 			aliasKeys := []string{"chapters", "modules", "tableOfContents", "sections"}
-			containerKeys := []string{"data", "result", "plan", "output", "response"}
+			containerKeys := []string{"data", "result", "plan", "curriculum", "course", "output", "response"}
 
 			type chapterNode struct {
 				owner    map[string]json.RawMessage

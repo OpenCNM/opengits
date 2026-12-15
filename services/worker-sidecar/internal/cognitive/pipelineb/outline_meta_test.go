@@ -108,7 +108,7 @@ func TestFormatPromptSpotlightMapLine(t *testing.T) {
 			}
 			require.Contains(t, line, " | doc:")
 			doc := strings.TrimSpace(strings.SplitN(line, " | doc:", 2)[1])
-			assert.Equal(t, clipRunes(longDoc, spotlightDocMaxRunes), doc)
+			assert.Equal(t, strings.Repeat("说明", 23)+"说…", doc)
 			assert.LessOrEqual(t, len([]rune(doc)), spotlightDocMaxRunes)
 		})
 	}
@@ -197,4 +197,19 @@ func TestRunDrill_ReplanWithoutBriefInheritsFirstPlanBrief(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Replanned)
 	assert.Equal(t, &cognitive.BookNarrativeBrief{ArchitectPersona: "首位讲述者", MacroThesis: "首轮总论点"}, res.BookBrief)
+}
+
+func TestParseOutlineWithMeta_RootBriefWithNestedChaptersAndCaseInsensitiveRole(t *testing.T) {
+	raw := `{"bookBrief":` + testBookBriefJSON + `,"curriculum":{"chapters":[{"name":"第 1 章","summary":"s","files":["a.go"],"phase":"入门","chapterRole":"OPENING_THESIS","thesisRole":"立论"}]}}`
+	chapters, brief, err := ParseOutlineWithMeta(raw)
+	require.NoError(t, err)
+	require.Len(t, chapters, 1)
+	assert.Equal(t, testBookBrief(), brief)
+	assert.Equal(t, cognitive.ChapterRoleOpeningThesis, chapters[0].ChapterRole)
+
+	// Empty bookBrief object in a replan must normalize to nil so it never overwrites a valid initial brief.
+	p, err := parsePlan(`{"bookBrief":{},"chapters":[{"name":"c1","summary":"s","targetPaths":["core"],"phase":"入门","chapterRole":"CLOSING_SYNTHESIS"}]}`)
+	require.NoError(t, err)
+	assert.Nil(t, p.BookBrief)
+	assert.Equal(t, cognitive.ChapterRoleClosingSynthesis, p.Chapters[0].ChapterRole)
 }

@@ -44,6 +44,18 @@ func TestSalvageOutlineWithMeta(t *testing.T) {
 			raw:          `[{"name":"第 1 章: 入口","summary":"s","files":["src/a.c"],"phase":"入门"},{"name":"第 2 章: 校验","summary":"cut`,
 			wantChapters: 1,
 		},
+		{
+			name:         "think block mentioning bookBrief does not hide the real brief",
+			raw:          `<think>I should emit "bookBrief" first</think>{"bookBrief":` + testBookBriefJSON + `,"chapters":[{"name":"第 1 章: 入口","summary":"s","files":["src/a.c"],"phase":"入门"},{"name":"第 2 章: 校验","summary":"cut`,
+			wantChapters: 1,
+			wantBrief:    testBookBrief(),
+		},
+		{
+			name:         "string value equal to bookBrief inside chapters does not mask trailing top-level bookBrief",
+			raw:          `{"chapters":[{"name":"第 1 章: 入口","summary":"bookBrief","files":["bookBrief","src/a.c"],"phase":"入门"}],"bookBrief":` + testBookBriefJSON + `,"extra":"cut`,
+			wantChapters: 1,
+			wantBrief:    testBookBrief(),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,8 +79,8 @@ func TestOutlineRepairPrompt(t *testing.T) {
 			want:     []string{"bookBrief", "chapterRole", "thesisRole", "chapters"},
 		},
 		{
-			name:       "non-thematic repair keeps the bare chapter array",
-			want:       []string{`"name"`, `"summary"`, `"files"`, `"phase"`},
+			name:       "non-thematic repair uses the chapters object wrapper without brief",
+			want:       []string{`"chapters"`, `"name"`, `"summary"`, `"files"`, `"phase"`},
 			wantAbsent: []string{"bookBrief"},
 		},
 	}
@@ -134,6 +146,42 @@ func TestRunWithIntent_CutResponseKeepsBriefAndResumesWithRoles(t *testing.T) {
 	require.Len(t, model.prompts, 2, "salvage + one continuation; the repair prompt must never be reached")
 	assert.Contains(t, model.prompts[1], "第 1 章：入口")
 	assert.Contains(t, model.prompts[1], "chapterRole")
+	assert.Contains(t, model.prompts[1], `{"chapters": [...]}`)
+	assert.True(t, res.Diagnostics.TruncatedSalvaged)
+	assert.False(t, res.Diagnostics.ContinuationFailed)
+}
+
+func TestRunWithIntent_ContinuationAndRepairRecoverBrief(t *testing.T) {
+	patterns := loadPatterns(t)
+	m := &RepoMap{
+		RepoName: "demo",
+		Files: []FileMap{
+			{Path: "main.go", LOC: 100, Exports: []string{"main"}},
+			{Path: "runner.go", LOC: 200, Exports: []string{"Run"}},
+		},
+	}
+
+	t.Run("continuation recovers brief when cut prefix omitted it", func(t *testing.T) {
+		model := &cutThenResumeModel{responses: []string{
+			`{"chapters":[{"name":"第 1 章：入口","summary":"主入口","files":["main.go"],"phase":"入门"},{"name":"第 2 章：被截断","summary":"cut`,
+			`{"bookBrief":` + testBookBriefJSON + `,"chapters":[{"name":"第 2 章：执行","summary":"运行","files":["runner.go"],"phase":"实战","chapterRole":"closing_synthesis","thesisRole":"收束"}]}`,
+		}}
+		res, err := RunWithIntent(context.Background(), m, model, patterns, "zh-CN", ResolveOutlineIntent("聚焦 main 入口", ""))
+		require.NoError(t, err)
+		assert.Equal(t, testBookBrief(), res.BookBrief)
+		require.Len(t, res.Chapters, 2)
+	})
+
+	t.Run("truncated repair salvage keeps repBrief", func(t *testing.T) {
+		model := &cutThenResumeModel{responses: []string{
+			`{"chapters":[{"name":"无效章","summary":"无文件","files":[]}]}`,
+			`{"bookBrief":` + testBookBriefJSON + `,"chapters":[{"name":"第 1 章：入口","summary":"主入口","files":["main.go"],"phase":"入门"},{"name":"第 2 章：截断","summary":"cut`,
+		}}
+		res, err := RunWithIntent(context.Background(), m, model, patterns, "zh-CN", ResolveOutlineIntent("聚焦 main 入口", ""))
+		require.NoError(t, err)
+		assert.Equal(t, testBookBrief(), res.BookBrief)
+		require.Len(t, res.Chapters, 1)
+	})
 }
 
 // A token-limit cut is a generation failure that a fresh sample can recover, so the planner must retry it like any
