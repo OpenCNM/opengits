@@ -170,14 +170,25 @@ export interface LlmGatewayDeps {
   cascadeCandidates?: ModelCandidate[];
 }
 
+function stripReasoningBlocks(text: string): string {
+  // Strip closed <think>...</think> blocks and any trailing unclosed <think>... so braces inside
+  // reasoning prose never mask a truncated or real JSON container.
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '');
+}
+
 function extractFirstJsonObject(text: string): unknown | undefined {
-  const start = text.indexOf('{');
-  if (start < 0) return undefined;
+  const clean = stripReasoningBlocks(text);
+  const objStart = clean.indexOf('{');
+  const arrStart = clean.indexOf('[');
+  if (objStart < 0 && arrStart < 0) return undefined;
+  const start = arrStart >= 0 && (objStart < 0 || arrStart < objStart) ? arrStart : objStart;
+  const openCh = clean[start];
+  const closeCh = openCh === '[' ? ']' : '}';
   let depth = 0;
   let inString = false;
   let escaped = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = start; i < clean.length; i++) {
+    const ch = clean[i];
     if (escaped) {
       escaped = false;
       continue;
@@ -191,12 +202,12 @@ function extractFirstJsonObject(text: string): unknown | undefined {
       continue;
     }
     if (inString) continue;
-    if (ch === '{') depth++;
-    else if (ch === '}') {
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
       depth--;
       if (depth === 0) {
         try {
-          return JSON.parse(text.slice(start, i + 1));
+          return JSON.parse(clean.slice(start, i + 1));
         } catch {
           return undefined;
         }
@@ -682,7 +693,11 @@ export function runLlmGatewayStream(
         return;
       }
 
-      let lastStreamCandidate: ModelCandidate | null = null;
+      const streamCandidateRef: { current: ModelCandidate | null } = { current: null };
+      let streamDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+      let streamDeadlineAbort: AbortController | null = null;
+      let onSessionAbortForDeadline: (() => void) | null = null;
+      let streamDeadlineMs: number | undefined;
       try {
         if (session.cancelled) {
           session.setOutcome('cancelled');
@@ -746,6 +761,24 @@ export function runLlmGatewayStream(
         }
 
         const prompt = await purpose.compile(effectiveVariables);
+        // Mirror runLlmGatewayGenerate's purpose deadline so streaming purposes enforce timeoutMs too.
+        streamDeadlineMs = purpose.timeoutMs;
+        if (streamDeadlineMs) {
+          streamDeadlineAbort = new AbortController();
+          onSessionAbortForDeadline = () => streamDeadlineAbort?.abort(session.upstreamAbort.signal.reason);
+          if (session.upstreamAbort.signal.aborted) {
+            streamDeadlineAbort.abort(session.upstreamAbort.signal.reason);
+          } else {
+            session.upstreamAbort.signal.addEventListener('abort', onSessionAbortForDeadline, { once: true });
+          }
+          streamDeadlineTimer = setTimeout(() => {
+            streamDeadlineAbort?.abort(new Error(`purpose deadline exceeded (${streamDeadlineMs}ms)`));
+          }, streamDeadlineMs);
+        }
+        const streamDeadlineExceeded = () =>
+          Boolean(streamDeadlineAbort?.signal.aborted) && !session.cancelled;
+        const effectiveStreamSignal = streamDeadlineAbort?.signal ?? session.upstreamAbort.signal;
+
         const common = {
           prompt,
           userId: payload.userId ?? undefined,
@@ -777,16 +810,19 @@ export function runLlmGatewayStream(
           userId: payload.userId,
           breaker,
           isAborted: () => session.cancelled,
+          isDeadlineExceeded: streamDeadlineExceeded,
+          onAttemptStart: () => session.beginCascadeAttempt(),
+          hasAttemptEmittedOutput: () => session.hasEmittedContentInAttempt(),
           onCascade: () => session.resetForCascade(),
           attempt: async ({ candidate, actualModelMeta }) => {
-            lastStreamCandidate = candidate;
+            streamCandidateRef.current = candidate;
             const injectableModel = candidate.apiKey ? toInjectableStructuredModel(candidate) : undefined;
             const candidateCommon = {
               ...common,
               provider: candidate.provider,
               modelId: candidate.modelId,
               ...(injectableModel ? { model: injectableModel } : {}),
-              abortSignal: session.upstreamAbort.signal,
+              abortSignal: effectiveStreamSignal,
             };
 
             if (purpose.kind === 'text') {
@@ -851,17 +887,19 @@ export function runLlmGatewayStream(
             if (session.cancelled) {
               return { ok: false, aborted: true };
             }
-            const { finishReason, usage } = await session.resolveMetadata(streamResult);
-            let extracted = extractFirstJsonObject(fullText);
+            const { finishReason, rawFinishReason, usage } = await session.resolveMetadata(streamResult);
+            const strippedText = stripReasoningBlocks(fullText);
+            let extracted = extractFirstJsonObject(strippedText);
             // A token-limit cut leaves containers open: the closer must not turn the missing tail into a shorter valid payload.
-            const truncated = isTruncatedFinishReason(finishReason);
+            const truncated =
+              isTruncatedFinishReason(finishReason) || isTruncatedFinishReason(rawFinishReason);
             if (extracted === undefined) {
-              extracted = fastExtractJsonObject(fullText, { closeTruncated: !truncated });
+              extracted = fastExtractJsonObject(strippedText, { closeTruncated: !truncated });
             }
             if (extracted === undefined) {
               if (truncated) {
                 throw new TruncatedOutputError(
-                  `streamed output hit the token limit before its JSON closed (finishReason=${String(finishReason)}, len=${fullText.length})`
+                  `streamed output hit the token limit before its JSON closed (finishReason=${String(rawFinishReason ?? finishReason)}, len=${fullText.length})`
                 );
               }
               throw new Error(`streamed output contains no complete JSON object (len=${fullText.length})`);
@@ -891,6 +929,18 @@ export function runLlmGatewayStream(
           session.setOutcome('cancelled');
           return;
         }
+        if (cascadeRes.status === 'deadline_exceeded') {
+          const cand = streamCandidateRef.current;
+          session.setOutcome('error');
+          session.send({
+            type: 'error',
+            ok: false,
+            code: 'UPSTREAM_NETWORK_ERROR',
+            message: `purpose deadline exceeded (${streamDeadlineMs}ms)`,
+            ...(cand ? { provider: cand.provider, model: cand.modelId } : {}),
+          });
+          return;
+        }
         if (cascadeRes.status === 'all_circuit_broken') {
           session.setOutcome('error');
           session.send({
@@ -902,17 +952,18 @@ export function runLlmGatewayStream(
           return;
         }
         if (cascadeRes.status === 'fatal_error') {
-          lastStreamCandidate = cascadeRes.candidate;
+          streamCandidateRef.current = cascadeRes.candidate;
           throw cascadeRes.error;
         }
         if (cascadeRes.status === 'exhausted' && cascadeRes.lastError) {
-          lastStreamCandidate = cascadeRes.lastCandidate;
+          streamCandidateRef.current = cascadeRes.lastCandidate;
           throw cascadeRes.lastError;
         }
       } catch (err) {
         if (session.cancelled) {
           session.setOutcome('cancelled');
         } else {
+          const cand = streamCandidateRef.current;
           session.setOutcome('error');
           if (err instanceof UserKeyUnavailableError) {
             session.send({ type: 'error', ok: false, code: err.code, message: err.message });
@@ -922,7 +973,7 @@ export function runLlmGatewayStream(
               ok: false,
               code: 'MISSING_API_KEY',
               message: err.message,
-              ...(lastStreamCandidate ? { provider: lastStreamCandidate.provider, model: lastStreamCandidate.modelId } : {}),
+              ...(cand ? { provider: cand.provider, model: cand.modelId } : {}),
             });
           } else if (err instanceof BudgetExceededError) {
             session.send({
@@ -930,10 +981,10 @@ export function runLlmGatewayStream(
               ok: false,
               code: 'BUDGET_EXCEEDED',
               message: 'LLM budget exceeded — defer and retry later',
-              ...(lastStreamCandidate ? { provider: lastStreamCandidate.provider, model: lastStreamCandidate.modelId } : {}),
+              ...(cand ? { provider: cand.provider, model: cand.modelId } : {}),
             });
           } else {
-            const failure = toGatewayFailure(err, lastStreamCandidate);
+            const failure = toGatewayFailure(err, cand);
             session.send({
               type: 'error',
               ...failure,
@@ -941,6 +992,10 @@ export function runLlmGatewayStream(
           }
         }
       } finally {
+        if (streamDeadlineTimer) clearTimeout(streamDeadlineTimer);
+        if (onSessionAbortForDeadline) {
+          session.upstreamAbort.signal.removeEventListener('abort', onSessionAbortForDeadline);
+        }
         session.terminate(session.currentOutcome);
       }
     },

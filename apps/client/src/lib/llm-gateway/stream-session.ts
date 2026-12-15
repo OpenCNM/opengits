@@ -43,6 +43,7 @@ export interface StreamSessionOptions {
 
 export interface StreamMetadataInput {
   finishReason?: Promise<unknown> | unknown;
+  rawFinishReason?: Promise<unknown> | unknown;
   usage?: Promise<unknown> | unknown;
   getStreamError?: () => unknown;
 }
@@ -87,6 +88,8 @@ export class StreamSession {
   private terminated = false;
   private hasLoggedDroppedFrame = false;
   private hasLoggedUnknownPart = false;
+  private cascadeResetPending = false;
+  private attemptContentChunks = 0;
 
   private readonly abortHandler: () => void;
 
@@ -219,12 +222,30 @@ export class StreamSession {
     }
   }
 
+  beginCascadeAttempt(): void {
+    this.attemptContentChunks = 0;
+  }
+
+  hasEmittedContentInAttempt(): boolean {
+    return this.attemptContentChunks > 0;
+  }
+
+  // Defer sending "reset" until the backup candidate actually emits a chunk so a skipped (OPEN) or
+  // zero-byte backup failure never wipes the prior candidate's salvageable partial output.
   resetForCascade(): void {
     if (this.eventsHistogram.chunk_content > 0 || this.eventsHistogram.chunk_reasoning > 0) {
-      this.send({ type: 'reset', reason: 'cascade' });
-      this.eventsHistogram.chunk_content = 0;
-      this.eventsHistogram.chunk_reasoning = 0;
+      this.cascadeResetPending = true;
     }
+  }
+
+  private flushPendingCascadeReset(): void {
+    if (!this.cascadeResetPending) return;
+    this.cascadeResetPending = false;
+    this.send({ type: 'reset', reason: 'cascade' });
+    this.eventsHistogram.chunk_content = 0;
+    this.eventsHistogram.chunk_reasoning = 0;
+    this.partsHistogram.text = 0;
+    this.partsHistogram.reasoning = 0;
   }
 
   // Surface AI SDK error/abort parts immediately instead of letting finishReason collapse to NoOutputGeneratedError.
@@ -260,16 +281,6 @@ export class StreamSession {
       }
 
       const norm = normalizeStreamPart(rawPart);
-      if (norm.kind === 'content') {
-        this.partsHistogram.text++;
-      } else if (norm.kind === 'reasoning') {
-        this.partsHistogram.reasoning++;
-      } else if (norm.kind === 'other') {
-        this.partsHistogram.other++;
-      } else {
-        this.partsHistogram.unknown++;
-      }
-
       if (norm.kind === 'unknown' && !this.hasLoggedUnknownPart) {
         this.hasLoggedUnknownPart = true;
         console.warn(
@@ -285,20 +296,39 @@ export class StreamSession {
       }
 
       if (norm.kind === 'content' && norm.text) {
+        this.flushPendingCascadeReset();
+        this.partsHistogram.text++;
+        this.attemptContentChunks++;
         fullText += norm.text;
         this.send({ type: 'chunk', kind: 'content', delta: norm.text });
       } else if (norm.kind === 'reasoning' && norm.text) {
+        this.flushPendingCascadeReset();
+        this.partsHistogram.reasoning++;
         this.send({ type: 'chunk', kind: 'reasoning', delta: norm.text });
+      } else if (norm.kind === 'content') {
+        this.partsHistogram.text++;
+      } else if (norm.kind === 'reasoning') {
+        this.partsHistogram.reasoning++;
+      } else if (norm.kind === 'other') {
+        this.partsHistogram.other++;
+      } else {
+        this.partsHistogram.unknown++;
       }
     }
     return fullText;
   }
 
-  async resolveMetadata(streamResult: StreamMetadataInput): Promise<{ finishReason: unknown; usage: unknown }> {
+  async resolveMetadata(
+    streamResult: StreamMetadataInput
+  ): Promise<{ finishReason: unknown; rawFinishReason?: unknown; usage: unknown }> {
     try {
       const finishReason = await Promise.resolve(streamResult.finishReason ?? 'stop');
+      const rawFinishReason =
+        streamResult.rawFinishReason !== undefined
+          ? await Promise.resolve(streamResult.rawFinishReason)
+          : undefined;
       const usage = await Promise.resolve(streamResult.usage);
-      return { finishReason, usage };
+      return { finishReason, rawFinishReason, usage };
     } catch (metaErr) {
       const captured = streamResult.getStreamError?.();
       throw captured ?? metaErr;

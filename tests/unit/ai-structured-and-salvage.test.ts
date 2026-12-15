@@ -24,14 +24,16 @@ describe('salvage-structured & ai-structured', () => {
       .min(1),
   });
 
-  function makeFakeModel(script: Array<{ throwMsg?: string; text?: string; finishReason?: string }>) {
+  function makeFakeModel(script: Array<{ throwMsg?: string; text?: string; finishReason?: string; rawFinishReason?: string }>) {
     let calls = 0;
     const prompts: string[] = [];
+    const maxOutputTokensList: Array<number | undefined> = [];
     const model: any = {
       specificationVersion: 'v4',
       provider: 'test-fake',
       modelId: 'fake',
       doGenerate: async (opts: any) => {
+        maxOutputTokensList.push(opts?.maxOutputTokens);
         const promptParts = Array.isArray(opts?.prompt)
           ? opts.prompt.map((msg: any) =>
               Array.isArray(msg?.content)
@@ -53,14 +55,14 @@ describe('salvage-structured & ai-structured', () => {
             outputTokens: { total: 1, noCache: 1 },
             totalTokens: { total: 2 },
           },
-          finishReason: { unified: step.finishReason ?? 'stop' },
+          finishReason: { unified: step.finishReason ?? 'stop', raw: step.rawFinishReason },
           response: { id: 'fake-response', modelId: 'fake', timestamp: new Date() },
           warnings: [],
           rawCallResponse: {},
         };
       },
     };
-    return { model, calls: () => calls, prompts: () => prompts };
+    return { model, calls: () => calls, prompts: () => prompts, maxOutputTokens: () => maxOutputTokensList };
   }
 
   it('fastSalvageJson 覆盖标准 JSON / <think> / 围栏 / 尾逗号 / 截断闭合 / 顶层数组 / 1-based 校正', () => {
@@ -195,7 +197,54 @@ describe('salvage-structured & ai-structured', () => {
         prompt: '测试',
       })
     ).rejects.toThrow(TruncatedOutputError);
-    expect(t2.calls()).toBe(4);
+    // 1 json_schema compat fallback + at most 2 json_mode truncation attempts (initial + 1 concise retry).
+    expect(t2.calls()).toBe(3);
+
+    // A token-limit cut in json_schema mode throws TruncatedOutputError directly and never blacklists the provider.
+    const t3 = makeFakeModel([
+      { text: cut, finishReason: 'length' },
+      { text: complete },
+    ]);
+    await expect(
+      generateStructured({
+        provider: 'fake-provider-schema-cut',
+        modelId: 'fake-model',
+        model: t3.model,
+        keyOrigin: 'user',
+        schema: sampleQuizSchema,
+        prompt: '测试',
+      })
+    ).rejects.toThrow(TruncatedOutputError);
+    expect(t3.calls()).toBe(1);
+    const r3 = await generateStructured({
+      provider: 'fake-provider-schema-cut',
+      modelId: 'fake-model',
+      model: t3.model,
+      keyOrigin: 'user',
+      maxTokens: 4096,
+      schema: sampleQuizSchema,
+      prompt: '测试',
+    });
+    expect(r3.mode).toBe('json_schema');
+    expect(t3.maxOutputTokens()[1]).toBe(4096);
+
+    // Unified finishReason='other' with rawFinishReason='MAX_TOKENS' still triggers TruncatedOutputError.
+    const t4 = makeFakeModel([
+      { throwMsg: 'This response_format type is unavailable now' },
+      { text: cut, finishReason: 'other', rawFinishReason: 'MAX_TOKENS' },
+    ]);
+    await expect(
+      generateStructured({
+        provider: 'fake-provider-raw-finish-reason',
+        modelId: 'fake-model',
+        model: t4.model,
+        keyOrigin: 'user',
+        maxTokens: 4096,
+        schema: sampleQuizSchema,
+        prompt: '测试',
+      })
+    ).rejects.toThrow(TruncatedOutputError);
+    expect(t4.maxOutputTokens()).toEqual([4096, 4096, 4096]);
   });
 });
 

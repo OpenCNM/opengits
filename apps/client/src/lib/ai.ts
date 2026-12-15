@@ -209,6 +209,8 @@ async function generateStructuredViaJsonMode<T>(
   let lastUsage: unknown = undefined;
   let lastFinishReason: unknown = undefined;
   let lastTruncated = false;
+  let truncationRetries = 0;
+  const maxTruncationRetries = 1;
   const providerOptions = resolveProviderOptions(opts, model);
   for (let attempt = 0; attempt <= MAX_JSON_MODE_RETRIES; attempt++) {
     // A cut payload is never echoed back: the model would continue it instead of emitting a self-contained object.
@@ -222,19 +224,24 @@ async function generateStructuredViaJsonMode<T>(
       model,
       prompt: `${prompt}\n\n必须只输出一个 JSON 对象：不要 Markdown 代码块、不要任何额外说明文字。${schemaHint}${feedback}`,
       ...(temperature !== undefined ? { temperature } : {}),
-      ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
+      ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
       ...(providerOptions ? { providerOptions } : {}),
       ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
     });
     lastUsage = textResult.usage;
     lastText = textResult.text;
     lastFinishReason = textResult.finishReason;
+    const rawFinishReason = (textResult as { rawFinishReason?: unknown }).rawFinishReason;
 
     // The token limit cut the payload before its JSON closed: closing the brackets would validate a shorter object.
     lastTruncated =
-      isTruncatedFinishReason(lastFinishReason) &&
+      (isTruncatedFinishReason(lastFinishReason) || isTruncatedFinishReason(rawFinishReason)) &&
       fastExtractJsonObject(lastText, { closeTruncated: false }) === undefined;
     if (lastTruncated) {
+      truncationRetries++;
+      if (truncationRetries > maxTruncationRetries) {
+        break;
+      }
       continue;
     }
 
@@ -274,7 +281,7 @@ async function generateStructuredViaJsonMode<T>(
   // An LLM "repair" of a cut payload can only invent the missing tail.
   if (lastTruncated) {
     throw new TruncatedOutputError(
-      `generateStructured: JSON mode 输出在 JSON 闭合前触及 maxTokens 上限（${MAX_JSON_MODE_RETRIES + 1} 次尝试均被截断，provider=${provider || defaultEngineProvider}）`
+      `generateStructured: JSON mode 输出在 JSON 闭合前触及 maxTokens 上限（${truncationRetries} 次尝试均被截断，provider=${provider || defaultEngineProvider}）`
     );
   }
 
@@ -394,7 +401,7 @@ export async function generateCompletionText(opts: GenerateCompletionTextOptions
       model: resolved.model,
       prompt: opts.prompt,
       ...(temperature !== undefined ? { temperature } : {}),
-      ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
+      ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
       ...(withProviderOpts && providerOptions ? { providerOptions } : {}),
       ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
     });
@@ -417,6 +424,7 @@ interface StreamCompletionTextResult {
   textStream: AsyncIterable<string>;
   fullStream: AsyncIterable<{ type: string; text?: string; delta?: string; id?: string; error?: unknown }>;
   finishReason: Promise<unknown>;
+  rawFinishReason?: Promise<unknown>;
   usage: Promise<unknown>;
   // Capture AI SDK onError payload before fullStream collapses to NoOutputGeneratedError.
   getStreamError?: () => unknown;
@@ -437,7 +445,7 @@ export async function streamCompletionText(
     model: resolved.model,
     prompt: opts.prompt,
     ...(temperature !== undefined ? { temperature } : {}),
-    ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
+    ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
     ...(providerOptions ? { providerOptions } : {}),
     ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
     onError({ error }) {
@@ -461,6 +469,7 @@ export async function streamCompletionText(
     textStream: result.textStream,
     fullStream: result.fullStream,
     finishReason: Promise.resolve(result.finishReason),
+    rawFinishReason: Promise.resolve((result as { rawFinishReason?: Promise<unknown> | unknown }).rawFinishReason),
     usage: Promise.resolve(result.usage),
     getStreamError: () => capturedStreamError,
   };
@@ -484,7 +493,7 @@ export async function generateStructured<T>(opts: GenerateStructuredOptions<T>):
       schema,
       prompt,
       ...(temperature !== undefined ? { temperature } : {}),
-      ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
+      ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
       ...(withProviderOpts && providerOptions ? { providerOptions } : {}),
       ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
     });
@@ -508,8 +517,18 @@ export async function generateStructured<T>(opts: GenerateStructuredOptions<T>):
     }
     return { object: checked.data, usage: result.usage, mode: 'json_schema', finishReason: result.finishReason };
   } catch (err) {
-    if (opts.abortSignal?.aborted) {
+    if (opts.abortSignal?.aborted || err instanceof TruncatedOutputError) {
       throw err;
+    }
+    // Token-limit truncation in json_schema mode is an output budget fault, not schema incompatibility:
+    // never blacklist the provider in jsonSchemaUnsupportedProviders for a truncated response.
+    const errWithFinish = err as { finishReason?: unknown; rawFinishReason?: unknown; cause?: { finishReason?: unknown; rawFinishReason?: unknown } } | null;
+    const finishFromErr = errWithFinish?.finishReason ?? errWithFinish?.cause?.finishReason;
+    const rawFinishFromErr = errWithFinish?.rawFinishReason ?? errWithFinish?.cause?.rawFinishReason;
+    if (isTruncatedFinishReason(finishFromErr) || isTruncatedFinishReason(rawFinishFromErr)) {
+      throw new TruncatedOutputError(
+        `generateStructured: json_schema 输出在 JSON 闭合前触及输出上限 (finishReason=${String(finishFromErr ?? rawFinishFromErr)}, provider=${resolved.providerKey})`
+      );
     }
     const upstream = extractUpstreamError(err, {
       provider: resolved.providerKey,
