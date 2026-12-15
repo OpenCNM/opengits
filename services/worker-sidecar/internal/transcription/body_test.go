@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/opengits/worker-sidecar/internal/archive"
+	"github.com/opengits/worker-sidecar/internal/armor"
 	"github.com/opengits/worker-sidecar/internal/chunker"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/doc"
@@ -1896,6 +1897,12 @@ func TestFormatBookBriefSection(t *testing.T) {
 			total: 5,
 			want:  []string{""},
 		},
+		{
+			name:  "invalid role without brief or thesisRole yields an empty section",
+			role:  "not_a_real_role",
+			total: 5,
+			want:  []string{""},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1954,4 +1961,16 @@ func TestUnanchoredContrastGrounding(t *testing.T) {
 	assert.True(t, res.Valid, "unanchored illustrative anti-pattern fence must pass grounding gate")
 	assert.Empty(t, res.UnverifiedSnippets)
 	assert.Empty(t, res.HallucinatedSymbols)
+
+	// Illustrative contrast fence must not dilute MeasureLayers MainBlocks denominator.
+	layers := armor.MeasureLayers(docWithContrast)
+	assert.Equal(t, 1, layers.MainBlocks)
+	assert.Equal(t, 1, layers.MainAnchored)
+
+	// An unanchored-only code chapter with allocated code refs must fail closed at grounding gate.
+	unanchoredOnly := "## 伪造\n\n```c\nstruct Fake { int x; };\n```\n"
+	bad := verifyGrounding(unanchoredOnly, index)
+	enforceCodeChapterAnchoredFloor(unanchoredOnly, []armor.ArmorFileRef{{Path: "src/sds.h"}}, &bad)
+	assert.False(t, bad.Valid, "chapter with unanchored code blocks and zero grounded anchors must fail closed")
+	assert.NotEmpty(t, bad.UnverifiedSnippets)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -676,6 +677,53 @@ func verifyGrounding(mdxContent string, index cognitive.GroundingIndex) cognitiv
 	return report
 }
 
+var nonSourceFenceLangSet = map[string]bool{
+	"": true, "mermaid": true, "text": true, "txt": true, "plain": true, "plaintext": true,
+	"markdown": true, "md": true, "mdx": true, "bash": true, "sh": true, "zsh": true, "shell": true,
+	"console": true, "terminal": true, "json": true, "jsonc": true, "yaml": true, "yml": true,
+	"toml": true, "ini": true, "env": true, "diff": true, "csv": true, "xml": true, "http": true,
+}
+
+func isUnanchoredProgrammingFence(b armor.FencedBlockView) bool {
+	if b.BodyDroppable {
+		return false
+	}
+	lang := strings.ToLower(strings.TrimSpace(b.Lang))
+	return !nonSourceFenceLangSet[lang]
+}
+
+// enforceCodeChapterAnchoredFloor rejects code chapters that emit unanchored programming blocks with zero
+// grounded source anchors (preventing the illustrative-contrast exception from hiding fabricated repo code).
+func enforceCodeChapterAnchoredFloor(mdxContent string, refs []armor.ArmorFileRef, report *cognitive.GroundingReport) {
+	firstCodePath := ""
+	for _, r := range refs {
+		ext := strings.ToLower(path.Ext(r.Path))
+		if ext != "" && ext != ".md" && ext != ".mdx" && ext != ".txt" && ext != ".rst" {
+			firstCodePath = r.Path
+			break
+		}
+	}
+	if firstCodePath == "" {
+		return
+	}
+	anchored := 0
+	unanchored := 0
+	for _, b := range armor.EnumerateFencedBlocks(mdxContent) {
+		if armor.IsResolvedFenceHeader(b.FirstLine) {
+			anchored++
+		} else if isUnanchoredProgrammingFence(b) {
+			unanchored++
+		}
+	}
+	if unanchored > 0 && anchored == 0 {
+		report.Valid = false
+		report.UnverifiedSnippets = append(report.UnverifiedSnippets, cognitive.SnippetGroundingError{
+			File:   firstCodePath,
+			Reason: "chapter has unanchored source code blocks with zero [File N] grounded anchors",
+		})
+	}
+}
+
 type groundingGateParams struct {
 	Ctx              context.Context
 	Llm              LlmGatewayAPI
@@ -734,6 +782,9 @@ func runGroundingGate(p groundingGateParams) (MdxConvergenceResult, GroundingLed
 	report := verifyGrounding(p.FirstPass.FinalContent, p.Index)
 	residuals := armor.ScanResidualCodeSlots(p.FirstPass.FinalContent)
 	slotsDetected := len(residuals)
+	if slotsDetected == 0 {
+		enforceCodeChapterAnchoredFloor(p.FirstPass.FinalContent, p.Refs, &report)
+	}
 
 	if !groundingHasHallucination(report) && slotsDetected == 0 {
 		return p.FirstPass, buildGroundingLedger(p, report, GroundingPassed, "", 0, slotsDetected, p.FirstPass.FinalContent), nil
@@ -743,6 +794,9 @@ func runGroundingGate(p groundingGateParams) (MdxConvergenceResult, GroundingLed
 		if repaired, repairCallID, ok := p.trySlotLevelRepair(report, residuals); ok {
 			repairedReport := verifyGrounding(repaired.FinalContent, p.Index)
 			repairedResiduals := armor.ScanResidualCodeSlots(repaired.FinalContent)
+			if len(repairedResiduals) == 0 {
+				enforceCodeChapterAnchoredFloor(repaired.FinalContent, p.Refs, &repairedReport)
+			}
 			if repaired.ValidationError == "" && !groundingHasHallucination(repairedReport) && len(repairedResiduals) == 0 {
 				return repaired, buildGroundingLedger(p, repairedReport, GroundingSlotRepaired, repairCallID, 0, slotsDetected, repaired.FinalContent), nil
 			}
@@ -786,6 +840,9 @@ func runGroundingGate(p groundingGateParams) (MdxConvergenceResult, GroundingLed
 	rewriteConv := p.Pipeline.Execute(p.Ctx, rewriteRes.Text, p.Uid, rewriteTruncated)
 	rewriteReport := verifyGrounding(rewriteConv.FinalContent, p.Index)
 	rewriteResiduals := armor.ScanResidualCodeSlots(rewriteConv.FinalContent)
+	if len(rewriteResiduals) == 0 {
+		enforceCodeChapterAnchoredFloor(rewriteConv.FinalContent, p.Refs, &rewriteReport)
+	}
 	if !groundingHasHallucination(rewriteReport) && len(rewriteResiduals) == 0 {
 		return rewriteConv, buildGroundingLedger(p, rewriteReport, GroundingRewritten, rewriteRes.CallID, 1, slotsDetected, rewriteConv.FinalContent), nil
 	}

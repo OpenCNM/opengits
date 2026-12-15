@@ -142,18 +142,39 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		}
 	}
 
-	bookBrief := extractBookBriefFromProfile(prep.Doc.RepoProfile)
+	stylePreset := ""
+	if v := prep.Effective.TranscriptionPreset; v != nil && *v != "" {
+		stylePreset = strings.TrimSpace(*v)
+	} else if prep.Doc.RepoProfile != nil {
+		if tp, ok := prep.Doc.RepoProfile["transcriptionPreset"].(string); ok && strings.TrimSpace(tp) != "" {
+			stylePreset = strings.TrimSpace(tp)
+		} else if ep, ok := prep.Doc.RepoProfile["editionPreset"].(string); ok && strings.TrimSpace(ep) != "" {
+			stylePreset = strings.TrimSpace(ep)
+		}
+	}
+	isCheatsheet := strings.EqualFold(stylePreset, "cheatsheet")
+
+	var bookBrief *cognitive.BookNarrativeBrief
 	chapterRole := ""
 	thesisRole := ""
-	if snapshot != nil {
-		chapterRole = strings.TrimSpace(snapshot.ChapterRole)
-		thesisRole = strings.TrimSpace(snapshot.ThesisRole)
-	}
 	evidencePreference := ""
-	if bookBrief != nil {
-		evidencePreference = strings.TrimSpace(bookBrief.EvidencePreference)
+	bookBriefSection := ""
+	if !isCheatsheet {
+		bookBrief = extractBookBriefFromProfile(prep.Doc.RepoProfile)
+		if snapshot != nil {
+			chapterRole = cognitive.NormalizeChapterRole(snapshot.ChapterRole)
+			thesisRole = cognitive.ClipThesisRole(snapshot.ThesisRole)
+		}
+		if bookBrief != nil {
+			evidencePreference = strings.TrimSpace(bookBrief.EvidencePreference)
+		}
+		// Only treat the chapter as a single-chapter book when snapshots were actually loaded and count 1.
+		effectiveTotalChapters := totalChapters
+		if len(allSnapshots) == 0 {
+			effectiveTotalChapters = 0
+		}
+		bookBriefSection = formatBookBriefSection(bookBrief, chapterRole, thesisRole, effectiveTotalChapters)
 	}
-	bookBriefSection := formatBookBriefSection(bookBrief, chapterRole, thesisRole, totalChapters)
 
 	vars := map[string]any{
 		"chapterIndex":                chapterOrder,
@@ -182,14 +203,8 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 	if v := prep.Effective.CustomPrompt; v != nil && strings.TrimSpace(*v) != "" {
 		vars["customPrompt"] = strings.TrimSpace(*v)
 	}
-	if v := prep.Effective.TranscriptionPreset; v != nil && *v != "" {
-		vars["stylePreset"] = *v
-	} else if prep.Doc.RepoProfile != nil {
-		if tp, ok := prep.Doc.RepoProfile["transcriptionPreset"].(string); ok && strings.TrimSpace(tp) != "" {
-			vars["stylePreset"] = strings.TrimSpace(tp)
-		} else if ep, ok := prep.Doc.RepoProfile["editionPreset"].(string); ok && strings.TrimSpace(ep) != "" {
-			vars["stylePreset"] = strings.TrimSpace(ep)
-		}
+	if stylePreset != "" {
+		vars["stylePreset"] = stylePreset
 	}
 
 	var uid *string
@@ -325,7 +340,9 @@ func extractBookBriefFromProfile(profile map[string]any) *cognitive.BookNarrativ
 // The brief's directives are authored by the outline model for the user's angle; this projection only routes each
 // directive to the chapter whose LLM-assigned role it belongs to, so no angle-specific arc is ever imposed here.
 func formatBookBriefSection(brief *cognitive.BookNarrativeBrief, chapterRole, thesisRole string, totalChapters int) string {
-	if brief == nil && chapterRole == "" && thesisRole == "" {
+	role := cognitive.NormalizeChapterRole(chapterRole)
+	thesisRole = cognitive.ClipThesisRole(thesisRole)
+	if brief == nil && role == "" && thesisRole == "" {
 		return ""
 	}
 	var sb strings.Builder
@@ -345,8 +362,10 @@ func formatBookBriefSection(brief *cognitive.BookNarrativeBrief, chapterRole, th
 		}
 	}
 
-	role := cognitive.NormalizeChapterRole(chapterRole)
-	if role != "" {
+	single := totalChapters == 1
+	if single && brief != nil {
+		fmt.Fprintf(&sb, "- This Chapter's Role in Book Arc: single-chapter book (opening_thesis + closing_synthesis)\n")
+	} else if role != "" {
 		fmt.Fprintf(&sb, "- This Chapter's Role in Book Arc: %s\n", role)
 	}
 	if thesisRole != "" {
@@ -357,7 +376,6 @@ func formatBookBriefSection(brief *cognitive.BookNarrativeBrief, chapterRole, th
 	}
 
 	// The only chapter of a book is both its opening and its closing, whatever single role it was labelled with.
-	single := totalChapters == 1
 	opening := role == cognitive.ChapterRoleOpeningThesis || single
 	closing := role == cognitive.ChapterRoleClosingSynthesis || single
 	if opening && brief.OpeningDirective != "" {

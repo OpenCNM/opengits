@@ -298,14 +298,22 @@ func bookAuditHealthCheckWithScope(docs []BookAuditDoc, filesByPath map[string][
 		seenResolvedHeaders := make(map[string]bool)
 		chapterAnchorSymbols := make(map[string]bool)
 		var mermaidBlocks []string
+		exemptIllustrative := 0
+		anchoredSnippet := ""
+		fallbackSnippet := ""
 		for _, b := range blocks {
 			if b.Lang == "mermaid" {
 				d.MermaidCount++
 				mermaidBlocks = append(mermaidBlocks, stripFenceFromBlock(b))
 				continue
 			}
+			isResolved := armor.IsResolvedFenceHeader(b.FirstLine)
+			if !isResolved && exemptIllustrative < armor.MaxIllustrativeContrastFencesPerChapter && armor.IsIllustrativeContrastFence(b.FirstLine, b.Body) {
+				exemptIllustrative++
+				continue
+			}
 			d.CodeBlocks++
-			if armor.IsResolvedFenceHeader(b.FirstLine) {
+			if isResolved {
 				d.AnchoredCount++
 				normHdr := strings.TrimSpace(b.FirstLine)
 				if armor.HasPreciseFenceAnchor(b.FirstLine) {
@@ -319,10 +327,18 @@ func bookAuditHealthCheckWithScope(docs []BookAuditDoc, filesByPath map[string][
 				if m := resolvedFenceSymbolRe.FindStringSubmatch(normHdr); len(m) >= 3 && m[2] != "" {
 					chapterAnchorSymbols[m[2]] = true
 				}
+				if anchoredSnippet == "" && !b.BodyDroppable {
+					anchoredSnippet = truncateLines(strings.TrimSpace(stripFenceFromBlock(b)), bookAuditDigestSnippetLines)
+				}
 			}
-			if len(d.Snippet) == 0 && b.BodyDroppable == false {
-				d.Snippet = truncateLines(strings.TrimSpace(stripFenceFromBlock(b)), bookAuditDigestSnippetLines)
+			if fallbackSnippet == "" && !b.BodyDroppable {
+				fallbackSnippet = truncateLines(strings.TrimSpace(stripFenceFromBlock(b)), bookAuditDigestSnippetLines)
 			}
+		}
+		if anchoredSnippet != "" {
+			d.Snippet = anchoredSnippet
+		} else {
+			d.Snippet = fallbackSnippet
 		}
 		for _, mb := range mermaidBlocks {
 			if matched, _ := chapter.VerifyMermaidAgainstSymbols(mb, chapterAnchorSymbols); matched > 0 {
