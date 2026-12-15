@@ -2,7 +2,7 @@ import { MissingApiKeyError } from '@/lib/ai';
 import { BudgetExceededError } from '@/lib/llm-budget';
 import type { ModelCandidate } from '@/lib/ai/user-model-resolver';
 import { buildBreakerKey, type CircuitBreaker } from './circuit-breaker';
-import { extractUpstreamError } from './upstream-error';
+import { extractUpstreamError, TruncatedOutputError } from './upstream-error';
 
 export interface CascadeAttemptContext {
   candidate: ModelCandidate;
@@ -30,6 +30,8 @@ export interface ExecuteWithCascadeParams<T> {
   breaker: CircuitBreaker;
   isAborted: () => boolean;
   isDeadlineExceeded?: () => boolean;
+  hasAttemptEmittedOutput?: () => boolean;
+  onAttemptStart?: () => void;
   onCascade?: (failed: ModelCandidate, next: ModelCandidate, err: unknown) => void;
   attempt: (ctx: CascadeAttemptContext) => Promise<{ ok: true; value: T } | { ok: false; aborted: true }>;
 }
@@ -42,10 +44,21 @@ export interface ExecuteWithCascadeParams<T> {
 export async function executeWithCascade<T>(
   params: ExecuteWithCascadeParams<T>
 ): Promise<CascadeExecutionResult<T>> {
-  const { candidates, userId, breaker, isAborted, isDeadlineExceeded, onCascade, attempt } = params;
+  const {
+    candidates,
+    userId,
+    breaker,
+    isAborted,
+    isDeadlineExceeded,
+    hasAttemptEmittedOutput,
+    onAttemptStart,
+    onCascade,
+    attempt,
+  } = params;
 
   let lastError: unknown = null;
   let lastCandidate: ModelCandidate | null = null;
+  let preservedTruncated: { error: unknown; candidate: ModelCandidate } | null = null;
   let attempts = 0;
   let skippedByBreaker = 0;
 
@@ -66,6 +79,7 @@ export async function executeWithCascade<T>(
     }
 
     attempts++;
+    onAttemptStart?.();
     const fallbackFrom =
       i > 0 && candidates[0] ? `${candidates[0].provider}/${candidates[0].modelId}` : undefined;
     const actualModelMeta = {
@@ -89,6 +103,13 @@ export async function executeWithCascade<T>(
       breaker.recordSuccess(breakerKey);
       return { status: 'succeeded', value: res.value };
     } catch (err) {
+      const emittedInThisAttempt = hasAttemptEmittedOutput?.() ?? false;
+      if (err instanceof TruncatedOutputError && emittedInThisAttempt) {
+        preservedTruncated = { error: err, candidate };
+      } else if (emittedInThisAttempt) {
+        // Backup candidate emitted chunks and flushed reset, superseding any earlier partial stream.
+        preservedTruncated = null;
+      }
       lastError = err;
       lastCandidate = candidate;
 
@@ -120,12 +141,26 @@ export async function executeWithCascade<T>(
         );
         continue;
       }
+      if (preservedTruncated && !emittedInThisAttempt) {
+        return {
+          status: 'exhausted',
+          lastError: preservedTruncated.error,
+          lastCandidate: preservedTruncated.candidate,
+        };
+      }
       return { status: 'exhausted', lastError: err, lastCandidate: candidate };
     }
   }
 
   if (skippedByBreaker > 0 && attempts === 0) {
     return { status: 'all_circuit_broken' };
+  }
+  if (preservedTruncated) {
+    return {
+      status: 'exhausted',
+      lastError: preservedTruncated.error,
+      lastCandidate: preservedTruncated.candidate,
+    };
   }
   return { status: 'exhausted', lastError, lastCandidate };
 }

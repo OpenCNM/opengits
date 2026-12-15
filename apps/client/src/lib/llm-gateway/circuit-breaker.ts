@@ -192,12 +192,13 @@ export class CircuitBreaker {
     const channel = this.getOrInitChannel(key);
 
     if (channel.state === 'HALF_OPEN') {
-      // Client aborts release the HALF_OPEN probe slot without tripping; any upstream failure (including 429) immediately re-opens.
+      // Client aborts and OUTPUT_TRUNCATED release the HALF_OPEN probe without tripping; any upstream failure (including 429) re-opens.
       const anyErr = error as { name?: string; message?: string } | undefined;
       const isAbort =
         anyErr?.name === 'AbortError' ||
         /aborted|cancelled/i.test(String(anyErr?.message || ''));
-      if (isAbort) {
+      const isTruncated = extractUpstreamError(error).code === 'OUTPUT_TRUNCATED';
+      if (isAbort || isTruncated) {
         channel.probesInFlight = Math.max(0, channel.probesInFlight - 1);
         return;
       }

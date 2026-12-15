@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   extractUpstreamError,
   isTruncatedFinishReason,
+  isUpstreamCallFailure,
   TruncatedOutputError,
   serializeClientStreamError,
   parseClientStreamError,
@@ -13,7 +14,7 @@ import {
   type UpstreamErrorMeta,
 } from '@/lib/llm-gateway/upstream-error';
 import { resolveUpstreamErrorPresentation } from '@/lib/llm-gateway/upstream-error-ui';
-import { isTripEligibleError } from '@/lib/llm-gateway/circuit-breaker';
+import { CircuitBreaker, isTripEligibleError } from '@/lib/llm-gateway/circuit-breaker';
 import { ApiError, toApiErrorFromLlm } from '@/lib/api/server/api-error';
 import { defineRoute } from '@/lib/api/server/define-route';
 import { isPlatformAdmin } from '@/lib/tier-limits';
@@ -142,15 +143,32 @@ describe('上游 LLM 错误第一性原理拆解 (extractUpstreamError)', () => 
 });
 
 describe('token 上限截断：OUTPUT_TRUNCATED 错误分类', () => {
-  it('finishReason 截断词汇跨厂商识别，TruncatedOutputError 归一到 OUTPUT_TRUNCATED 且不计入熔断', () => {
+  it('finishReason 截断词汇跨厂商识别，TruncatedOutputError 归一到 OUTPUT_TRUNCATED 且不计入熔断', async () => {
     expect(isTruncatedFinishReason('length')).toBe(true);
     expect(isTruncatedFinishReason('MAX_TOKENS')).toBe(true);
+    expect(isTruncatedFinishReason('max_output_tokens')).toBe(true);
+    expect(isTruncatedFinishReason('model_context_window_exceeded')).toBe(true);
+    expect(isTruncatedFinishReason('incomplete')).toBe(true);
+    expect(isTruncatedFinishReason('length_limit')).toBe(true);
     expect(isTruncatedFinishReason('stop')).toBe(false);
     expect(isTruncatedFinishReason(undefined)).toBe(false);
 
     const info = extractUpstreamError(new TruncatedOutputError('cut before close'), { provider: 'p', model: 'm' });
     expect([info.code, info.status, info.isRetryable, info.provider]).toEqual(['OUTPUT_TRUNCATED', 502, false, 'p']);
+    expect(isUpstreamCallFailure(info)).toBe(false);
     expect(isTripEligibleError(new TruncatedOutputError('cut before close'))).toBe(false);
+
+    const apiErr = toApiErrorFromLlm(new TruncatedOutputError('cut before close'), '生成失败', { provider: 'p', model: 'm' });
+    expect(apiErr.code).toBe('GENERATION_FAILED');
+    expect(apiErr.meta?.code).toBe('OUTPUT_TRUNCATED');
+
+    const breaker = new CircuitBreaker({ failureThreshold: 1, cooldownMs: 5 });
+    breaker.recordFailure('p:m:u', Object.assign(new Error('503'), { statusCode: 503 }));
+    expect(breaker.getState('p:m:u')).toBe('OPEN');
+    await new Promise((r) => setTimeout(r, 15));
+    expect(breaker.canExecute('p:m:u')).toBe(true);
+    breaker.recordFailure('p:m:u', new TruncatedOutputError('cut before close'));
+    expect(breaker.getState('p:m:u')).toBe('HALF_OPEN');
   });
 });
 

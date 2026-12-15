@@ -21,8 +21,15 @@ export const LLM_GATEWAY_ERROR_CODES = {
 
 export type LlmGatewayErrorCode = keyof typeof LLM_GATEWAY_ERROR_CODES;
 
-// "length" is the AI SDK spelling; raw protocol adapters leak the provider-native ones.
-const TRUNCATED_FINISH_REASONS = new Set(['length', 'max_tokens']);
+// "length" is the AI SDK unified spelling; rawFinishReason surfaces provider-native spellings.
+const TRUNCATED_FINISH_REASONS = new Set([
+  'length',
+  'max_tokens',
+  'max_output_tokens',
+  'model_context_window_exceeded',
+  'incomplete',
+  'length_limit',
+]);
 
 export function isTruncatedFinishReason(reason: unknown): boolean {
   return typeof reason === 'string' && TRUNCATED_FINISH_REASONS.has(reason.trim().toLowerCase());
@@ -433,7 +440,10 @@ export function extractUpstreamError(
 }
 
 export function isUpstreamCallFailure(info: UpstreamErrorInfo): boolean {
-  return info.code !== 'GENERATION_FAILED' || info.upstreamStatus !== undefined;
+  return (
+    (info.code !== 'GENERATION_FAILED' && info.code !== 'OUTPUT_TRUNCATED') ||
+    info.upstreamStatus !== undefined
+  );
 }
 
 const STREAM_ERR_PREFIX = '__OG_LLM_ERR__:';
