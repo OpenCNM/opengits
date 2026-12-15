@@ -89,3 +89,22 @@ func TestSpreadSelectTreeEntries_SamplerPickedCoreFileStaysFirstTier(t *testing.
 
 	assert.Equal(t, []string{"deps/hiredis/async.c", "src/a.c", "src/b.c"}, entryPaths(got))
 }
+
+func TestSpreadSelect_ThreeTierAndFirstPartyExternalNames(t *testing.T) {
+	patterns := loadPatterns(t)
+	files := []walkedFile{
+		walked("src/a.go"),
+		walked("internal/deps/graph.go"),
+		walked("src/external/client.go"),
+		walked("third_party/engine/core.c"),
+		walked("tests/a_test.go"),
+		walked("tests/b_test.go"),
+	}
+
+	got := walkedPaths(spreadSelect(files, 4, patterns))
+	assert.Contains(t, got, "src/a.go")
+	assert.Contains(t, got, "internal/deps/graph.go", "nested first-party internal/deps/ must stay in Tier 0")
+	assert.Contains(t, got, "src/external/client.go", "nested first-party src/external/ must stay in Tier 0")
+	assert.Contains(t, got, "third_party/engine/core.c", "vendored production code (Tier 1) must outrank tests (Tier 2)")
+	assert.NotContains(t, got, "tests/a_test.go")
+}

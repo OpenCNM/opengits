@@ -140,7 +140,37 @@ func TestExtractLeadingFileDoc(t *testing.T) {
 		{
 			name: "doc is clipped to the rune cap",
 			src:  "/* " + strings.Repeat("说明", 80) + " */\nint x;\n",
-			want: clipRunes(strings.Repeat("说明", 80), maxFileDocRunes),
+			want: strings.Repeat("说明", 59) + "说…",
+		},
+		{
+			name: "bare BSD redistribution notice without Copyright keyword is dropped",
+			src:  "/*\n * Redistribution and use in source and binary forms, with or without\n * modification, are permitted provided that the following conditions are met:\n */\nint x;\n",
+			want: "",
+		},
+		{
+			name: "license keyword on line 3 of first paragraph drops the whole banner",
+			src:  "/* Acme Networking Stack\n * https://acme.example.com\n * Copyright 2024 Acme Corp\n */\nint x;\n",
+			want: "",
+		},
+		{
+			name: "CJK and © licence notices are dropped",
+			src:  "// © 2024 某公司 版权所有\n\n// 核心任务调度器。\npackage sched\n",
+			want: "核心任务调度器。",
+		},
+		{
+			name: "multi-line eslint-disable block is skipped cleanly to reach real doc",
+			src:  "/* eslint-disable\n * no-console\n * @typescript-eslint/no-explicit-any\n */\n\n// Stream session coordinator.\nexport class StreamSession {}\n",
+			want: "Stream session coordinator.",
+		},
+		{
+			name: "use client directive is transparent before doc comment",
+			src:  "'use client';\n\n// Interactive import wizard workbench.\nexport function Workbench() {}\n",
+			want: "Interactive import wizard workbench.",
+		},
+		{
+			name: "Rust outer attribute and C# nullable directive are not extracted as FileDoc",
+			src:  "#[cfg(test)]\nfn test_it() {}\n",
+			want: "",
 		},
 		{name: "empty content", src: "", want: ""},
 	}
@@ -149,4 +179,10 @@ func TestExtractLeadingFileDoc(t *testing.T) {
 			assert.Equal(t, tt.want, extractLeadingFileDoc(tt.src))
 		})
 	}
+
+	t.Run("non-hash languages ignore unknown hash directives", func(t *testing.T) {
+		assert.Equal(t, "", extractLeadingFileDoc("#nullable enable\nnamespace Demo {}\n", "src/App.cs"))
+		assert.Equal(t, "", extractLeadingFileDoc("#  ifndef DEMO_H\n#  define DEMO_H\n", "include/demo.h"))
+		assert.Equal(t, "Shell cleanup script.", extractLeadingFileDoc("#!/bin/sh\n# Shell cleanup script.\nset -e\n", "scripts/clean.sh"))
+	})
 }

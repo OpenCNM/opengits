@@ -474,7 +474,7 @@ func BuildRepoMapFromTree(
 		}
 
 		if hasContent && !fm.IsDoc && !fm.IsConfig {
-			fm.FileDoc = extractLeadingFileDoc(content)
+			fm.FileDoc = extractLeadingFileDoc(content, rel)
 		}
 		if hasContent && defs != nil {
 			ext := defs.ExtractFileAst(content, rel)
@@ -565,8 +565,21 @@ func spreadSelectTreeEntries(
 		_, ok := coreFiles[rel]
 		return ok
 	}
-	// Sampler-picked core files are intent-driven, so they stay in the first tier even under a vendored directory.
-	return selectSpreadByTier(entries, cap, func(e client.GitTreeEntry) bool { return isVendoredPath(e.Path) && !isCore(e) }, func(tier []client.GitTreeEntry, tierCap int) []client.GitTreeEntry {
+	// Sampler-picked core files are intent-driven, so they stay in Tier 0 even under a vendored or test directory.
+	tierFn := func(e client.GitTreeEntry) int {
+		if isCore(e) {
+			return 0
+		}
+		rel := strings.TrimPrefix(filepath.ToSlash(e.Path), "/")
+		if patterns != nil && patterns.IsTestFile(rel) {
+			return 2
+		}
+		if isVendoredPath(e.Path) {
+			return 1
+		}
+		return 0
+	}
+	return selectSpreadByTiers(entries, cap, tierFn, func(tier []client.GitTreeEntry, tierCap int) []client.GitTreeEntry {
 		return roundRobinSpreadSelect(
 			tier,
 			tierCap,

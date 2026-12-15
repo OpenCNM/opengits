@@ -963,16 +963,11 @@ func RenderThematicSkeletonForPromptWithTopics(root *RepoTreeNode, maxFiles int,
 			}
 		}
 		if len(extra) > 0 {
-			sb.WriteString("=== 用户点名路径与同包核心源码(确定性物理展开) ===\n")
-			for _, f := range extra {
-				fmt.Fprintf(&sb, "%s | loc:%d | hot:%d", f.Path, f.LOC, f.Hotness)
-				if syms := effectiveSymbols(f); len(syms) > 0 {
-					sb.WriteString(" | exports:" + thematicExportsPreview(syms))
-				}
-				if len(f.Imports) > 0 {
-					sb.WriteString(" | imports:" + previewSymbolList(f.Imports, 4))
-				}
-				sb.WriteByte('\n')
+			const depthTwoSpotlightTokenBudget = 2400
+			spotText, added := renderSpotlightLines(extra, depthTwoSpotlightTokenBudget)
+			if added > 0 {
+				sb.WriteString("=== 用户点名路径与同包核心源码(确定性物理展开) ===\n")
+				sb.WriteString(strings.TrimPrefix(spotText, spotlightSectionHeader))
 			}
 		}
 	}

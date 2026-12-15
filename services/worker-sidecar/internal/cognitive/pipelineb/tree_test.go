@@ -131,7 +131,7 @@ func TestTreeMapCacheRoundTrip(t *testing.T) {
 	files := []FileMap{{Path: "a.go", LOC: 10, Hotness: 2, Exports: []string{"A"}}}
 	tree := BuildRepoTree(files, "demo")
 
-	if _, err := SaveTreeMap(dir, "own", "repo", "sha1", &TreeMapCache{GitSha: "sha1", Tree: tree}); err != nil {
+	if _, err := SaveTreeMap(dir, "own", "repo", "sha1", &TreeMapCache{GitSha: "sha1", Source: TreeMapSourceArchive, Tree: tree}); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	got, err := LoadTreeMap(dir, "own", "repo", "sha1")

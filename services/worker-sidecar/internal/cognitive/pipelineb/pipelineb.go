@@ -41,7 +41,6 @@ const (
 	maxFileDocScanLine = 48
 )
 
-// clipRunes shortens text to at most max runes, marking a cut with an ellipsis.
 func clipRunes(text string, max int) string {
 	runes := []rune(text)
 	if len(runes) <= max {
@@ -52,15 +51,44 @@ func clipRunes(text string, max int) string {
 
 const maxFileDocLines = 2
 
+var hashCommentExts = map[string]bool{
+	".py": true, ".pyi": true, ".rb": true, ".sh": true, ".bash": true, ".zsh": true,
+	".ksh": true, ".fish": true, ".pl": true, ".pm": true, ".r": true,
+	".yaml": true, ".yml": true, ".toml": true, ".mk": true, ".cmake": true,
+	".nim": true, ".cr": true, ".ex": true, ".exs": true, ".tf": true, ".hcl": true,
+	".conf": true, ".ini": true, ".cfg": true, ".properties": true, ".env": true,
+}
+
+var hashCommentBasenames = map[string]bool{
+	"makefile": true, "dockerfile": true, "gemfile": true, "rakefile": true,
+	"justfile": true, "cmakelists.txt": true,
+}
+
+func supportsHashLineComment(filePath string) bool {
+	if filePath == "" {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(filePath))
+	if hashCommentBasenames[base] {
+		return true
+	}
+	return hashCommentExts[strings.ToLower(filepath.Ext(base))]
+}
+
 // extractLeadingFileDoc deterministically reads the file's opening author doc comment (0 LLM).
 // Comment groups are scanned in order until the first code line; machine directives (guards, includes, shebangs,
 // linter pragmas) are transparent. A group whose first paragraph is a licence notice is a banner and is dropped
 // whole: licence text routinely trails into sentences no keyword list can enumerate, and a missing doc degrades
 // gracefully while licence prose in a prompt does not.
-func extractLeadingFileDoc(content string) string {
+func extractLeadingFileDoc(content string, filePath ...string) string {
 	if content == "" {
 		return ""
 	}
+	pathHint := ""
+	if len(filePath) > 0 {
+		pathHint = filePath[0]
+	}
+	allowHashComment := supportsHashLineComment(pathHint)
 	lines := strings.Split(content, "\n")
 	if len(lines) > maxFileDocScanLine {
 		lines = lines[:maxFileDocScanLine]
@@ -68,7 +96,16 @@ func extractLeadingFileDoc(content string) string {
 
 	for i := 0; i < len(lines); {
 		trim := strings.TrimSpace(lines[i])
-		if trim == "" || mdpat.IsMachineDirectiveLine(trim) {
+		if trim == "" {
+			i++
+			continue
+		}
+		if mdpat.IsMachineDirectiveLine(trim) {
+			if strings.HasPrefix(trim, "/*") {
+				_, next := blockCommentParagraph(lines, i)
+				i = next
+				continue
+			}
 			i++
 			continue
 		}
@@ -77,7 +114,9 @@ func extractLeadingFileDoc(content string) string {
 		switch {
 		case strings.HasPrefix(trim, "/*"):
 			paragraph, next = blockCommentParagraph(lines, i)
-		case strings.HasPrefix(trim, "//"), strings.HasPrefix(trim, "#"):
+		case strings.HasPrefix(trim, "//"):
+			paragraph, next = lineCommentParagraph(lines, i)
+		case allowHashComment && strings.HasPrefix(trim, "#"):
 			paragraph, next = lineCommentParagraph(lines, i)
 		case strings.HasPrefix(trim, `"""`), strings.HasPrefix(trim, `'''`):
 			paragraph, next = docstringParagraph(lines, i, trim[:3])
@@ -175,24 +214,24 @@ func leadingParagraph(texts []string) []string {
 	return texts[start:end]
 }
 
-// fileDocFromParagraph normalises a comment paragraph into a one-line doc, or "" when the paragraph is a licence
-// notice (which marks its whole comment group as a banner).
+// fileDocFromParagraph checks the full first paragraph for licence vocabulary before clipping to maxFileDocLines
+// so notices whose copyright/licence keywords start on line 3+ never leak.
 func fileDocFromParagraph(paragraph []string) string {
-	kept := make([]string, 0, maxFileDocLines)
+	cleaned := make([]string, 0, len(paragraph))
 	for _, text := range paragraph {
 		text = strings.TrimSpace(strings.Trim(text, "=-_*~"))
 		if text == "" {
 			break
 		}
-		kept = append(kept, text)
-		if len(kept) >= maxFileDocLines {
-			break
-		}
+		cleaned = append(cleaned, text)
 	}
-	if len(kept) == 0 || mdpat.IsLicenseNotice(strings.Join(kept, " ")) {
+	if len(cleaned) == 0 || mdpat.IsLicenseNotice(strings.Join(cleaned, " ")) {
 		return ""
 	}
-	return clipRunes(strings.Join(strings.Fields(strings.Join(kept, " ")), " "), maxFileDocRunes)
+	if len(cleaned) > maxFileDocLines {
+		cleaned = cleaned[:maxFileDocLines]
+	}
+	return clipRunes(strings.Join(strings.Fields(strings.Join(cleaned, " ")), " "), maxFileDocRunes)
 }
 
 // Kept separate from Exports so top-level script declarations do not pollute CallEdges or sparse-AST detection.
@@ -313,6 +352,9 @@ func BuildScopedRepoMap(root, repoName, prefixScope string, defs *rsg.LanguageDe
 	if err != nil {
 		return nil, err
 	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("empty repository: no content files found under %s", repoName)
+	}
 	fullTreeFiles := make([]FileMap, 0, len(all))
 	for _, f := range all {
 		isManifest := isMainConfigFile(strings.ToLower(filepath.Base(f.rel)))
@@ -342,7 +384,7 @@ func BuildScopedRepoMap(root, repoName, prefixScope string, defs *rsg.LanguageDe
 			IsConfig: patterns.IsConfigFile(f.rel) || isManifest,
 		}
 		if !fm.IsDoc && !fm.IsConfig {
-			fm.FileDoc = extractLeadingFileDoc(content)
+			fm.FileDoc = extractLeadingFileDoc(content, f.rel)
 		}
 		if defs != nil {
 			ext := defs.ExtractFileAst(content, f.rel)
@@ -457,7 +499,17 @@ func mergeExtractedIntoFullTree(fullTreeFiles, extracted []FileMap) {
 
 func spreadSelect(files []walkedFile, cap int, patterns cognitive.Patterns) []walkedFile {
 	pathFn := func(f walkedFile) string { return f.rel }
-	return selectSpreadByTier(files, cap, func(f walkedFile) bool { return isVendoredPath(f.rel) }, func(tier []walkedFile, tierCap int) []walkedFile {
+	tierFn := func(f walkedFile) int {
+		isTest := patterns.IsTestFile(f.rel)
+		if isTest {
+			return 2
+		}
+		if isVendoredPath(f.rel) {
+			return 1
+		}
+		return 0
+	}
+	return selectSpreadByTiers(files, cap, tierFn, func(tier []walkedFile, tierCap int) []walkedFile {
 		return roundRobinSpreadSelect(
 			tier,
 			tierCap,
@@ -474,22 +526,33 @@ func spreadSelect(files []walkedFile, cap int, patterns cognitive.Patterns) []wa
 	})
 }
 
-// selectSpreadByTier runs a round-robin selector over the first tier first and lets the deprioritised tier use only
-// the quota it leaves behind. Vendored trees (deps/, vendor/, ...) often dwarf the host project and would otherwise
-// take an equal share of every round, starving the first-party source they are embedded in.
-func selectSpreadByTier[T any](items []T, cap int, deprioritisedFn func(T) bool, selectFn func(tier []T, tierCap int) []T) []T {
-	firstTier := make([]T, 0, len(items))
-	lastTier := make([]T, 0, len(items))
+// selectSpreadByTiers runs round-robin selection across 3 priority tiers (0: first-party source & root docs,
+// 1: vendored non-test source, 2: tests) so vendored trees never crowd out first-party source and first-party
+// tests never starve vendored production code.
+func selectSpreadByTiers[T any](items []T, cap int, tierFn func(T) int, selectFn func(tier []T, tierCap int) []T) []T {
+	var tiers [3][]T
 	for _, item := range items {
-		if deprioritisedFn != nil && deprioritisedFn(item) {
-			lastTier = append(lastTier, item)
-		} else {
-			firstTier = append(firstTier, item)
+		t := 0
+		if tierFn != nil {
+			t = tierFn(item)
 		}
+		if t < 0 {
+			t = 0
+		} else if t > 2 {
+			t = 2
+		}
+		tiers[t] = append(tiers[t], item)
 	}
-	out := selectFn(firstTier, cap)
-	if remain := cap - len(out); remain > 0 && len(lastTier) > 0 {
-		out = append(out, selectFn(lastTier, remain)...)
+	out := make([]T, 0, min(len(items), cap))
+	for _, tier := range tiers {
+		remain := cap - len(out)
+		if remain <= 0 {
+			break
+		}
+		if len(tier) == 0 {
+			continue
+		}
+		out = append(out, selectFn(tier, remain)...)
 	}
 	return out
 }
@@ -838,13 +901,12 @@ func Run(ctx context.Context, m *RepoMap, model OutlineModel, patterns cognitive
 	return RunWithIntent(ctx, m, model, patterns, targetLanguage, resolveEffectiveOutlineIntent(ctx, model))
 }
 
-// A first-aid regeneration must not narrow the response: the bare four-field array is what silently dropped the
-// book brief and chapter roles whenever a thematic outline needed repairing.
+// Keep the repair contract aligned with outline_map_v1's {"chapters": [...]} schema so the gateway accepts it.
 func outlineRepairPrompt(thematic bool) string {
 	if thematic {
-		return "【格式警告与急救】：前次响应未能解析出有效章节。请严格按照本提示词的响应 schema 重新输出完整大纲：顶层包含 bookBrief 与 chapters，每个章节对象不得省略 chapterRole、thesisRole。严禁包含任何前缀、思考过程或 markdown 围栏。"
+		return "【格式警告与急救】：前次响应未能解析出有效章节。请严格按照本提示词的响应 schema 重新输出完整大纲：顶层 JSON 对象包含 bookBrief 与 chapters，每个章节对象不得省略 chapterRole、thesisRole。严禁包含任何前缀、思考过程或 markdown 围栏。"
 	}
-	return "【格式警告与急救】：前次响应未能解析出有效章节。请严格按照 schema 仅输出纯 JSON 数组：[{\"name\": \"章节标题\", \"summary\": \"核心动机\", \"files\": [\"代表文件\"], \"phase\": \"入门\"}]，严禁包含任何前缀、思考过程或 markdown 围栏。"
+	return "【格式警告与急救】：前次响应未能解析出有效章节。请严格按照 schema 输出顶层 JSON 对象：{\"chapters\": [{\"name\": \"章节标题\", \"summary\": \"核心动机\", \"files\": [\"代表文件\"], \"phase\": \"入门\"}]}，严禁包含任何前缀、思考过程或 markdown 围栏。"
 }
 
 func RunWithIntent(ctx context.Context, m *RepoMap, model OutlineModel, patterns cognitive.Patterns, targetLanguage string, intent OutlineIntent) (*OutlineResult, error) {
@@ -931,6 +993,7 @@ func RunWithIntent(ctx context.Context, m *RepoMap, model OutlineModel, patterns
 		if salvaged, salvagedBrief := SalvageOutlineWithMeta(raw); len(salvaged) > 0 {
 			log.Printf("[pipelineb] OutlineRun Layer 1 salvage: %d chapters recovered from raw (len=%d)\n", len(salvaged), len(raw))
 			draft = salvaged
+			diag.TruncatedSalvaged = true
 			if bookBrief == nil {
 				bookBrief = salvagedBrief
 			}
@@ -940,7 +1003,7 @@ func RunWithIntent(ctx context.Context, m *RepoMap, model OutlineModel, patterns
 
 	needsContinuation := len(draft) >= 1 && (isStreamPartial || (len(draft) < 3 && len(m.Files) > 10))
 	if needsContinuation && ctx.Err() == nil {
-		contBudget := 20 * time.Second
+		contBudget := outlineContinuationBudgetCeiling
 		if d, ok := ctx.Deadline(); ok {
 			rem := time.Until(d) - outlineArmorReserve
 			if rem < contBudget {
@@ -953,7 +1016,11 @@ func RunWithIntent(ctx context.Context, m *RepoMap, model OutlineModel, patterns
 			for i, ch := range draft {
 				contSb.WriteString(fmt.Sprintf("%d. %s: %s\n", i+1, ch.Name, ch.Summary))
 			}
-			contSb.WriteString(fmt.Sprintf("请紧接上方已规划的进度，仅规划并输出后续剩余章节的 JSON 数组（从第 %d 章开始），每个章节对象必须携带 chapterRole 与 thesisRole。严禁重复前序章节！直接输出纯 JSON 数组或包含 chapters 的 JSON 对象。\n", len(draft)+1))
+			roleClause := ""
+			if intent.IsThematic() {
+				roleClause = "，每个章节对象必须携带 chapterRole 与 thesisRole"
+			}
+			contSb.WriteString(fmt.Sprintf("请紧接上方已规划的进度，仅规划并输出后续剩余章节（从第 %d 章开始）%s。严禁重复前序章节！必须输出包含 chapters 数组的顶层 JSON 对象 {\"chapters\": [...]}。\n", len(draft)+1, roleClause))
 
 			contCtx, contCancel := context.WithTimeout(ctx, contBudget)
 			contRaw, contErr := model.Complete(contCtx, ModelRequest{
@@ -965,23 +1032,33 @@ func RunWithIntent(ctx context.Context, m *RepoMap, model OutlineModel, patterns
 			})
 			contCancel()
 
+			contAppended := false
 			if contErr == nil || contRaw != "" {
-				contDraft, _ := ParseOutlineJSON(contRaw)
+				contDraft, contBrief, _ := ParseOutlineWithMeta(contRaw)
 				if len(contDraft) == 0 {
-					contDraft = SalvageOutlineChapters(contRaw)
+					contDraft, contBrief = SalvageOutlineWithMeta(contRaw)
 				}
 				if len(contDraft) > 0 {
 					log.Printf("[pipelineb] OutlineRun Layer 2 continuation: %d additional chapters appended\n", len(contDraft))
 					draft = append(draft, contDraft...)
+					if bookBrief == nil && contBrief != nil {
+						bookBrief = contBrief
+					}
+					contAppended = true
 					err = nil
 				}
 			}
+			if !contAppended {
+				diag.ContinuationFailed = true
+			}
+		} else {
+			diag.ContinuationFailed = true
 		}
 	}
 
 	// Skip repair on permanent auth/quota/config errors so key failures are never masked as format errors.
 	if len(draft) == 0 && ctx.Err() == nil && !isPermanentGatewayConfigError(err) {
-		repBudget := 15 * time.Second
+		repBudget := outlineRepairBudgetCeiling
 		if d, ok := ctx.Deadline(); ok {
 			rem := time.Until(d) - outlineArmorReserve
 			if rem < repBudget {
@@ -1003,12 +1080,12 @@ func RunWithIntent(ctx context.Context, m *RepoMap, model OutlineModel, patterns
 			if repErr == nil || repRaw != "" {
 				repDraft, repBrief, _ := ParseOutlineWithMeta(repRaw)
 				if len(repDraft) == 0 {
-					repDraft = SalvageOutlineChapters(repRaw)
+					repDraft, repBrief = SalvageOutlineWithMeta(repRaw)
 				}
 				if len(repDraft) > 0 {
 					log.Printf("[pipelineb] OutlineRun Layer 2 repair: %d chapters recovered\n", len(repDraft))
 					draft = repDraft
-					if bookBrief == nil {
+					if repBrief != nil {
 						bookBrief = repBrief
 					}
 					err = nil
@@ -1045,10 +1122,12 @@ func RunWithIntent(ctx context.Context, m *RepoMap, model OutlineModel, patterns
 }
 
 const (
-	outlineLlmBudgetFloor   = 10 * time.Second
-	outlineLlmBudgetCeiling = 90 * time.Second
-	outlineArmorReserve     = 8 * time.Second
-	outlineLlmDefaultBudget = 30 * time.Second
+	outlineLlmBudgetFloor            = 10 * time.Second
+	outlineLlmBudgetCeiling          = 110 * time.Second
+	outlineContinuationBudgetCeiling = 45 * time.Second
+	outlineRepairBudgetCeiling       = 45 * time.Second
+	outlineArmorReserve              = 8 * time.Second
+	outlineLlmDefaultBudget          = 30 * time.Second
 )
 
 // Derive LLM slice budget from remaining context deadline minus finalization reserve; default 30s if unbounded.
