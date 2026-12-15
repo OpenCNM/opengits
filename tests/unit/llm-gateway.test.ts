@@ -83,7 +83,7 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(p.source).toBe('tutor_explanation');
     expect(p.keyOrigin).toBe('user');
     expect(p.temperature).toBe(0.2);
-    expect(p.maxTokens).toBe(16000);
+    expect(p.maxTokens).toBe(32768);
 
     const { deps, completeCalls } = makeDeps({ text: 'lesson output' });
     const result = await runLlmGatewayGenerate(
@@ -110,7 +110,7 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     const call = completeCalls[0] as Record<string, unknown>;
     expect(call.source).toBe('tutor_explanation');
     expect(call.temperature).toBe(0.2);
-    expect(call.maxTokens).toBe(16000);
+    expect(call.maxTokens).toBe(32768);
     const prompt = String(call.prompt);
     expect(prompt).toContain('Chapter 3: "Core Engine"');
     expect(prompt).toContain('All narrative explanations, summaries, diagram captions, and markdown headings MUST be written in zh');

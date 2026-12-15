@@ -239,7 +239,8 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'batch',
     temperature: 0.2,
-    maxTokens: 16000,
+    // Reserve headroom for reasoning + long-form MDX so thinking-enabled models do not hit 16k length truncation.
+    maxTokens: 32768,
     metaCompiler: {
       metaPurpose: 'chapter_pedagogy_compiler',
       briefSchema: teachingBriefSchema,

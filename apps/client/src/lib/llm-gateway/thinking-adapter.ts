@@ -58,11 +58,14 @@ export function getModelThinkingCapability(
         !normId.includes('instruct') &&
         !normId.includes('coder')));
 
+  const isGlmHybrid = /^glm-(?:4\.[5-9]|5(?:\.\d+)?)(?:-[a-z0-9._-]+)?$/.test(normId);
+
   const isThinkingOptional =
     normId.includes('claude-3-7') ||
     normId.includes('claude-3.7') ||
     (normId.includes('gemini') && normId.includes('thinking')) ||
     isQwenHybrid ||
+    isGlmHybrid ||
     (normId.includes('thinking') && !normId.includes('only'));
 
   if (isThinkingOptional) {
@@ -136,6 +139,12 @@ export function buildThinkingProviderOptions(
           compatible: { enable_thinking: false },
         };
       }
+      if (normProvider === 'zhipu' || normId.startsWith('glm-')) {
+        return {
+          anthropic: { thinking: { type: 'disabled' } },
+          compatible: { thinking: { type: 'disabled' } },
+        };
+      }
       if (normId.includes('claude-3-7') || normId.includes('claude-3.7')) {
         return {
           anthropic: { thinking: { type: 'disabled' } },
@@ -167,6 +176,12 @@ export function buildThinkingProviderOptions(
       if (params.apiFormat === 'anthropic' || normProvider === 'anthropic') {
         return {
           anthropic: { thinking: { type: 'enabled', budgetTokens: 4000 } },
+        };
+      }
+      if (normProvider === 'zhipu' || normId.startsWith('glm-')) {
+        return {
+          anthropic: { thinking: { type: 'enabled', budgetTokens: 4000 } },
+          compatible: { thinking: { type: 'enabled' } },
         };
       }
       return {

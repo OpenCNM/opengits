@@ -281,6 +281,9 @@ describe('thinking-adapter', () => {
       ['qwen-plus', 'dashscope'],
       ['qwen-plus-latest', 'dashscope'],
       ['qwen-max-latest', 'dashscope'],
+      ['glm-4.7', 'zhipu'],
+      ['glm-5', 'zhipu'],
+      ['glm-5.4', 'zhipu'],
     ]) {
       const cap = getModelThinkingCapability(m, p);
       expect([cap.type, cap.supportsDisable], m).toEqual(['thinking-optional', true]);
@@ -318,6 +321,14 @@ describe('thinking-adapter', () => {
     }
     expect(buildThinkingProviderOptions({ modelId: 'qwen3-32b', provider: 'siliconflow', disableThinking: true })).toEqual({
       compatible: { enable_thinking: false },
+    });
+    expect(buildThinkingProviderOptions({ modelId: 'glm-5.4', provider: 'zhipu', disableThinking: true })).toEqual({
+      anthropic: { thinking: { type: 'disabled' } },
+      compatible: { thinking: { type: 'disabled' } },
+    });
+    expect(buildThinkingProviderOptions({ modelId: 'glm-5.4', provider: 'zhipu', enableThinking: true })).toEqual({
+      anthropic: { thinking: { type: 'enabled', budgetTokens: 4000 } },
+      compatible: { thinking: { type: 'enabled' } },
     });
     expect(buildThinkingProviderOptions({ modelId: 'qwen3-235b-a22b-thinking-2507', provider: 'dashscope', disableThinking: true })).toEqual({
       openai: { reasoningEffort: 'low' },

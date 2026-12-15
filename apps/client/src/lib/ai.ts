@@ -400,6 +400,8 @@ export async function generateCompletionText(opts: GenerateCompletionTextOptions
     generateText({
       model: resolved.model,
       prompt: opts.prompt,
+      // Disable AI SDK's implicit 2x retries so upstream 429s defer cleanly via gateway/runner backoff instead of tripling burst RPM.
+      maxRetries: 0,
       ...(temperature !== undefined ? { temperature } : {}),
       ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
       ...(withProviderOpts && providerOptions ? { providerOptions } : {}),
@@ -444,6 +446,8 @@ export async function streamCompletionText(
   const result = streamText({
     model: resolved.model,
     prompt: opts.prompt,
+    // Disable AI SDK's implicit 2x retries so upstream 429s defer cleanly via gateway/runner backoff instead of tripling burst RPM.
+    maxRetries: 0,
     ...(temperature !== undefined ? { temperature } : {}),
     ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
     ...(providerOptions ? { providerOptions } : {}),
