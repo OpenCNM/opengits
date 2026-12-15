@@ -2,7 +2,6 @@ package pipelineb
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/opengits/worker-sidecar/internal/cognitive"
@@ -281,7 +280,7 @@ func TestTypesAndFileDocRetrieval(t *testing.T) {
 		assert.Contains(t, topics[0].Files, "src/object.c")
 		assert.Contains(t, topics[0].Files, "src/server.h")
 
-		// Verify TreeMapCache v4 round-trips FileDoc and Types cleanly.
+		// Verify TreeMapCache v5 round-trips FileDoc and Types cleanly.
 		root := BuildRepoTree(leaves[:3], "redis")
 		cache := NewTreeMapCache("sha-v4-test", &RepoMap{RepoName: "redis", Tree: root, Files: leaves[:3]}, TreeMapSourceArchive)
 		dir := t.TempDir()
@@ -342,8 +341,40 @@ func TestTokenSymbolScore(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tokenSymbolScore(tt.tok, lowerNames(tt.types), lowerNames(tt.syms), strings.ToLower(tt.doc))
+			got := tokenSymbolScore(tt.tok, tt.types, tt.syms, tt.doc)
 			assert.Equal(t, tt.wantSC, got)
+		})
+	}
+}
+
+func TestScoreFileAgainstTopicQuery_ExactDeclarationNotMaskedByEarlierSubstring(t *testing.T) {
+	tq := SamplerTopicQuery{Topic: "cluster", SymbolHints: []string{"cluster"}}
+	tests := []struct {
+		name     string
+		file     FileMap
+		wantMore FileMap
+	}{
+		{
+			name:     "exact type after substring type outranks substring-only type",
+			file:     FileMap{Path: "src/exact_type.c", Types: []string{"clusterHelper", "cluster"}},
+			wantMore: FileMap{Path: "src/sub_type.c", Types: []string{"clusterHelper"}},
+		},
+		{
+			name:     "exact symbol outranks earlier substring type on the same file",
+			file:     FileMap{Path: "src/exact_sym.c", Types: []string{"clusterHelper"}, Exports: []string{"cluster"}},
+			wantMore: FileMap{Path: "src/sub_type.c", Types: []string{"clusterHelper"}},
+		},
+		{
+			name:     "exact symbol after substring symbol outranks substring-only symbol",
+			file:     FileMap{Path: "src/exact_sym2.c", Exports: []string{"clusterStart", "cluster"}},
+			wantMore: FileMap{Path: "src/sub_sym.c", Exports: []string{"clusterStart"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hi, _, _ := scoreFileAgainstTopicQuery(tt.file, tq)
+			lo, _, _ := scoreFileAgainstTopicQuery(tt.wantMore, tq)
+			assert.Greater(t, hi, lo)
 		})
 	}
 }

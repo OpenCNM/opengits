@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/opengits/worker-sidecar/internal/cognitive"
 )
 
 const (
@@ -36,13 +38,7 @@ var vendoredDirSegments = map[string]bool{
 }
 
 func isVendoredPath(rel string) bool {
-	segs := strings.Split(strings.ToLower(strings.TrimPrefix(filepath.ToSlash(rel), "/")), "/")
-	for i := 0; i < len(segs)-1; i++ {
-		if vendoredDirSegments[segs[i]] {
-			return true
-		}
-	}
-	return false
+	return cognitive.IsVendoredPath(rel)
 }
 
 func pathExplicitlyMatchesToken(rel string, tokenSet map[string]bool) bool {
@@ -321,15 +317,16 @@ func ScoutRetrievePromptFilesForRepo(prompt string, leaves []FileMap, scopePrefi
 		// strongest evidence: an exact declaration outranks a name that merely contains the token, so a type whose name
 		// happens to contain the token never masks a file that declares exactly that symbol.
 		symScore := 0
-		lowerTypes := lowerNames(f.Types)
-		lowerSymbols := lowerNames(effectiveSymbols(f))
-		docLower := strings.ToLower(f.FileDoc)
+		syms := effectiveSymbols(f)
 		for tok := range tokenSet {
-			symScore += tokenSymbolScore(tok, lowerTypes, lowerSymbols, docLower)
+			symScore += tokenSymbolScore(tok, f.Types, syms, f.FileDoc)
 		}
 		for st := range shortSet {
-			if declaresExactly(lowerTypes, st) {
+			switch {
+			case declaresExactly(f.Types, st):
 				symScore += exactTypeMatchScore
+			case declaresExactly(syms, st):
+				symScore += exactSymbolMatchScore
 			}
 		}
 
@@ -453,26 +450,77 @@ const (
 	minSubstringTokenLen  = 4
 )
 
-func lowerNames(names []string) []string {
-	out := make([]string, len(names))
-	for i, name := range names {
-		out[i] = strings.ToLower(name)
-	}
-	return out
+type symbolEvidenceWeights struct {
+	exactType     int
+	exactSymbol   int
+	typeSubstring int
+	symbolSubstr  int
+	fileDocSubstr int
 }
 
-func declaresExactly(lowerNames []string, token string) bool {
-	for _, name := range lowerNames {
-		if name == token {
+var (
+	scoutSymbolWeights = symbolEvidenceWeights{
+		exactType:     exactTypeMatchScore,
+		exactSymbol:   exactSymbolMatchScore,
+		typeSubstring: typeSubstringScore,
+		symbolSubstr:  symbolSubstringScore,
+		fileDocSubstr: fileDocSubstringScore,
+	}
+	topicSymbolWeights = symbolEvidenceWeights{
+		exactType:     95,
+		exactSymbol:   80,
+		typeSubstring: 55,
+		symbolSubstr:  40,
+		fileDocSubstr: 25,
+	}
+)
+
+func declaresExactly(names []string, lowerToken string) bool {
+	for _, name := range names {
+		if strings.EqualFold(name, lowerToken) {
 			return true
 		}
 	}
 	return false
 }
 
-func namesContaining(lowerNames []string, token string) bool {
-	for _, name := range lowerNames {
-		if strings.Contains(name, token) {
+// containsFold reports whether s contains lowerToken case-insensitively without heap allocation for ASCII tokens.
+func containsFold(s, lowerToken string) bool {
+	n := len(lowerToken)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if lowerToken[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), lowerToken)
+		}
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		matched := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerToken[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func namesContaining(names []string, lowerToken string) bool {
+	for _, name := range names {
+		if containsFold(name, lowerToken) {
 			return true
 		}
 	}
@@ -481,20 +529,24 @@ func namesContaining(lowerNames []string, token string) bool {
 
 // tokenSymbolScore returns the strongest evidence that a file relates to token, or 0 when there is none; substring
 // evidence is only trusted for tokens long enough not to be a common identifier fragment.
-func tokenSymbolScore(tok string, lowerTypes, lowerSymbols []string, docLower string) int {
+func tokenSymbolScore(tok string, types, symbols []string, doc string) int {
+	return tokenSymbolScoreWithWeights(tok, types, symbols, doc, scoutSymbolWeights)
+}
+
+func tokenSymbolScoreWithWeights(lowerTok string, types, symbols []string, doc string, w symbolEvidenceWeights) int {
 	switch {
-	case declaresExactly(lowerTypes, tok):
-		return exactTypeMatchScore
-	case declaresExactly(lowerSymbols, tok):
-		return exactSymbolMatchScore
-	case len(tok) < minSubstringTokenLen:
+	case declaresExactly(types, lowerTok):
+		return w.exactType
+	case declaresExactly(symbols, lowerTok):
+		return w.exactSymbol
+	case len(lowerTok) < minSubstringTokenLen:
 		return 0
-	case namesContaining(lowerTypes, tok):
-		return typeSubstringScore
-	case namesContaining(lowerSymbols, tok):
-		return symbolSubstringScore
-	case strings.Contains(docLower, tok):
-		return fileDocSubstringScore
+	case namesContaining(types, lowerTok):
+		return w.typeSubstring
+	case namesContaining(symbols, lowerTok):
+		return w.symbolSubstr
+	case doc != "" && containsFold(doc, lowerTok):
+		return w.fileDocSubstr
 	}
 	return 0
 }
@@ -593,7 +645,6 @@ func scoreFileAgainstTopicQuery(f FileMap, tq SamplerTopicQuery) (score int, exp
 
 	if len(tq.SymbolHints) > 0 {
 		syms := effectiveSymbols(f)
-		docLower := strings.ToLower(f.FileDoc)
 		for _, rawSym := range tq.SymbolHints {
 			sh := strings.ToLower(strings.TrimSpace(rawSym))
 			if sh == "" {
@@ -602,42 +653,12 @@ func scoreFileAgainstTopicQuery(f FileMap, tq SamplerTopicQuery) (score int, exp
 			if stem == sh || stemParts[sh] {
 				score += 55
 			}
-			typeMatched := false
-			for _, typ := range f.Types {
-				lt := strings.ToLower(typ)
-				if lt == sh {
-					score += 95
-					typeMatched = true
-					break
-				}
-				if len(sh) >= 4 && strings.Contains(lt, sh) {
-					score += 55
-					typeMatched = true
-					break
-				}
-			}
-			if !typeMatched {
-				for _, sym := range syms {
-					ls := strings.ToLower(sym)
-					if ls == sh {
-						score += 80
-						break
-					}
-					if len(sh) >= 4 && strings.Contains(ls, sh) {
-						score += 40
-						break
-					}
-				}
-			}
-			if docLower != "" && len(sh) >= 4 && strings.Contains(docLower, sh) {
-				score += 25
-			}
+			score += tokenSymbolScoreWithWeights(sh, f.Types, syms, f.FileDoc, topicSymbolWeights)
 		}
 	}
 	if f.FileDoc != "" && strings.TrimSpace(tq.Topic) != "" {
-		docLower := strings.ToLower(f.FileDoc)
 		for _, tok := range ExtractPromptDomainTokens(tq.Topic) {
-			if len(tok) >= 4 && strings.Contains(docLower, tok) {
+			if len(tok) >= 4 && containsFold(f.FileDoc, tok) {
 				score += 20
 				break
 			}

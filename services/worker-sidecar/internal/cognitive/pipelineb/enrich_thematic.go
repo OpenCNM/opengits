@@ -393,7 +393,7 @@ func extractBlobsWithAST(
 			IsConfig: patterns != nil && (patterns.IsConfigFile(p) || isMainConfigFile(strings.ToLower(filepath.Base(p)))),
 		}
 		if !fm.IsDoc && !fm.IsConfig {
-			fm.FileDoc = extractLeadingFileDoc(content)
+			fm.FileDoc = extractLeadingFileDoc(content, p)
 		}
 		ext := defs.ExtractFileAst(content, p)
 		if ext != nil {

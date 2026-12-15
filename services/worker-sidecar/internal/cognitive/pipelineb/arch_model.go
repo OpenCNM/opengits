@@ -547,15 +547,18 @@ func RenderMultiScaleMapForIntent(m *RepoMap, subsystems []SubsystemSpec, topo *
 	}
 
 	spotlightBudget := maxTokens / 2
-	if spotlightBudget < 200 {
-		spotlightBudget = maxTokens
+	if maxTokens >= 400 && spotlightBudget < 200 {
+		spotlightBudget = 200
 	}
 	spotText, added := renderSpotlightLines(spotlight, spotlightBudget)
 	if added == 0 {
 		return RenderMultiScaleMapWithPreset(m, subsystems, topo, depth, stylePreset, maxTokens)
 	}
 	baseBudget := maxTokens - mdpat.EstimateTokens(spotText)
-	if baseBudget < 200 {
+	if baseBudget < 0 {
+		baseBudget = 0
+	}
+	if maxTokens >= 400 && baseBudget < 200 {
 		baseBudget = 200
 	}
 	base := RenderMultiScaleMapWithPreset(m, subsystems, topo, depth, stylePreset, baseBudget)
@@ -564,7 +567,6 @@ func RenderMultiScaleMapForIntent(m *RepoMap, subsystems []SubsystemSpec, topo *
 
 const spotlightSectionHeader = "\n=== 用户意图定向匹配源码 (Prompt-Matched Files) ===\n"
 
-// renderSpotlightLines emits one line per spotlight file inside the token budget and reports how many files made it.
 func renderSpotlightLines(spotlight []FileMap, budget int) (string, int) {
 	// Reserve the compact form of every line first so the budget decides how many files are shown, not how long
 	// their header docs are. Leftover budget then upgrades the leading (most relevant) lines with docs.
@@ -582,6 +584,9 @@ func renderSpotlightLines(spotlight []FileMap, budget int) (string, int) {
 		usedTokens += lt
 	}
 	for i := range lines {
+		if spotlight[i].FileDoc == "" {
+			continue
+		}
 		full := formatPromptSpotlightMapLine(spotlight[i], true)
 		if delta := mdpat.EstimateTokens(full) - lineTokens[i]; usedTokens+delta <= budget {
 			lines[i] = full
