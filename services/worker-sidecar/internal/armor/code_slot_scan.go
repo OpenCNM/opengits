@@ -385,6 +385,47 @@ func SplitFencedRegions(content string) []FencedRegion {
 	return regions
 }
 
+// MaxIllustrativeContrastFencesPerChapter caps how many unanchored illustrative anti-pattern snippets
+// may be exempted from anchored-code-ratio denominators per chapter.
+const MaxIllustrativeContrastFencesPerChapter = 2
+
+var illustrativeCommentMarkers = []string{
+	"illustrative", "anti-pattern", "antipattern", "counterexample",
+	"bad example", "naive", "示意", "反例", "伪代码", "常见冗余", "错误写法", "反面教材", "对比示例",
+}
+
+// IsIllustrativeContrastFence reports whether an unanchored non-diagram code fence carries an explicit
+// illustrative/anti-pattern comment label on its opening body line.
+func IsIllustrativeContrastFence(firstLine, body string) bool {
+	if isMermaidFenceLine(firstLine) || IsResolvedFenceHeader(firstLine) {
+		return false
+	}
+	for _, rawLine := range strings.Split(body, "\n") {
+		trim := strings.TrimSpace(rawLine)
+		if trim == "" {
+			continue
+		}
+		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+			return false
+		}
+		if !strings.HasPrefix(trim, "//") &&
+			!strings.HasPrefix(trim, "#") &&
+			!strings.HasPrefix(trim, "/*") &&
+			!strings.HasPrefix(trim, "--") &&
+			!strings.HasPrefix(trim, ";") {
+			return false
+		}
+		lower := strings.ToLower(trim)
+		for _, marker := range illustrativeCommentMarkers {
+			if strings.Contains(lower, marker) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 func fenceLineLang(firstLine string) string {
 	t := strings.TrimSpace(firstLine)
 	if len(t) < 3 || (t[0] != '`' && t[0] != '~') {

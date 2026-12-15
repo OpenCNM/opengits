@@ -8,11 +8,12 @@ import (
 // Unclosed <details> extends to EOF to mirror MDX compiler swallowing behavior rather than faking closure.
 
 type LayerRegion struct {
-	IsFence    bool
-	IsDiagram  bool
-	IsDeepDive bool
-	HasSlot    bool
-	Text       string
+	IsFence        bool
+	IsDiagram      bool
+	IsDeepDive     bool
+	IsIllustrative bool
+	HasSlot        bool
+	Text           string
 }
 
 type LayerMetrics struct {
@@ -37,10 +38,13 @@ func MeasureLayers(content string) LayerMetrics {
 	regions, deepDives := splitLayerRegions(content)
 	var m LayerMetrics
 	m.DeepDives = deepDives
+	exemptIllustrative := 0
 	for _, reg := range regions {
 		if reg.IsFence {
 			switch {
 			case reg.IsDiagram:
+			case reg.IsIllustrative && !reg.HasSlot && exemptIllustrative < MaxIllustrativeContrastFencesPerChapter:
+				exemptIllustrative++
 			case reg.IsDeepDive:
 				m.DeepBlocks++
 				if reg.HasSlot {
@@ -72,18 +76,22 @@ func splitLayerRegions(content string) ([]LayerRegion, int) {
 		}
 		if i%2 == 1 {
 			first := part
+			body := ""
 			if nl := strings.IndexByte(part, '\n'); nl >= 0 {
 				first = part[:nl]
+				body = part[nl+1:]
 			} else {
 				continue
 			}
 			isDiagram := isMermaidFenceLine(first)
+			hasSlot := !isDiagram && IsResolvedFenceHeader(first)
 			regions = append(regions, LayerRegion{
-				IsFence:    true,
-				IsDiagram:  isDiagram,
-				IsDeepDive: inDeepDive(deepStack),
-				HasSlot:    !isDiagram && IsResolvedFenceHeader(first),
-				Text:       part,
+				IsFence:        true,
+				IsDiagram:      isDiagram,
+				IsDeepDive:     inDeepDive(deepStack),
+				IsIllustrative: !isDiagram && !hasSlot && IsIllustrativeContrastFence(first, body),
+				HasSlot:        hasSlot,
+				Text:           part,
 			})
 			continue
 		}
