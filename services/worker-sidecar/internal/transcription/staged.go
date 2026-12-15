@@ -55,6 +55,21 @@ func (s *stagedNoopBodyStore) GetUpstreamChapterPrecedents(ctx context.Context, 
 	return s.inner.GetUpstreamChapterPrecedents(ctx, repositoryId, upstreamModules, maxTeachingOrder)
 }
 
+func (s *stagedNoopBodyStore) InspectSiblingBarrier(ctx context.Context, repositoryId string, ownerUserId *string, currentDocId string) (SiblingBarrierState, error) {
+	rs, ok := s.inner.(ChapterReceiptStore)
+	if !ok || rs == nil {
+		return SiblingBarrierState{}, nil
+	}
+	state, err := rs.InspectSiblingBarrier(ctx, repositoryId, ownerUserId, currentDocId)
+	if err != nil {
+		return SiblingBarrierState{}, err
+	}
+	// Staged runs never block on live sibling jobs; only reuse already-completed receipts.
+	state.QueuedSiblings = 0
+	state.RunningSiblings = 0
+	return state, nil
+}
+
 func RunStagedBody(ctx context.Context, cfg Config, deps BodyDeps, documentId, requestedBy, sourceSha, modelOverride string) (*StagedResult, error) {
 	if deps.PrepareFunc == nil {
 		return nil, errors.New("staged: prepare executor not configured")

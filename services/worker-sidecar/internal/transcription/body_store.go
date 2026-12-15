@@ -276,3 +276,61 @@ func (s *PgxStore) RecordTranslatedSourceHash(ctx context.Context, targetRepoID,
 	_, err := s.pool.Exec(ctx, recordTranslatedSourceHashSQL, targetRepoID, docPath, sourceHash)
 	return err
 }
+
+const inspectSiblingBarrierSQL = `
+	SELECT d."path"::text,
+	       COALESCE(d."title", d."path")::text,
+	       COALESCE(NULLIF(d."content", ''), dc."content", '')::text,
+	       d."status"::text,
+	       COALESCE(j."status", '')::text
+	FROM "Document" d
+	LEFT JOIN "DocumentContent" dc ON dc."id" = d."contentId"
+	LEFT JOIN "TranscriptionJob" j ON j."documentId" = d."id"
+	WHERE d."repositoryId" = $1
+	  AND d."id" <> $2
+	  AND (
+	    ($3::text IS NULL AND d."ownerUserId" IS NULL)
+	    OR ($3::text IS NOT NULL AND d."ownerUserId" = $3)
+	  )
+	ORDER BY d."path" ASC`
+
+func (s *PgxStore) InspectSiblingBarrier(ctx context.Context, repositoryId string, ownerUserId *string, currentDocId string) (SiblingBarrierState, error) {
+	if s == nil || s.pool == nil || repositoryId == "" || currentDocId == "" {
+		return SiblingBarrierState{}, nil
+	}
+	var ownerParam any
+	if ownerUserId != nil && strings.TrimSpace(*ownerUserId) != "" {
+		ownerParam = strings.TrimSpace(*ownerUserId)
+	}
+	rows, err := s.pool.Query(ctx, inspectSiblingBarrierSQL, repositoryId, currentDocId, ownerParam)
+	if err != nil {
+		return SiblingBarrierState{}, err
+	}
+	defer rows.Close()
+
+	var state SiblingBarrierState
+	for rows.Next() {
+		var path, title, content, docStatus, jobStatus string
+		if err := rows.Scan(&path, &title, &content, &docStatus, &jobStatus); err != nil {
+			return SiblingBarrierState{}, err
+		}
+		switch strings.ToUpper(strings.TrimSpace(jobStatus)) {
+		case string(TStatusQueued):
+			state.QueuedSiblings++
+		case string(TStatusRunning):
+			state.RunningSiblings++
+		}
+		if docStatus == DocStatusProcessed && strings.TrimSpace(content) != "" {
+			state.CompletedSiblings = append(state.CompletedSiblings, SiblingChapterSnapshot{
+				Path:    path,
+				Title:   title,
+				Content: content,
+				Status:  docStatus,
+			})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return SiblingBarrierState{}, err
+	}
+	return state, nil
+}

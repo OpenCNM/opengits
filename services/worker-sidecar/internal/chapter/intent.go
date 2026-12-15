@@ -192,13 +192,15 @@ func extractAuthorInvariants(
 			})
 		}
 
-		// 2. Field/member invariant doc comments inside focus type declarations.
+		// 2. Field/member invariant doc comments inside focus types AND inline NOTE/WARNING/HACK caveats inside focus functions.
 		for _, sym := range symbolsByFile[f] {
 			if !focusSet[sym.Name] || sym.StartLine <= 0 || sym.EndLine <= sym.StartLine {
 				continue
 			}
 			k := strings.ToLower(sym.Kind)
-			if k != "type" && k != "class" && k != "struct" && k != "enum" && k != "interface" {
+			isTypeKind := k == "type" || k == "class" || k == "struct" || k == "enum" || k == "interface"
+			isFuncKind := k == "function" || k == "method" || k == "func"
+			if !isTypeKind && !isFuncKind {
 				continue
 			}
 			end := sym.EndLine
@@ -207,11 +209,18 @@ func extractAuthorInvariants(
 			}
 			for i := sym.StartLine; i < end; i++ {
 				t := strings.TrimSpace(lines[i])
-				if !strings.HasPrefix(t, "///") && !strings.HasPrefix(t, "/**") && !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#") {
+				if !strings.HasPrefix(t, "///") && !strings.HasPrefix(t, "/*") && !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#") {
 					continue
 				}
 				doc := collectDocRunForward(lines, i, end)
-				if len(doc) < 40 || !hasInvariantLanguage(doc) {
+				if len(doc) < 40 {
+					continue
+				}
+				isCaveat := hasAuthorCaveatMarker(doc)
+				if isFuncKind && !isCaveat {
+					continue
+				}
+				if isTypeKind && !isCaveat && !hasInvariantLanguage(doc) {
 					continue
 				}
 				key := fmt.Sprintf("%s:%d", f, i+1)
@@ -219,6 +228,10 @@ func extractAuthorInvariants(
 					continue
 				}
 				seen[key] = true
+				score := 16
+				if isCaveat {
+					score = 19
+				}
 				cands = append(cands, cand{
 					inv: AuthorInvariant{
 						Symbol:  sym.Name,
@@ -226,7 +239,7 @@ func extractAuthorInvariants(
 						Line:    i + 1,
 						Comment: clampBriefText(doc, 220),
 					},
-					score: 16,
+					score: score,
 				})
 				// Skip past this comment block.
 				for i+1 < end {
@@ -303,16 +316,47 @@ func collectPrecedingDocComment(lines []string, symLineIdx int) string {
 
 func collectDocRunForward(lines []string, startIdx, limit int) string {
 	var parts []string
+	inBlock := false
 	for i := startIdx; i < limit && i < startIdx+8; i++ {
 		t := strings.TrimSpace(lines[i])
+		if inBlock {
+			endIdx := strings.Index(t, "*/")
+			chunk := t
+			if endIdx >= 0 {
+				chunk = t[:endIdx]
+			}
+			cleaned := strings.TrimSpace(strings.TrimPrefix(chunk, "*"))
+			if cleaned != "" {
+				parts = append(parts, cleaned)
+			}
+			if endIdx >= 0 {
+				break
+			}
+			continue
+		}
 		if strings.HasPrefix(t, "///") {
 			parts = append(parts, strings.TrimSpace(strings.TrimPrefix(t, "///")))
 		} else if strings.HasPrefix(t, "//") {
 			parts = append(parts, strings.TrimSpace(strings.TrimPrefix(t, "//")))
 		} else if strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "#!") && !strings.HasPrefix(t, "#[") {
 			parts = append(parts, strings.TrimSpace(strings.TrimPrefix(t, "#")))
-		} else if strings.HasPrefix(t, "/**") || strings.HasPrefix(t, "*") {
-			cleaned := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(t, "/**"), "*"), "*/"))
+		} else if strings.HasPrefix(t, "/*") {
+			body := strings.TrimPrefix(strings.TrimPrefix(t, "/**"), "/*")
+			endIdx := strings.Index(body, "*/")
+			if endIdx >= 0 {
+				cleaned := strings.TrimSpace(strings.TrimPrefix(body[:endIdx], "*"))
+				if cleaned != "" {
+					parts = append(parts, cleaned)
+				}
+				break
+			}
+			inBlock = true
+			cleaned := strings.TrimSpace(strings.TrimPrefix(body, "*"))
+			if cleaned != "" {
+				parts = append(parts, cleaned)
+			}
+		} else if strings.HasPrefix(t, "*") {
+			cleaned := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(t, "*"), "*/"))
 			if cleaned != "" {
 				parts = append(parts, cleaned)
 			}
@@ -376,6 +420,19 @@ func collectPythonDocstring(lines []string, symLineIdx, endLine int) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+func hasAuthorCaveatMarker(doc string) bool {
+	lower := strings.ToLower(doc)
+	for _, marker := range []string{
+		"note:", "note that", "warning:", "caution:", "hack:", "xxx:", "fixme:",
+		"important:", "safety:", "caveat:", "trade-off", "tradeoff",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasInvariantLanguage(doc string) bool {

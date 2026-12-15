@@ -3,8 +3,11 @@ package transcription
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/opengits/worker-sidecar/internal/cluster"
 )
@@ -217,5 +220,248 @@ func BuildChapterOutlineSection(snapshots []cluster.ModuleSnapshot, currentTeach
 		}
 	}
 	sb.WriteString("DIRECTIVE: In intros, retrospectives, and transition sentences, you may ONLY reference chapter topics that appear in this outline. NEVER invent, merge, or preview chapters that are not listed here.")
+	return sb.String()
+}
+
+const (
+	maxReceiptChapters   = 12
+	maxReceiptAnchors    = 3
+	maxReceiptClaimRunes = 120
+	maxReceiptNoteRunes  = 120
+)
+
+// ChapterReceipt is derived deterministically in microseconds from a finalized chapter's verified MDX (zero extra DB/LLM cost).
+type ChapterReceipt struct {
+	Order           int
+	Path            string
+	Title           string
+	CoreClaim       string
+	VerifiedAnchors []string
+	TradeoffNote    string
+}
+
+func clipRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if count >= maxRunes-1 {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	b.WriteString("…")
+	return b.String()
+}
+
+func stripInlineMarkdown(s string) string {
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.TrimSpace(s)
+}
+
+func parseChapterOrderFromPathOrTitle(docPath, title string) int {
+	if m := docPathDigitsRe.FindString(path.Base(docPath)); m != "" {
+		if n, err := strconv.Atoi(m); err == nil && n > 0 {
+			return n
+		}
+	}
+	if m := docPathDigitsRe.FindString(title); m != "" {
+		if n, err := strconv.Atoi(m); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func extractJSXAttrValue(line, attr string) string {
+	needle := attr + `="`
+	idx := strings.Index(line, needle)
+	if idx < 0 {
+		return ""
+	}
+	rest := line[idx+len(needle):]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:end])
+}
+
+func isTradeoffSignalLine(lower string) bool {
+	return strings.Contains(lower, "代价") ||
+		strings.Contains(lower, "权衡") ||
+		strings.Contains(lower, "不适用") ||
+		strings.Contains(lower, "边界") ||
+		strings.Contains(lower, "陷阱") ||
+		strings.Contains(lower, "取舍") ||
+		strings.Contains(lower, "trade-off") ||
+		strings.Contains(lower, "tradeoff") ||
+		strings.Contains(lower, "caveat") ||
+		strings.Contains(lower, "pitfall") ||
+		strings.Contains(lower, "cost:")
+}
+
+func ExtractChapterReceipt(order int, docPath, title, mdx string) ChapterReceipt {
+	if order <= 0 {
+		order = parseChapterOrderFromPathOrTitle(docPath, title)
+	}
+	rec := ChapterReceipt{
+		Order: order,
+		Path:  strings.TrimSpace(docPath),
+		Title: strings.TrimSpace(title),
+	}
+	if rec.Title == "" {
+		rec.Title = path.Base(rec.Path)
+	}
+	lines := strings.Split(strings.ReplaceAll(mdx, "\r\n", "\n"), "\n")
+
+	i := 0
+	if len(lines) > 0 && strings.TrimSpace(lines[0]) == "---" {
+		for i = 1; i < len(lines); i++ {
+			if strings.TrimSpace(lines[i]) == "---" {
+				i++
+				break
+			}
+		}
+	}
+
+	inFence := false
+	inCallout := false
+	calloutInteresting := false
+	anchorSeen := map[string]bool{}
+	addAnchor := func(a string) {
+		a = strings.TrimSpace(a)
+		if a == "" || anchorSeen[a] || len(rec.VerifiedAnchors) >= maxReceiptAnchors {
+			return
+		}
+		anchorSeen[a] = true
+		rec.VerifiedAnchors = append(rec.VerifiedAnchors, a)
+	}
+
+	for ; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "```") {
+			if !inFence {
+				inFence = true
+				if fileAttr := extractJSXAttrValue(trimmed, "file"); fileAttr != "" {
+					linesAttr := extractJSXAttrValue(trimmed, "lines")
+					if linesAttr != "" {
+						addAnchor(fileAttr + ":" + linesAttr)
+					} else {
+						addAnchor(fileAttr)
+					}
+				}
+			} else {
+				inFence = false
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+
+		if strings.Contains(trimmed, "<CodeAnchor") {
+			p := extractJSXAttrValue(trimmed, "path")
+			if p == "" {
+				p = extractJSXAttrValue(trimmed, "file")
+			}
+			sym := extractJSXAttrValue(trimmed, "symbol")
+			lns := extractJSXAttrValue(trimmed, "lines")
+			if p != "" {
+				switch {
+				case sym != "":
+					addAnchor(p + "#" + sym)
+				case lns != "":
+					addAnchor(p + ":" + lns)
+				default:
+					addAnchor(p)
+				}
+			}
+		}
+
+		if strings.HasPrefix(trimmed, "<Callout") {
+			inCallout = true
+			ct := strings.ToLower(extractJSXAttrValue(trimmed, "type"))
+			calloutInteresting = ct == "warning" || ct == "important" || ct == "note" || ct == "danger"
+			continue
+		}
+		if strings.HasPrefix(trimmed, "</Callout>") {
+			inCallout = false
+			calloutInteresting = false
+			continue
+		}
+
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "<") || strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "---") {
+			continue
+		}
+
+		clean := stripInlineMarkdown(strings.TrimLeft(trimmed, "-*•> "))
+		if clean == "" {
+			continue
+		}
+
+		if inCallout && calloutInteresting && rec.TradeoffNote == "" && utf8.RuneCountInString(clean) >= 12 {
+			rec.TradeoffNote = clipRunes(clean, maxReceiptNoteRunes)
+			continue
+		}
+
+		if rec.CoreClaim == "" && !inCallout && utf8.RuneCountInString(clean) >= 16 {
+			rec.CoreClaim = clipRunes(clean, maxReceiptClaimRunes)
+		}
+
+		if rec.TradeoffNote == "" && isTradeoffSignalLine(strings.ToLower(clean)) && utf8.RuneCountInString(clean) >= 16 {
+			rec.TradeoffNote = clipRunes(clean, maxReceiptNoteRunes)
+		}
+	}
+
+	return rec
+}
+
+func FormatChapterReceiptsSection(receipts []ChapterReceipt) string {
+	if len(receipts) == 0 {
+		return ""
+	}
+	sorted := append([]ChapterReceipt(nil), receipts...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Order > 0 && sorted[j].Order > 0 && sorted[i].Order != sorted[j].Order {
+			return sorted[i].Order < sorted[j].Order
+		}
+		return sorted[i].Path < sorted[j].Path
+	})
+	if len(sorted) > maxReceiptChapters {
+		sorted = sorted[:maxReceiptChapters]
+	}
+
+	var sb strings.Builder
+	sb.WriteString("[PRECEDING CHAPTER RECEIPTS — VERIFIED BOOK CONTINUITY]\n")
+	sb.WriteString("Every preceding chapter below has already been written and AST-verified. Synthesize and build directly on these proven conclusions:\n")
+	for _, r := range sorted {
+		prefix := r.Title
+		if r.Order > 0 {
+			prefix = fmt.Sprintf("Ch%02d %s", r.Order, r.Title)
+		}
+		fmt.Fprintf(&sb, "- %s", prefix)
+		if r.CoreClaim != "" {
+			fmt.Fprintf(&sb, " | Core: %s", r.CoreClaim)
+		}
+		if len(r.VerifiedAnchors) > 0 {
+			fmt.Fprintf(&sb, " | Anchors: %s", strings.Join(r.VerifiedAnchors, ", "))
+		}
+		if r.TradeoffNote != "" {
+			fmt.Fprintf(&sb, " | Trade-off/Boundary: %s", r.TradeoffNote)
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("DIRECTIVE: Cross-reference these verified preceding chapters by exact mechanism and anchor in your closing synthesis. Do NOT contradict or re-explain them from scratch.")
 	return sb.String()
 }

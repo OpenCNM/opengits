@@ -17,6 +17,7 @@ import { rehypePolymorphicDemotion } from '@/lib/mdx/rehype-polymorphic-demotion
 import { rehypeParagraphContentModel } from '@/lib/mdx/rehype-paragraph-content-model';
 import { remarkGfmAlerts, remarkStripLeadingTitle, remarkDeepDiveHygiene } from '@/lib/mdx/remark-doc-hygiene';
 import { remarkCodeFenceMeta, isMarkdownFilePath } from '@/lib/mdx/code-fence-meta';
+import { isExplorableWidgetLang } from '@/lib/mdx/explorable-widgets';
 
 import { highlightCodeWasm } from '@/lib/wasm/syntax-highlighter-wasm';
 
@@ -120,6 +121,11 @@ function rehypePreserveRawCode() {
             }
           }
         }
+      }
+
+      const normalizedLang = lang.trim().toLowerCase();
+      if (isExplorableWidgetLang(normalizedLang)) {
+        continue;
       }
 
       try {

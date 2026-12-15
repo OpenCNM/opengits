@@ -192,6 +192,7 @@ func (p *MdxConvergencePipeline) processStages1to5(ctx context.Context, draft st
 	}
 
 	sanitized = p.HealMdxMermaidBlocks(ctx, sanitized, uid)
+	sanitized = SanitizeExplorableWidgetBlocks(sanitized, p.Refs)
 
 	sanitized = BalanceCodeFences(sanitized)
 

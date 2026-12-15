@@ -15,6 +15,8 @@ import { prepareMdxSource } from '@/lib/mdx/prepareMdxSource';
 import { resolveWebDocHref, type WebDocLinkContext } from '@/lib/docs/webdoc-href-resolver';
 import WhiteboardImage from './WhiteboardImage';
 import Summary from './Summary';
+import { ExplorableWidget } from './DynamicClientComponents';
+import { isExplorableWidgetLang } from '@/lib/mdx/explorable-widgets';
 import { ENGINE_CONFIG, GITHUB_ENDPOINTS } from '@/lib/config';
 import { DEEP_DIVE_LAYER_VALUE } from '@/lib/constants';
 import { isDeepDiveLayerValue, stripDeepDiveSummaryPrefix } from '@/lib/mdx/deep-dive-normalize';
@@ -214,11 +216,33 @@ export default function GfmFallbackRenderer({ content, owner, repo, branch, gitS
               </code>
             );
           },
-          pre: ({ children }) => (
-            <PreContext.Provider value={true}>
-              <CodeBlockWithCopy>{children}</CodeBlockWithCopy>
-            </PreContext.Provider>
-          ),
+          pre: ({ children }) => {
+            const child = React.Children.toArray(children)[0];
+            if (child && React.isValidElement<{ className?: string; children?: React.ReactNode }>(child)) {
+              const cls = typeof child.props.className === 'string' ? child.props.className : '';
+              const langMatch = /language-([a-z0-9-]+)/i.exec(cls);
+              const lang = langMatch?.[1]?.toLowerCase() ?? '';
+              if (isExplorableWidgetLang(lang)) {
+                const rawJson = getText(child.props.children).trim();
+                if (rawJson) {
+                  return (
+                    <ExplorableWidget
+                      lang={lang}
+                      code={rawJson}
+                      owner={owner}
+                      repo={repo}
+                      gitSha={gitSha || undefined}
+                    />
+                  );
+                }
+              }
+            }
+            return (
+              <PreContext.Provider value={true}>
+                <CodeBlockWithCopy>{children}</CodeBlockWithCopy>
+              </PreContext.Provider>
+            );
+          },
           ul: ({ children }) => (
             <ul className="list-disc list-inside mb-4 space-y-1 pl-2 text-theme-foreground font-serif">
               {children}

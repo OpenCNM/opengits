@@ -1974,3 +1974,88 @@ func TestUnanchoredContrastGrounding(t *testing.T) {
 	assert.False(t, bad.Valid, "chapter with unanchored code blocks and zero grounded anchors must fail closed")
 	assert.NotEmpty(t, bad.UnverifiedSnippets)
 }
+
+type fakeBarrierStore struct {
+	*fakeBodyStore
+	barrier SiblingBarrierState
+	called  int
+}
+
+func (f *fakeBarrierStore) InspectSiblingBarrier(_ context.Context, _ string, _ *string, _ string) (SiblingBarrierState, error) {
+	f.called++
+	return f.barrier, nil
+}
+
+func TestExtractChapterReceiptAndClosingBarrier(t *testing.T) {
+	t.Run("ExtractChapterReceipt derives core claim, verified anchors, and tradeoff note deterministically", func(t *testing.T) {
+		mdx := strings.Join([]string{
+			"---",
+			"title: SDS 动态字符串",
+			"---",
+			"# SDS 动态字符串",
+			"",
+			"Redis 通过把长度与类型头隐藏在返回指针左侧，实现零解引用开销并兼容标准 C 字符串函数。",
+			"",
+			"```c file=\"src/sds.h\" lines=\"L45-L60\"",
+			"struct __attribute__ ((__packed__)) sdshdr8 { uint8_t len; };",
+			"```",
+			"",
+			`<CodeAnchor path="src/sds.c" symbol="sdsMakeRoomFor" />`,
+			"",
+			`<Callout type="warning" title="工程代价">`,
+			"代价是扩容必须重赋指针 s = sdscat(s, ...) 且调用方必须遵守 5 档变长头协议。",
+			"</Callout>",
+		}, "\n")
+
+		rec := ExtractChapterReceipt(2, "chapters/02.mdx", "SDS 动态字符串", mdx)
+		assert.Equal(t, 2, rec.Order)
+		assert.Contains(t, rec.CoreClaim, "把长度与类型头隐藏在返回指针左侧")
+		assert.Equal(t, []string{"src/sds.h:L45-L60", "src/sds.c#sdsMakeRoomFor"}, rec.VerifiedAnchors)
+		assert.Contains(t, rec.TradeoffNote, "扩容必须重赋指针")
+
+		section := FormatChapterReceiptsSection([]ChapterReceipt{rec})
+		assert.Contains(t, section, "[PRECEDING CHAPTER RECEIPTS — VERIFIED BOOK CONTINUITY]")
+		assert.Contains(t, section, "Ch02 SDS 动态字符串")
+		assert.Contains(t, section, "src/sds.c#sdsMakeRoomFor")
+		assert.Contains(t, section, "Trade-off/Boundary:")
+	})
+
+	t.Run("closing chapter defers without running LLM when siblings are still queued or running", func(t *testing.T) {
+		origYield := closingBarrierYield
+		closingBarrierYield = 0
+		defer func() { closingBarrierYield = origYield }()
+
+		store := &fakeBarrierStore{
+			fakeBodyStore: &fakeBodyStore{cas: true},
+			barrier:       SiblingBarrierState{QueuedSiblings: 1, RunningSiblings: 1},
+		}
+		llmCalls := 0
+		deps := BodyDeps{
+			Store: store,
+			Llm: &codeChapterMockLlm{
+				fn: func(_ string, _ map[string]any) (LlmTextResult, error) {
+					llmCalls++
+					return LlmTextResult{Text: "# Closing"}, nil
+				},
+			},
+		}
+		prep := &PrepareResult{}
+		prep.Doc.ID = "doc-5"
+		prep.Doc.RepositoryID = "repo-1"
+		prep.Doc.Path = "chapters/05.mdx"
+		prep.Doc.Title = "克制哲学总结"
+		prep.Doc.RepoProfile = map[string]any{
+			"codeClusters": []any{
+				map[string]any{"chapterNo": 1, "teachingOrder": 1, "title": "Ch1", "chapterRole": "opening_thesis"},
+				map[string]any{"chapterNo": 2, "teachingOrder": 2, "title": "Ch2", "chapterRole": "core_dissection"},
+				map[string]any{"chapterNo": 5, "teachingOrder": 5, "title": "克制哲学总结", "chapterRole": "closing_synthesis"},
+			},
+		}
+
+		outcome, _, err := runCodeChapterTranscription(context.Background(), Config{}, deps, prep, "u1")
+		assert.Equal(t, BodyDeferred, outcome)
+		assert.ErrorIs(t, err, errClosingBarrierWaiting)
+		assert.Equal(t, 1, store.called)
+		assert.Equal(t, 0, llmCalls)
+	})
+}

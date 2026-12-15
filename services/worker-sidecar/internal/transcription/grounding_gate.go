@@ -679,7 +679,8 @@ func verifyGrounding(mdxContent string, index cognitive.GroundingIndex) cognitiv
 }
 
 var nonSourceFenceLangSet = map[string]bool{
-	"": true, "mermaid": true, "text": true, "txt": true, "plain": true, "plaintext": true,
+	"": true, "mermaid": true, "memory-layout": true, "state-stepper": true, "tradeoff-matrix": true,
+	"text": true, "txt": true, "plain": true, "plaintext": true,
 	"markdown": true, "md": true, "mdx": true, "bash": true, "sh": true, "zsh": true, "shell": true,
 	"console": true, "terminal": true, "json": true, "jsonc": true, "yaml": true, "yml": true,
 	"toml": true, "ini": true, "env": true, "diff": true, "csv": true, "xml": true, "http": true,

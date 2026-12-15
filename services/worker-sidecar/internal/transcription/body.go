@@ -67,6 +67,25 @@ type TranslatedSourceHashRecorder interface {
 	RecordTranslatedSourceHash(ctx context.Context, targetRepoID, docPath, sourceHash string) error
 }
 
+// SiblingChapterSnapshot carries a finalized preceding chapter's verified MDX for zero-materialization receipt derivation.
+type SiblingChapterSnapshot struct {
+	Path    string
+	Title   string
+	Content string
+	Status  string
+}
+
+type SiblingBarrierState struct {
+	QueuedSiblings    int
+	RunningSiblings   int
+	CompletedSiblings []SiblingChapterSnapshot
+}
+
+// Optional extension interface implemented by PgxStore so closing_synthesis waits for in-flight siblings and reads verified receipts.
+type ChapterReceiptStore interface {
+	InspectSiblingBarrier(ctx context.Context, repositoryId string, ownerUserId *string, currentDocId string) (SiblingBarrierState, error)
+}
+
 type BodyOutcome int
 
 const (

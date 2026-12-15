@@ -3,9 +3,12 @@ package transcription
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,8 +20,77 @@ import (
 	"github.com/opengits/worker-sidecar/internal/platform/client"
 )
 
+var (
+	errClosingBarrierWaiting = errors.New("closing chapter waiting for in-flight preceding chapters")
+	closingBarrierYield      = 2500 * time.Millisecond
+)
+
+func resolveClosingChapterMeta(prep *PrepareResult) (isClosing bool, chapterOrder int, totalChapters int) {
+	if prep == nil || prep.Doc.RepoProfile == nil {
+		return false, 1, 0
+	}
+	allSnapshots := chapter.ParseModuleSnapshots(prep.Doc.RepoProfile["codeClusters"])
+	totalChapters = len(allSnapshots)
+	if totalChapters <= 1 {
+		return false, 1, totalChapters
+	}
+	snapshot := chapter.ResolveModuleSnapshotFromList(allSnapshots, prep.Doc.Path, prep.Doc.Title)
+	chapterOrder = 1
+	if numMatch := docPathDigitsRe.FindString(filepath.Base(prep.Doc.Path)); numMatch != "" {
+		if n, err := strconv.Atoi(numMatch); err == nil && n > 0 {
+			chapterOrder = n
+		}
+	}
+	role := ""
+	if snapshot != nil {
+		if snapshot.TeachingOrder > 0 {
+			chapterOrder = snapshot.TeachingOrder
+		} else if snapshot.ChapterNo > 0 {
+			chapterOrder = snapshot.ChapterNo
+		}
+		role = cognitive.NormalizeChapterRole(snapshot.ChapterRole)
+	}
+	isClosing = role == cognitive.ChapterRoleClosingSynthesis || chapterOrder >= totalChapters
+	return isClosing, chapterOrder, totalChapters
+}
+
 func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps, prep *PrepareResult, requestedBy string) (BodyOutcome, string, error) {
 	reporter := newProgressReporter(deps.Store, prep.Doc.ID, 3*time.Second)
+
+	// Closing-chapter soft barrier: let Ch1..Ch(N-1) run fully parallel, and defer only the final chapter
+	// while siblings are still QUEUED/RUNNING so closing_synthesis receives verified cross-chapter receipts.
+	var chapterReceiptsSection string
+	if isClosing, closeOrder, totalCount := resolveClosingChapterMeta(prep); isClosing && totalCount > 1 {
+		if receiptStore, ok := deps.Store.(ChapterReceiptStore); ok && receiptStore != nil && prep.Doc.RepositoryID != "" {
+			barrier, bErr := receiptStore.InspectSiblingBarrier(ctx, prep.Doc.RepositoryID, prep.Doc.OwnerUserID, prep.Doc.ID)
+			if bErr == nil {
+				if barrier.QueuedSiblings > 0 || barrier.RunningSiblings > 0 {
+					reporter.Report(ctx, "等待前序章节完成以汇合全书回执...", 5, true)
+					log.Printf("[code-chapter] closing barrier deferring %s (queued=%d running=%d completed=%d)",
+						prep.Doc.Path, barrier.QueuedSiblings, barrier.RunningSiblings, len(barrier.CompletedSiblings))
+					// Yield briefly only when no queued siblings exist to avoid hot re-claim loops while never deadlocking concurrency=1.
+					if barrier.QueuedSiblings == 0 && closingBarrierYield > 0 {
+						select {
+						case <-ctx.Done():
+							return BodyDeferred, "", ctx.Err()
+						case <-time.After(closingBarrierYield):
+						}
+					}
+					return BodyDeferred, "", errClosingBarrierWaiting
+				}
+				receipts := make([]ChapterReceipt, 0, len(barrier.CompletedSiblings))
+				for _, sib := range barrier.CompletedSiblings {
+					sibOrder := parseChapterOrderFromPathOrTitle(sib.Path, sib.Title)
+					if closeOrder > 1 && sibOrder >= closeOrder {
+						continue
+					}
+					receipts = append(receipts, ExtractChapterReceipt(sibOrder, sib.Path, sib.Title, sib.Content))
+				}
+				chapterReceiptsSection = FormatChapterReceiptsSection(receipts)
+			}
+		}
+	}
+
 	reporter.Report(ctx, "正在准备章节材料与上下文...", 15, true)
 
 	mat := collectChapterGroundingMaterials(ctx, cfg, deps, prep, prep.Doc.Path, prep.Doc.Title, prep.Doc.Repository.GitSha)
@@ -125,6 +197,13 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		precedentItems = ExtractPrecedentsFromSnapshots(allSnapshots, cog.UpstreamModules, chapterOrder)
 	}
 	upstreamTerminology := BuildUpstreamTerminologySection(precedentItems)
+	if chapterReceiptsSection != "" {
+		if upstreamTerminology != "" {
+			upstreamTerminology = chapterReceiptsSection + "\n\n" + upstreamTerminology
+		} else {
+			upstreamTerminology = chapterReceiptsSection
+		}
+	}
 
 	targetLang := "zh"
 	if prep.Effective.TargetLanguage != nil && *prep.Effective.TargetLanguage != "" && *prep.Effective.TargetLanguage != "none" {

@@ -221,12 +221,16 @@ func isMermaidFenceLine(firstLine string) bool {
 	langEnd := 0
 	for langEnd < len(rest) {
 		ch := rest[langEnd]
-		if ch == ' ' || ch == '\t' || ch == '/' || ch == '#' || ch == '-' || ch == '[' {
+		if ch == ' ' || ch == '\t' || ch == '/' || ch == '#' || ch == '[' {
+			break
+		}
+		if ch == '-' && (langEnd == 0 || (langEnd+1 < len(rest) && rest[langEnd+1] == '-')) {
 			break
 		}
 		langEnd++
 	}
-	return strings.TrimSpace(rest[:langEnd]) == "mermaid"
+	lang := strings.ToLower(strings.TrimSpace(rest[:langEnd]))
+	return lang == "mermaid" || lang == "memory-layout" || lang == "state-stepper" || lang == "tradeoff-matrix"
 }
 
 func stripClosingFenceLine(body string) string {
@@ -469,13 +473,16 @@ func blockBodyDroppable(body string) bool {
 }
 
 var diagramFenceLangs = map[string]bool{
-	"mermaid":  true,
-	"plantuml": true,
-	"puml":     true,
-	"d2":       true,
-	"dot":      true,
-	"graphviz": true,
-	"erd":      true,
+	"mermaid":         true,
+	"memory-layout":   true,
+	"state-stepper":   true,
+	"tradeoff-matrix": true,
+	"plantuml":        true,
+	"puml":            true,
+	"d2":              true,
+	"dot":             true,
+	"graphviz":        true,
+	"erd":             true,
 }
 
 // IsDiagramFenceLang reports whether a fence language denotes a conceptual diagram rather than source code.

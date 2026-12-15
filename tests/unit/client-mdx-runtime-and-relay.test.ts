@@ -1,3 +1,4 @@
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -7,6 +8,18 @@ import {
 } from '@/components/docs/docs-mdx-runtime';
 import GfmFallbackRenderer, { resolveGfmImageSrc } from '@/components/mdx/GfmFallbackRenderer';
 import { __resetRenderCacheForTests } from '@/lib/mdx/compile-cache';
+import {
+  computeMemorySegments,
+  isExplorableWidgetLang,
+  parseMemoryLayoutSpec,
+  parseStateStepperSpec,
+  parseTradeoffMatrixSpec,
+} from '@/lib/mdx/explorable-widgets';
+import {
+  MemoryLayoutWidget,
+  StateStepperWidget,
+  TradeoffMatrixWidget,
+} from '@/components/mdx/ExplorableWidgets';
 import { ENGINE_CONFIG, GITHUB_ENDPOINTS } from '@/lib/config';
 import { computeContentHash } from '@/lib/content-addressing';
 import {
@@ -215,5 +228,73 @@ describe('client MDX runtime, fallback image resolution & staged relay alignment
     ].join('\n');
     await expect(validateStagedMdxFailClosed(validMdx)).resolves.toBeUndefined();
     expect(l0Gate(validMdx, null).passed).toBe(true);
+  });
+
+  it('explorable MDX widgets parse strict JSON specs, compute byte offsets, and render accessible SSR markup', () => {
+    expect(isExplorableWidgetLang('memory-layout')).toBe(true);
+    expect(isExplorableWidgetLang('state-stepper')).toBe(true);
+    expect(isExplorableWidgetLang('tradeoff-matrix')).toBe(true);
+    expect(isExplorableWidgetLang('typescript')).toBe(false);
+
+    const memParsed = parseMemoryLayoutSpec(
+      JSON.stringify({
+        title: 'sdshdr8 布局',
+        unit: 'B',
+        fields: [
+          { name: 'len', type: 'uint8_t', size: 1, kind: 'meta', note: '已用长度' },
+          { name: 'flags', type: 'unsigned char', size: 1, kind: 'tag', note: '低 3 位编码档位' },
+          { name: 'buf[]', type: 'char[]', size: 8, kind: 'payload', pointer: 'sds s', note: '柔性数组' },
+        ],
+        sourceRef: { file: 'src/sds.h', symbol: 'sdshdr8' },
+      })
+    );
+    expect(memParsed.ok).toBe(true);
+    if (memParsed.ok) {
+      const { totalSize, segments } = computeMemorySegments(memParsed.data.variants[0].fields);
+      expect(totalSize).toBe(10);
+      expect(segments[2].offsetStart).toBe(2);
+      expect(segments[2].offsetEnd).toBe(10);
+      const html = renderToStaticMarkup(
+        React.createElement(MemoryLayoutWidget, { spec: memParsed.data, owner: 'redis', repo: 'redis' })
+      );
+      expect(html).toContain('sdshdr8 布局');
+      expect(html).toContain('sds s');
+      expect(html).toContain('sds.h#sdshdr8');
+    }
+
+    const stepParsed = parseStateStepperSpec(
+      JSON.stringify({
+        title: 'dict 渐进式 Rehash',
+        frames: [
+          { label: '触发扩容', summary: '分配 ht[1]', states: [{ name: 'rehashidx', value: '0', status: 'active' }] },
+          { label: '迁移完成', summary: '切换 ht[0]', states: [{ name: 'rehashidx', value: '-1', status: 'done' }] },
+        ],
+      })
+    );
+    expect(stepParsed.ok).toBe(true);
+    if (stepParsed.ok) {
+      const html = renderToStaticMarkup(React.createElement(StateStepperWidget, { spec: stepParsed.data }));
+      expect(html).toContain('role="tablist"');
+      expect(html).toContain('触发扩容');
+    }
+
+    const tradeParsed = parseTradeoffMatrixSpec(
+      JSON.stringify({
+        title: '设计权衡账本',
+        rows: [
+          { decision: '指针指向 buf[]', gain: '兼容 C 字符串', cost: '扩容需重赋指针', avoidWhen: '多引用共享切片' },
+          { decision: '渐进式 Rehash', gain: '避免主线程停顿', cost: '双表查写复杂度' },
+        ],
+      })
+    );
+    expect(tradeParsed.ok).toBe(true);
+    if (tradeParsed.ok) {
+      const html = renderToStaticMarkup(React.createElement(TradeoffMatrixWidget, { spec: tradeParsed.data }));
+      expect(html).toContain('role="region"');
+      expect(html).toContain('何时不要照搬');
+    }
+
+    expect(parseMemoryLayoutSpec('{ broken').ok).toBe(false);
+    expect(parseStateStepperSpec('{"title":"x","frames":[{"label":"only1","summary":"s","states":[{"name":"a","value":"1"}]}]}').ok).toBe(false);
   });
 });

@@ -13,7 +13,8 @@ import { CardGroup, Card } from '@/components/mdx/Cards';
 import { AccordionGroup, Accordion } from '@/components/mdx/Accordion';
 import Expandable from '@/components/mdx/Expandable';
 import SmartTable from '@/components/mdx/SmartTable';
-import { Mermaid } from '@/components/mdx/DynamicClientComponents';
+import { Mermaid, ExplorableWidget } from '@/components/mdx/DynamicClientComponents';
+import { isExplorableWidgetLang } from '@/lib/mdx/explorable-widgets';
 import { InterleafAnswer } from '@/components/mdx/InterleafAnswer';
 import { SandboxPre } from '@/components/mdx/SandboxPre';
 import { CodeAnchor } from '@/components/mdx/CodeAnchor';
@@ -145,19 +146,44 @@ export function buildDocCustomComponents({ owner, repo, gitSha, branch, webDocLi
     },
     pre: (props: any) => {
       const child = React.Children.toArray(props.children)[0];
-      if (
-        child &&
-        React.isValidElement<{ className?: string; 'data-language'?: string; children?: React.ReactNode }>(child) &&
-        (
-          child.props.className === 'language-mermaid' ||
-          child.props['data-language'] === 'mermaid'
-        )
-      ) {
-        const chartText = child.props.children;
-        if (typeof chartText === 'string') {
+      const childProps =
+        child && React.isValidElement<Record<string, unknown>>(child) ? child.props : undefined;
+      const rawLang =
+        (typeof props['data-language'] === 'string' && props['data-language']) ||
+        (typeof childProps?.['data-language'] === 'string' && childProps['data-language']) ||
+        (typeof childProps?.className === 'string' && childProps.className.startsWith('language-')
+          ? childProps.className.slice('language-'.length)
+          : '');
+      const normalizedLang = rawLang.trim().toLowerCase();
+
+      if (normalizedLang === 'mermaid') {
+        const chartText =
+          (typeof props['data-code'] === 'string' && props['data-code']) ||
+          (typeof childProps?.['data-code'] === 'string' && childProps['data-code']) ||
+          (typeof childProps?.children === 'string' ? childProps.children : '');
+        if (chartText) {
           return (
             <ComponentErrorBoundary fallbackTitle={m.mermaid_render_failure()}>
               <Mermaid chart={chartText} />
+            </ComponentErrorBoundary>
+          );
+        }
+      }
+      if (isExplorableWidgetLang(normalizedLang)) {
+        const widgetCode =
+          (typeof props['data-code'] === 'string' && props['data-code']) ||
+          (typeof childProps?.['data-code'] === 'string' && childProps['data-code']) ||
+          (typeof childProps?.children === 'string' ? childProps.children : '');
+        if (widgetCode) {
+          return (
+            <ComponentErrorBoundary fallbackTitle={m.mermaid_render_failure()}>
+              <ExplorableWidget
+                lang={normalizedLang}
+                code={widgetCode}
+                owner={owner}
+                repo={repo}
+                gitSha={gitSha || undefined}
+              />
             </ComponentErrorBoundary>
           );
         }

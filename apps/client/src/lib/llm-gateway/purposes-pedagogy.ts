@@ -390,9 +390,20 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const customAngleEnforcement = hasCustomPrompt && !isCheatsheet
         ? '\n- PRIMARY LENS ENFORCEMENT: Treat the user custom angle' + contractReference + ' as the chapter\'s governing analytical lens throughout every major section (NOT a decorative intro/outro tag). Anchor every thesis, verdict, or contrast in concrete quoted source code from this chapter (`[CONTRACT]` type/struct/header definitions and `[SPINE]` execution functions). When contrasting a common implementation against this codebase\'s choice, you MAY include one short illustrative snippet, labeled as illustrative on its first comment line (e.g. `// 常见写法（示意）`) and carrying NO `[File N]` handle, immediately adjacent to the real `[File N#symbol]` source slot so readers see concrete differences instead of abstract slogans.'
         : '';
+      const dualSidedTradeoffDirective = !isCheatsheet
+        ? '\n- DUAL-SIDED TRADE-OFF LEDGER: For each core design choice in the current codebase, state BOTH the concrete physical gain it wins AND the real engineering cost, invariant burden, or applicability boundary where you should NOT copy this pattern—grounded strictly in present source code and author notes (avoid one-sided praise).' +
+          '\n- EXPLORABLE INTERACTIVE WIDGETS (OPTIONAL, MAX 1-2 PER CHAPTER): When a concrete mechanism genuinely benefits from hands-on interactive inspection, you MAY embed a strict valid JSON fenced block using one of these 3 exact fence languages (NEVER hand-write JSX for them; omit if plain prose/Mermaid is clearer):' +
+          '\n  1) ```memory-layout``` for struct/packet/bit-field layouts & comparisons: {"title":"...","unit":"B"|"bit","variants":[{"label":"...","fields":[{"name":"...","type":"...","size":1,"kind":"meta"|"tag"|"payload"|"padding"|"pointer","pointer":"optional","note":"..."}]}],"sourceRef":{"file":"verified/path","symbol":"..."}}' +
+          '\n  2) ```state-stepper``` for 2-6 step state-machine/rehash/scheduler transitions: {"title":"...","frames":[{"label":"...","summary":"...","highlight":"optional","states":[{"name":"...","value":"...","status":"idle"|"active"|"mutated"|"done"|"warn"}],"sourceRef":{"file":"verified/path","symbol":"..."}}]}' +
+          '\n  3) ```tradeoff-matrix``` (ideal for closing_synthesis or architecture trade-offs): {"title":"...","rows":[{"decision":"...","gain":"...","cost":"...","avoidWhen":"...","sourceRef":{"file":"verified/path","symbol":"..."}}]}'
+        : '';
       const combinedStyleBlock = [
         bookBriefText,
-        cleanStyle ? `[TRANSCRIPTION STYLE]\n${cleanStyle}${customAngleEnforcement}` : '',
+        cleanStyle
+          ? `[TRANSCRIPTION STYLE]\n${cleanStyle}${customAngleEnforcement}${dualSidedTradeoffDirective}`
+          : dualSidedTradeoffDirective
+            ? `[TRANSCRIPTION STYLE]${dualSidedTradeoffDirective}`
+            : '',
       ]
         .filter(Boolean)
         .join('\n\n');

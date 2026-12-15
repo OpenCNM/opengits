@@ -339,4 +339,33 @@ func TestExtractAssertionLines_GoStdlibAndRetention(t *testing.T) {
 		assert.Equal(t, "StateGraph", brief.AuthorInvariants[0].Symbol)
 		assert.Contains(t, brief.AuthorInvariants[0].Comment, "deterministic replay")
 	})
+
+	t.Run("Present-state C block NOTE caveats inside focus functions are extracted as author invariants", func(t *testing.T) {
+		files := map[string]string{
+			"src/sds.c": strings.Join([]string{
+				"sds sdsMakeRoomFor(sds s, size_t addlen) {",
+				"    /* Note that returning a new pointer forces callers to reassign s = sdscat(s, ...)",
+				"     * which trades caller ergonomics for zero extra pointer indirection. */",
+				"    return s;",
+				"}",
+			}, "\n"),
+		}
+		brief := BuildChapterIntentBrief(IntentOptions{
+			ChapterFiles: []string{"src/sds.c"},
+			FocusSymbols: []string{"sdsMakeRoomFor"},
+			SymbolsByFile: map[string][]cognitive.SymbolEntry{
+				"src/sds.c": {
+					{Name: "sdsMakeRoomFor", Kind: "function", StartLine: 1, EndLine: 5},
+				},
+			},
+			RepoTreePaths: []string{"src/sds.c"},
+			ReadFile: func(p string) (string, bool) {
+				v, ok := files[p]
+				return v, ok
+			},
+		})
+		require.Len(t, brief.AuthorInvariants, 1)
+		assert.Equal(t, "sdsMakeRoomFor", brief.AuthorInvariants[0].Symbol)
+		assert.Contains(t, brief.AuthorInvariants[0].Comment, "zero extra pointer indirection")
+	})
 }

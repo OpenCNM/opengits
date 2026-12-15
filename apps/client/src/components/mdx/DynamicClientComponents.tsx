@@ -12,3 +12,8 @@ export const Mermaid = dynamic(() => import('./Mermaid'), {
   ssr: false,
   loading: MermaidLoading,
 });
+
+export const ExplorableWidget = dynamic(() => import('./ExplorableWidgets'), {
+  ssr: false,
+  loading: MermaidLoading,
+});
