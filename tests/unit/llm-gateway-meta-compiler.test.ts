@@ -60,7 +60,7 @@ describe('LLM 网关两阶段元提示词编译器底座 (Meta-Compiler Gateway 
     expect(purpose?.source).toBe('transcription');
     expect(purpose?.keyOrigin).toBe('user');
     expect(purpose?.priority).toBe('batch');
-    expect(purpose?.thinkingPolicy).toEqual({ kind: 'fixed', level: 'off' });
+    expect(purpose?.thinkingPolicy).toEqual({ kind: 'adaptive', defaultLevel: 'light' });
 
     const validParsed = teachingBriefSchema.safeParse(validTeachingBrief);
     expect(validParsed.success).toBe(true);
@@ -994,26 +994,28 @@ describe('LLM 网关两阶段元提示词编译器底座 (Meta-Compiler Gateway 
         {
           purpose: 'code_chapter_lesson',
           variables: { skipMetaCompiler: true, chapterTitle: 't', targetLanguage: 'zh' },
+          thinkingHint: { level: 'deep', reason: 'stream_heal_test' },
           userId: 'u-stream-heal',
         },
         { cascadeCandidates: [candidate], streamFn: makeStream as never },
       );
       const events1 = await readNdjsonEvents(stream1);
       expect(events1.some((e) => e.type === 'done' && e.ok === true)).toBe(true);
-      expect(streamModes).toEqual(['light', 'default']);
+      expect(streamModes).toEqual(['deep', 'default']);
 
       // 第二次同端点同模型：命中运行时缓存，首包直接走 default（零 400）
       const stream2 = runLlmGatewayStream(
         {
           purpose: 'code_chapter_lesson',
           variables: { skipMetaCompiler: true, chapterTitle: 't2', targetLanguage: 'zh' },
+          thinkingHint: { level: 'deep', reason: 'stream_heal_test' },
           userId: 'u-stream-heal',
         },
         { cascadeCandidates: [candidate], streamFn: makeStream as never },
       );
       const events2 = await readNdjsonEvents(stream2);
       expect(events2.some((e) => e.type === 'done' && e.ok === true)).toBe(true);
-      expect(streamModes).toEqual(['light', 'default', 'default']);
+      expect(streamModes).toEqual(['deep', 'default', 'default']);
     } finally {
       clearThinkingCapabilityCache();
     }

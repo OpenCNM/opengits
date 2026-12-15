@@ -238,6 +238,22 @@ export function getEffectiveModelThinkingCapability(
   return prior;
 }
 
+export function isBinaryToggleThinkingEndpoint(params: {
+  modelId?: string;
+  provider?: string;
+  baseURL?: string;
+  apiFormat?: 'openai' | 'anthropic';
+}): boolean {
+  const cap = getEffectiveModelThinkingCapability(params);
+  if (cap.type !== 'thinking-optional') return false;
+  const normProvider = (params.provider || '').trim().toLowerCase();
+  const normId = normalizeModelId(params.modelId);
+  if (params.apiFormat === 'anthropic' || normProvider === 'anthropic') {
+    return false;
+  }
+  return normProvider === 'siliconflow' || normProvider === 'zhipu' || normId.startsWith('glm-');
+}
+
 export interface ResolveThinkingOptionsParams {
   modelId?: string;
   provider?: string;

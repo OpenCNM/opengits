@@ -91,7 +91,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
     metaCompiler: {
       metaPurpose: 'outline_curriculum_compiler',
       briefSchema: curriculumBlueprintSchema,
-      timeoutMs: 6000,
+      timeoutMs: 25_000,
       shouldCompile: (variables) => {
         if (variables.skipMetaCompiler === true) return false;
         if (
@@ -324,7 +324,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
     metaCompiler: {
       metaPurpose: 'outline_curriculum_compiler',
       briefSchema: curriculumBlueprintSchema,
-      timeoutMs: 6000,
+      timeoutMs: 25_000,
       shouldCompile: (variables) => {
         if (variables.skipMetaCompiler === true) return false;
         if (

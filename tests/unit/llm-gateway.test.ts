@@ -158,8 +158,8 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(os).toBeDefined();
     expect(os.kind).toBe('structured');
     expect(os.source).toBe('outline-sampler');
-    expect(os.thinkingPolicy).toEqual({ kind: 'fixed', level: 'off' });
-    expect(os.timeoutMs).toBe(12000);
+    expect(os.thinkingPolicy).toEqual({ kind: 'adaptive', defaultLevel: 'off' });
+    expect(os.timeoutMs).toBe(22000);
 
     // Schema 校验：合规采样结果（含可选结构化 includeTopics / excludeHints）
     const valid = os.schema!.safeParse({

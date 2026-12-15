@@ -33,8 +33,9 @@ const (
 	stratifiedCapFloor        = 25
 	stratifiedCapCeiling      = 50
 	stratifiedCapPerSubsystem = 3
-	// Exceeds gateway's 5000ms outline_sampler_v1 timeout so HTTP roundtrip latency does not truncate valid responses.
-	defaultSamplerTimeout     = 12 * time.Second
+	// Keeps default non-custom sampling fast while custom-angle topic unpacking gets extra headroom for light reasoning.
+	defaultSamplerTimeout      = 12 * time.Second
+	customPromptSamplerTimeout = 22 * time.Second
 )
 
 func stratifiedSampleCap(subsystemCount int) int {
@@ -107,12 +108,21 @@ func (s *GatewaySampler) SampleCoreFiles(ctx context.Context, req SampleRequest)
 	if stylePreset != "" {
 		vars["stylePreset"] = stylePreset
 	}
-	if s.CustomPrompt != "" {
-		vars["customPrompt"] = s.CustomPrompt
+	customPrompt := s.CustomPrompt
+	if customPrompt == "" {
+		customPrompt = req.CustomPrompt
+	}
+	callCtx := ctx
+	if strings.TrimSpace(customPrompt) != "" {
+		vars["customPrompt"] = customPrompt
+		callCtx = client.WithThinkingHint(ctx, client.LlmThinkingHint{
+			Level:  "light",
+			Reason: "custom_angle_topic_unpack",
+		})
 	}
 
 	var res OutlineSamplerResult
-	if err := s.Client.Generate(ctx, OutlineSamplerPurpose, vars, s.UserID, &res); err != nil {
+	if err := s.Client.Generate(callCtx, OutlineSamplerPurpose, vars, s.UserID, &res); err != nil {
 		return nil, fmt.Errorf("gateway %s: %w", OutlineSamplerPurpose, err)
 	}
 	return &res, nil
@@ -249,7 +259,11 @@ func SampleOrFallbackWithIntent(
 	var sampled []string
 	var rawRes *OutlineSamplerResult
 	if sampler != nil {
-		sampleCtx, cancel := context.WithTimeout(ctx, defaultSamplerTimeout)
+		samplerBudget := defaultSamplerTimeout
+		if strings.TrimSpace(sreq.CustomPrompt) != "" {
+			samplerBudget = customPromptSamplerTimeout
+		}
+		sampleCtx, cancel := context.WithTimeout(ctx, samplerBudget)
 		defer cancel()
 
 		res, err := sampler.SampleCoreFiles(sampleCtx, sreq)

@@ -446,6 +446,28 @@ describe('thinking-adapter', () => {
       expect(deescalated.source).toBe('feedback_deescalation');
       expect(deescalated.effectiveMaxTokens).toBe(32768);
 
+      // 二元开关模型（glm-5.4）在重正文写课 binaryLightFallback='off' 下：light 降为 off，只有 deep 或门禁重试升档才开思考
+      const binaryLight = resolveThinkingSchedule({
+        purposeName: 'code_chapter_lesson',
+        policy: { kind: 'adaptive', defaultLevel: 'off', binaryLightFallback: 'off' },
+        metaCompilerAdvice: { level: 'light', reason: '常规章节' },
+        baseMaxTokens: 32768,
+        candidate: hybrid,
+      });
+      expect(binaryLight.effectiveLevel).toBe('off');
+      expect(binaryLight.effectiveMode).toBe('fast');
+
+      // 同样 light 在支持精细预算的 Claude 上保留 light
+      const granularLight = resolveThinkingSchedule({
+        purposeName: 'code_chapter_lesson',
+        policy: { kind: 'adaptive', defaultLevel: 'off', binaryLightFallback: 'off' },
+        metaCompilerAdvice: { level: 'light', reason: '常规章节' },
+        baseMaxTokens: 32768,
+        candidate: { provider: 'anthropic', modelId: 'claude-sonnet-4-5', apiFormat: 'anthropic' },
+      });
+      expect(granularLight.effectiveLevel).toBe('light');
+      expect(granularLight.effectiveMode).toBe('light');
+
       // 物理包络：短超时任务（<=15s）强制封顶为 off
       const capped = resolveThinkingSchedule({
         purposeName: 'outline_sampler_v1',

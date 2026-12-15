@@ -1,5 +1,6 @@
 import {
   getEffectiveModelThinkingCapability,
+  isBinaryToggleThinkingEndpoint,
   isThinkingWireRejected,
   type ModelThinkingType,
   type ThinkingMode,
@@ -9,7 +10,7 @@ export type ThinkingLevel = 'off' | 'light' | 'deep';
 
 export type ThinkingPolicy =
   | { kind: 'fixed'; level: ThinkingLevel }
-  | { kind: 'adaptive'; defaultLevel: ThinkingLevel };
+  | { kind: 'adaptive'; defaultLevel: ThinkingLevel; binaryLightFallback?: 'off' | 'on' };
 
 export interface ThinkingAdvice {
   level: ThinkingLevel;
@@ -142,6 +143,19 @@ export function resolveThinkingSchedule(input: ThinkingScheduleInput): ThinkingD
     reason = `${reason};capped_by_timeout(${timeoutMs}ms)`;
   }
 
+  // On binary-toggle hybrid endpoints (e.g. Zhipu/SiliconFlow where light === deep on the wire),
+  // heavy prose writers with binaryLightFallback='off' only enable full thinking on explicit 'deep' or retry escalation.
+  if (
+    effectiveLevel === 'light' &&
+    policy?.kind === 'adaptive' &&
+    policy.binaryLightFallback === 'off' &&
+    source !== 'feedback_escalation' &&
+    isBinaryToggleThinkingEndpoint(candidate)
+  ) {
+    effectiveLevel = 'off';
+    reason = `${reason};binary_toggle_light_as_off`;
+  }
+
   const capability = getEffectiveModelThinkingCapability(candidate);
   const mappedMode = levelToMode(effectiveLevel);
   const wireRejectedCached = isThinkingWireRejected(candidate, mappedMode);
@@ -198,6 +212,16 @@ export function extractReasoningTokensFromUsage(usage: unknown): number {
   return 0;
 }
 
+export function extractCompletionTokensFromUsage(usage: unknown): number {
+  if (!usage || typeof usage !== 'object') return 0;
+  const u = usage as Record<string, unknown>;
+  for (const k of ['completionTokens', 'outputTokens', 'completion_tokens', 'output_tokens']) {
+    const v = u[k];
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+  }
+  return 0;
+}
+
 export function formatThinkingDecisionLog(
   purposeName: string,
   candidate: { provider?: string; modelId?: string },
@@ -205,4 +229,14 @@ export function formatThinkingDecisionLog(
 ): string {
   const modelLabel = [candidate.provider, candidate.modelId].filter(Boolean).join('/') || 'unknown';
   return `[thinking-scheduler] purpose=${purposeName} requested=${decision.requestedLevel}(${decision.source}) effective=${decision.effectiveLevel} mode=${decision.effectiveMode} cap=${decision.capabilityType} model=${modelLabel} maxTokens=${decision.effectiveMaxTokens ?? 'default'}${decision.wireRejectedCached ? ' wire_cached_skip=true' : ''}${decision.envelopeCapped ? ' envelope_capped=true' : ''} reason=${JSON.stringify(decision.reason)}`;
+}
+
+export function formatThinkingOutcomeLog(
+  purposeName: string,
+  candidate: { provider?: string; modelId?: string },
+  decision: ThinkingDecision,
+  metrics: { reasoningTokens: number; completionTokens: number; reasoningParts?: number; contentChars?: number }
+): string {
+  const modelLabel = [candidate.provider, candidate.modelId].filter(Boolean).join('/') || 'unknown';
+  return `[thinking-outcome] purpose=${purposeName} model=${modelLabel} effective=${decision.effectiveLevel}(${decision.source}) reasoning_tokens=${metrics.reasoningTokens} completion_tokens=${metrics.completionTokens}${metrics.reasoningParts !== undefined ? ` reasoning_parts=${metrics.reasoningParts}` : ''}${metrics.contentChars !== undefined ? ` content_chars=${metrics.contentChars}` : ''}`;
 }

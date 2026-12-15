@@ -56,8 +56,10 @@ import {
   type ThinkingMode,
 } from './thinking-adapter';
 import {
+  extractCompletionTokensFromUsage,
   extractReasoningTokensFromUsage,
   formatThinkingDecisionLog,
+  formatThinkingOutcomeLog,
   resolveThinkingSchedule,
   type ThinkingAdvice,
   type ThinkingDecision,
@@ -626,10 +628,14 @@ export async function runLlmGatewayGenerate(
           const result = await (deps.completeFn ?? generateCompletionText)(
             commonWithCandidate as GenerateCompletionTextOptions
           );
-          recordObservedReasoning(
-            candidate,
-            thinkingDecision.effectiveMode,
-            extractReasoningTokensFromUsage(result.usage)
+          const reasoningTokens = extractReasoningTokensFromUsage(result.usage);
+          recordObservedReasoning(candidate, thinkingDecision.effectiveMode, reasoningTokens);
+          console.info(
+            formatThinkingOutcomeLog(payload.purpose, candidate, thinkingDecision, {
+              reasoningTokens,
+              completionTokens: extractCompletionTokensFromUsage(result.usage),
+              contentChars: result.text.length,
+            })
           );
           await logTokenUsage(result.usage, candidate.provider, candidate.modelId);
           return {
@@ -650,10 +656,13 @@ export async function runLlmGatewayGenerate(
           schema: purpose.schema as z.ZodType<unknown>,
           ...(purpose.normalizeOutput ? { normalizeOutput: purpose.normalizeOutput } : {}),
         } as GenerateStructuredOptions<unknown>);
-        recordObservedReasoning(
-          candidate,
-          thinkingDecision.effectiveMode,
-          extractReasoningTokensFromUsage(result.usage)
+        const reasoningTokens = extractReasoningTokensFromUsage(result.usage);
+        recordObservedReasoning(candidate, thinkingDecision.effectiveMode, reasoningTokens);
+        console.info(
+          formatThinkingOutcomeLog(payload.purpose, candidate, thinkingDecision, {
+            reasoningTokens,
+            completionTokens: extractCompletionTokensFromUsage(result.usage),
+          })
         );
         await logTokenUsage(result.usage, candidate.provider, candidate.modelId);
         return {
@@ -990,10 +999,20 @@ export function runLlmGatewayStream(
                 return { ok: false, aborted: true };
               }
               const { fullText, finishReason, usage, effectiveModeUsed } = pumped;
+              const reasoningTokens = extractReasoningTokensFromUsage(usage);
+              const reasoningParts = session.getObservedReasoningParts();
               recordObservedReasoning(
                 candidate,
                 effectiveModeUsed,
-                Math.max(session.getObservedReasoningParts(), extractReasoningTokensFromUsage(usage))
+                Math.max(reasoningParts, reasoningTokens)
+              );
+              console.info(
+                formatThinkingOutcomeLog(payload.purpose, candidate, thinkingDecision, {
+                  reasoningTokens,
+                  completionTokens: extractCompletionTokensFromUsage(usage),
+                  reasoningParts,
+                  contentChars: fullText.length,
+                })
               );
               const combinedUsage = mergeUsage(phase1Usage, usage);
               session.send({
@@ -1042,10 +1061,20 @@ export function runLlmGatewayStream(
               return { ok: false, aborted: true };
             }
             const { fullText, finishReason, rawFinishReason, usage, effectiveModeUsed } = pumped;
+            const reasoningTokens = extractReasoningTokensFromUsage(usage);
+            const reasoningParts = session.getObservedReasoningParts();
             recordObservedReasoning(
               candidate,
               effectiveModeUsed,
-              Math.max(session.getObservedReasoningParts(), extractReasoningTokensFromUsage(usage))
+              Math.max(reasoningParts, reasoningTokens)
+            );
+            console.info(
+              formatThinkingOutcomeLog(payload.purpose, candidate, thinkingDecision, {
+                reasoningTokens,
+                completionTokens: extractCompletionTokensFromUsage(usage),
+                reasoningParts,
+                contentChars: fullText.length,
+              })
             );
             const strippedText = stripReasoningBlocks(fullText);
             let extracted = extractFirstJsonObject(strippedText);
