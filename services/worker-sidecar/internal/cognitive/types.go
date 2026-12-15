@@ -299,7 +299,7 @@ const (
 
 // NormalizeChapterRole drops free-form labels so they can never reach the authoring prompt as a role.
 func NormalizeChapterRole(role string) string {
-	role = strings.TrimSpace(role)
+	role = strings.ToLower(strings.TrimSpace(role))
 	switch role {
 	case ChapterRoleOpeningThesis, ChapterRoleCoreDissection, ChapterRoleClosingSynthesis:
 		return role

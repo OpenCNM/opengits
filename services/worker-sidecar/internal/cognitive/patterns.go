@@ -659,7 +659,39 @@ func IsAuxiliaryDirName(name string) bool {
 		lower == "example" || lower == "examples" || strings.HasPrefix(lower, "example/") ||
 		lower == "script" || lower == "scripts" ||
 		strings.HasPrefix(lower, "bench") ||
-		lower == "vendor" || lower == "third_party"
+		lower == "vendor" || lower == "third_party" || lower == "thirdparty" || lower == "deps" || lower == "submodules"
+}
+
+var (
+	unconditionalVendoredDirs = map[string]bool{
+		"third_party": true, "thirdparty": true, "node_modules": true, "submodules": true,
+	}
+	contextualVendoredDirs = map[string]bool{
+		"deps": true, "vendor": true, "external": true,
+	}
+	firstPartySourceParents = map[string]bool{
+		"src": true, "internal": true, "pkg": true, "lib": true, "app": true, "apps": true, "cmd": true, "core": true,
+	}
+)
+
+// IsVendoredPath reports whether filePath resides inside a vendored/third-party dependency tree.
+// Contextual names (deps/, vendor/, external/) inside first-party source roots (e.g. internal/deps/, src/external/)
+// are preserved as first-party code.
+func IsVendoredPath(filePath string) bool {
+	norm := strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/"), "/"))
+	segs := strings.Split(norm, "/")
+	for i := 0; i < len(segs)-1; i++ {
+		seg := segs[i]
+		if unconditionalVendoredDirs[seg] {
+			return true
+		}
+		if contextualVendoredDirs[seg] {
+			if i == 0 || !firstPartySourceParents[segs[i-1]] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // IsAuxiliaryPath reports whether filePath resides in an auxiliary directory or is a unit/spec test file.
