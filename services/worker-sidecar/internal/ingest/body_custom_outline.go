@@ -335,8 +335,8 @@ func buildSnapshotsFromCustomOutline(
 			Granularity:   "standard",
 			Files:         validFiles,
 			PartTitle:     cat.PartTitle,
-			ChapterRole:   cat.ChapterRole,
-			ThesisRole:    cat.ThesisRole,
+			ChapterRole:   cognitive.NormalizeChapterRole(cat.ChapterRole),
+			ThesisRole:    cognitive.ClipThesisRole(cat.ThesisRole),
 		})
 		order++
 	}

@@ -113,12 +113,19 @@ func EvaluatePhysicalPipelineScore(chapterCount int, meta RepoAuditMeta, docs []
 			if strings.TrimSpace(d.Content) == "" {
 				continue
 			}
+			exemptIllustrative := 0
 			for _, b := range armor.EnumerateFencedBlocks(d.Content) {
 				lang := strings.ToLower(strings.TrimSpace(b.Lang))
 				if nonSourceFenceLangs[lang] {
 					continue
 				}
 				if lang == "" && !armor.IsResolvedFenceHeader(b.FirstLine) {
+					continue
+				}
+				if !armor.IsResolvedFenceHeader(b.FirstLine) &&
+					exemptIllustrative < armor.MaxIllustrativeContrastFencesPerChapter &&
+					armor.IsIllustrativeContrastFence(b.FirstLine, b.Body) {
+					exemptIllustrative++
 					continue
 				}
 				sourceBlocks++

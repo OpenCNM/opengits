@@ -348,11 +348,10 @@ func (p *MdxConvergencePipeline) trySurgicalLinePatch(
 	return strings.Join(newLines, "\n"), true
 }
 
-// IsTruncatedFinishReason reports whether a provider finish_reason indicates output token truncation
-// across OpenAI ("length"), Anthropic ("max_tokens"), and Gemini ("MAX_TOKENS").
+// IsTruncatedFinishReason reports whether a provider finish_reason indicates output token truncation.
 func IsTruncatedFinishReason(reason string) bool {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "length", "max_tokens":
+	case "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded", "incomplete", "length_limit":
 		return true
 	default:
 		return false
