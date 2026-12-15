@@ -415,7 +415,15 @@ func ScoutRetrievePromptFilesForRepo(prompt string, leaves []FileMap, scopePrefi
 		}
 	}
 
-	// Phase 2: fill remaining slots with first-party files strictly ahead of vendored deps.
+	// Phase 2: when first-party files match, drop unrequested vendored shadow copies (e.g. deps/hiredis/sds.c)
+	// instead of using them to pad remaining retrieval slots.
+	hasFirstPartyMatch := false
+	for _, m := range matched {
+		if !m.vendored {
+			hasFirstPartyMatch = true
+			break
+		}
+	}
 	sort.Slice(matched, func(i, j int) bool {
 		if matched[i].vendored != matched[j].vendored {
 			return !matched[i].vendored
@@ -431,6 +439,9 @@ func ScoutRetrievePromptFilesForRepo(prompt string, leaves []FileMap, scopePrefi
 		return matched[i].file.Path < matched[j].file.Path
 	})
 	for _, m := range matched {
+		if hasFirstPartyMatch && m.vendored {
+			continue
+		}
 		if len(out) >= limit {
 			break
 		}
@@ -737,8 +748,20 @@ func RetrieveByStructuredIntent(res *OutlineSamplerResult, leaves []FileMap, sco
 			return cands[i].file.Path < cands[j].file.Path
 		})
 
+		hasFirstParty := false
+		for _, c := range cands {
+			if !c.vendored {
+				hasFirstParty = true
+				break
+			}
+		}
 		topicFiles := make([]string, 0, min(len(cands), scoutTopicFileCap))
 		for _, c := range cands {
+			// Never backfill a topic's remaining slots with unrequested vendored shadow copies
+			// (e.g. deps/hiredis/sds.c, deps/hiredis/adapters/ae.h) once first-party source matched.
+			if hasFirstParty && c.vendored {
+				continue
+			}
 			if len(topicFiles) >= scoutTopicFileCap {
 				break
 			}

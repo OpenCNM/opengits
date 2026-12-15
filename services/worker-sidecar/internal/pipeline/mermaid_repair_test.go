@@ -51,6 +51,16 @@ func TestEnsureQuotedMermaidLabels(t *testing.T) {
 			input:    "flowchart TD\n  A[解析（语法树）] --> B",
 			contains: `A["解析(语法树)"] --> B`,
 		},
+		{
+			name:     "带引号标签内含方括号 buf[] 不得提前截断或破坏转义",
+			input:    "flowchart LR\n    M[\"一次 malloc 的整块内存<br/>(头部 + buf[])\"] --> B[\"裸字符缓冲 buf[]<br/>sds 指针永远指向这里\"]",
+			contains: `M["一次 malloc 的整块内存<br/>(头部 + buf[])"] --> B["裸字符缓冲 buf[]<br/>sds 指针永远指向这里"]`,
+		},
+		{
+			name:     "无引号标签内含嵌套方括号 buf[] 按深度配平后正确加引号",
+			input:    "flowchart LR\n    M[头部 + buf[]] --> B[arr[0]]",
+			contains: `M["头部 + buf[]"] --> B["arr[0]"]`,
+		},
 	}
 
 	for _, tt := range tests {

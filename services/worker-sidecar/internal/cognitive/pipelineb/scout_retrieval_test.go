@@ -440,3 +440,78 @@ func TestAttachCompanions_ThematicConjugatePairingAndInboundExclusion(t *testing
 
 	assert.NotContains(t, chapters[2].Files[0].CompanionFiles, "src/cluster.c", "excluded inbound cluster.c must not pollute server.h")
 }
+
+func TestVendoredShadowSuppressionAndSystemHeaderIsolation(t *testing.T) {
+	t.Run("RetrieveByStructuredIntent drops unrequested deps/hiredis shadow files once first-party src matches", func(t *testing.T) {
+		leaves := []FileMap{
+			{Path: "src/sds.c", LOC: 1300, Hotness: 90, Exports: []string{"sdsnewlen"}},
+			{Path: "src/sds.h", LOC: 300, Hotness: 95, Types: []string{"sds", "sdshdr8"}},
+			{Path: "src/ae.c", LOC: 650, Hotness: 85, Exports: []string{"aeMain"}},
+			{Path: "src/ae.h", LOC: 150, Hotness: 80, Types: []string{"aeEventLoop"}},
+			{Path: "deps/hiredis/sds.c", LOC: 1100, Hotness: 95},
+			{Path: "deps/hiredis/sds.h", LOC: 260, Hotness: 95},
+			{Path: "deps/hiredis/adapters/ae.h", LOC: 180, Hotness: 40},
+		}
+		// Even WITHOUT ExcludeHints mentioning "deps", unrequested vendored shadows must not pad topicFiles.
+		samplerRes := &OutlineSamplerResult{
+			IncludeTopics: []SamplerTopicQuery{
+				{Topic: "动态字符串 sds", FileHints: []string{"sds.c", "sds.h"}},
+				{Topic: "单线程事件循环 ae", FileHints: []string{"ae.c", "ae.h"}},
+			},
+		}
+		files, topics := RetrieveByStructuredIntent(samplerRes, leaves, "", 24)
+		require.Len(t, topics, 2)
+		for _, f := range files {
+			assert.False(t, isVendoredPath(f.Path), "unrequested vendored shadow %s must be dropped when first-party matched", f.Path)
+		}
+		assert.Equal(t, []string{"src/sds.c", "src/sds.h"}, topics[0].Files)
+		assert.Equal(t, []string{"src/ae.c", "src/ae.h"}, topics[1].Files)
+
+		// When the user explicitly requests hiredis, vendored files remain allowed.
+		explicitRes := &OutlineSamplerResult{
+			IncludeTopics: []SamplerTopicQuery{
+				{Topic: "hiredis 适配器", FileHints: []string{"deps/hiredis/adapters/ae.h"}},
+			},
+		}
+		expFiles, expTopics := RetrieveByStructuredIntent(explicitRes, leaves, "", 24)
+		require.Len(t, expTopics, 1)
+		require.NotEmpty(t, expFiles)
+		assert.Contains(t, expTopics[0].Files, "deps/hiredis/adapters/ae.h")
+	})
+
+	t.Run("system assert.h never matches deps/jemalloc shim and ae_epoll.c outranks generic config.h", func(t *testing.T) {
+		files := []FileMap{
+			{Path: "deps/hiredis/sds.c", LOC: 1100, Imports: []string{"assert.h", "sds.h"}, Hotness: 60},
+			{Path: "deps/hiredis/sds.h", LOC: 260, Hotness: 60},
+			{Path: "deps/jemalloc/include/jemalloc/internal/assert.h", LOC: 200, Hotness: 10},
+			{Path: "src/ae.c", LOC: 650, Imports: []string{`"ae.h"`, `"config.h"`, `"zmalloc.h"`, `"ae_epoll.c"`, `"ae_kqueue.c"`, `"ae_evport.c"`}, Hotness: 85},
+			{Path: "src/ae.h", LOC: 150, Hotness: 80},
+			{Path: "src/config.h", LOC: 400, Hotness: 99},
+			{Path: "src/zmalloc.h", LOC: 350, Hotness: 99},
+			{Path: "src/ae_epoll.c", LOC: 140, Hotness: 20},
+			{Path: "src/ae_kqueue.c", LOC: 150, Hotness: 20},
+			{Path: "src/ae_evport.c", LOC: 160, Hotness: 20},
+		}
+		m := &RepoMap{RepoName: "redis", Files: files}
+		root := BuildRepoTree(files, "redis")
+		subsystems := []SubsystemSpec{
+			{Name: "src", Prefix: "src"},
+			{Name: "deps", Prefix: "deps"},
+		}
+		chapters := []cognitive.OutlineChapter{
+			{Name: "Ch1 hiredis", Files: []cognitive.ChapterFile{{Path: "deps/hiredis/sds.c"}}},
+			{Name: "Ch2 ae", Files: []cognitive.ChapterFile{{Path: "src/ae.c"}}},
+		}
+		AttachSubtreeCompanionsWithMap(chapters, root, m, subsystems, true)
+
+		assert.Contains(t, chapters[0].Files[0].CompanionFiles, "deps/hiredis/sds.h")
+		assert.NotContains(t, chapters[0].Files[0].CompanionFiles, "deps/jemalloc/include/jemalloc/internal/assert.h",
+			"bare system header assert.h must never cross-attach an unrelated vendored jemalloc shim")
+
+		aeComps := chapters[1].Files[0].CompanionFiles
+		assert.Contains(t, aeComps, "src/ae.h")
+		assert.Contains(t, aeComps, "src/ae_epoll.c", "same-dir stem-prefix backend ae_epoll.c must outrank generic config.h/zmalloc.h")
+		assert.Contains(t, aeComps, "src/ae_kqueue.c")
+		assert.Contains(t, aeComps, "src/ae_evport.c")
+	})
+}

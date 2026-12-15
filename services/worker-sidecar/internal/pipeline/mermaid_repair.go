@@ -156,7 +156,7 @@ func quoteNodeLabelsInLine(line string) string {
 
 			if matchedOpen != "" {
 				contentStart := i + len(matchedOpen)
-				closeIdx := findMatchingClose(line, contentStart, matchedClose)
+				closeIdx := findMatchingClose(line, contentStart, matchedOpen, matchedClose)
 				if closeIdx != -1 {
 					rawContent := line[contentStart:closeIdx]
 					trimmed := strings.TrimSpace(rawContent)
@@ -201,20 +201,52 @@ func isIdChar(ch byte) bool {
 	return isIdStartChar(ch) || ch == '.' || ch == '-'
 }
 
-func findMatchingClose(line string, start int, closeDelim string) int {
+func findMatchingClose(line string, start int, openDelim, closeDelim string) int {
+	nestedSingle := len(openDelim) == 1 && len(closeDelim) == 1 && openDelim != closeDelim
+	if idx, unclosedQuote := scanMatchingClose(line, start, openDelim, closeDelim, nestedSingle, true); idx != -1 || !unclosedQuote {
+		return idx
+	}
+	// Fallback when an unquoted label contains a stray unbalanced quote character.
+	idx, _ := scanMatchingClose(line, start, openDelim, closeDelim, nestedSingle, false)
+	return idx
+}
+
+func scanMatchingClose(line string, start int, openDelim, closeDelim string, nestedSingle, trackQuotes bool) (int, bool) {
 	cur := start
 	n := len(line)
+	inQuote := false
+	depth := 1
 	for cur < n {
-		if line[cur] == '\\' {
+		ch := line[cur]
+		if ch == '\\' {
 			cur += 2
 			continue
 		}
-		if strings.HasPrefix(line[cur:], closeDelim) {
-			return cur
+		if trackQuotes && ch == '"' {
+			inQuote = !inQuote
+			cur++
+			continue
+		}
+		if !inQuote {
+			if nestedSingle && ch == openDelim[0] {
+				depth++
+				cur++
+				continue
+			}
+			if strings.HasPrefix(line[cur:], closeDelim) {
+				if nestedSingle {
+					depth--
+					if depth > 0 {
+						cur++
+						continue
+					}
+				}
+				return cur, false
+			}
 		}
 		cur++
 	}
-	return -1
+	return -1, inQuote
 }
 
 func EnsureMermaidHeader(code string) string {

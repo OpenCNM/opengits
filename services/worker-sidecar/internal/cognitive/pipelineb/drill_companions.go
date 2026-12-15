@@ -44,10 +44,44 @@ func commonDirDepth(p1, p2 string) int {
 }
 
 const (
-	astEdgeCompanionPriority       = 10000
-	importEdgeCompanionPriority    = 12000
-	conjugatePairCompanionPriority = 15000
+	astEdgeCompanionPriority         = 10000
+	importEdgeCompanionPriority      = 12000
+	stemPrefixImportCompanionPriority = 13500
+	conjugatePairCompanionPriority   = 15000
 )
+
+// vendoredRootPrefix returns the "<vendoredSeg>/<pkg>" prefix when a path lives inside a vendored directory
+// (e.g. "deps/hiredis/sds.c" -> "deps/hiredis") so unrelated vendored libs never cross-attach each other.
+func vendoredRootPrefix(rel string) string {
+	clean := strings.TrimPrefix(path.Clean(rel), "/")
+	segs := strings.Split(strings.ToLower(clean), "/")
+	for i := 0; i < len(segs)-1; i++ {
+		if vendoredDirSegments[segs[i]] {
+			if i+1 < len(segs)-1 {
+				return strings.Join(segs[:i+2], "/")
+			}
+			return strings.Join(segs[:i+1], "/")
+		}
+	}
+	return ""
+}
+
+// Standard C/POSIX system header basenames that must never alias a vendored shim in another directory
+// when Tree-sitter normalizes `#include <assert.h>` to bare `"assert.h"`.
+var standardSystemHeaderBasenames = map[string]bool{
+	"assert.h": true, "ctype.h": true, "errno.h": true, "fcntl.h": true,
+	"float.h": true, "inttypes.h": true, "limits.h": true, "locale.h": true,
+	"math.h": true, "pthread.h": true, "setjmp.h": true, "signal.h": true,
+	"stdarg.h": true, "stdbool.h": true, "stddef.h": true, "stdint.h": true,
+	"stdio.h": true, "stdlib.h": true, "string.h": true, "strings.h": true,
+	"time.h": true, "unistd.h": true,
+}
+
+func isSameDirStemPrefixPair(primaryPath, candidatePath string) bool {
+	d1, s1, _ := splitExtAndStem(primaryPath)
+	d2, s2, _ := splitExtAndStem(candidatePath)
+	return d1 == d2 && s1 != "" && len(s2) > len(s1)+1 && strings.HasPrefix(s2, s1+"_")
+}
 
 var headerExts = map[string]bool{
 	".h": true, ".hpp": true, ".hh": true, ".hxx": true,
@@ -247,7 +281,7 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 	}
 	// Pass 0 mounts by declared relation strength (conjugate > outbound import > AST edge) so low-Hotness headers
 	// (e.g. include/foo.h with Hotness 0) are never crowded out by weaker high-Hotness edges.
-	pass0Tiers := []int{conjugatePairCompanionPriority, importEdgeCompanionPriority, astEdgeCompanionPriority}
+	pass0Tiers := []int{conjugatePairCompanionPriority, stemPrefixImportCompanionPriority, importEdgeCompanionPriority, astEdgeCompanionPriority}
 	for _, targetPrio := range pass0Tiers {
 		for _, u := range unselected {
 			if mounted[u.Path] {
@@ -265,7 +299,7 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 					if len(pFile.CompanionFiles) >= maxCompanions {
 						continue
 					}
-					if isVendoredPath(u.Path) && !isVendoredPath(pFile.Path) {
+					if isVendoredPath(u.Path) && (!isVendoredPath(pFile.Path) || vendoredRootPrefix(u.Path) != vendoredRootPrefix(pFile.Path)) {
 						continue
 					}
 					var prio int
@@ -319,7 +353,7 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 					if len(pFile.CompanionFiles) >= maxCompanions {
 						continue
 					}
-					if isVendoredPath(u.Path) && !isVendoredPath(pFile.Path) {
+					if isVendoredPath(u.Path) && (!isVendoredPath(pFile.Path) || vendoredRootPrefix(u.Path) != vendoredRootPrefix(pFile.Path)) {
 						continue
 					}
 					depth := commonDirDepth(u.Path, pFile.Path)
@@ -381,6 +415,9 @@ func explicitPairPriority(uPath string, uImports, pImports []string, pPath strin
 	}
 	if !sameStemHeaderImpl(uPath, pPath) {
 		if outbound {
+			if isSameDirStemPrefixPair(pPath, uPath) {
+				return stemPrefixImportCompanionPriority
+			}
 			return importEdgeCompanionPriority
 		}
 		return 0
@@ -532,9 +569,12 @@ func classifyImportMatch(rawImp, importerPath, filePath string, basenameCount ma
 		return importMatchNone
 	}
 
-	// Bare basename match: co-located with importer or unique across the repo tree.
+	// Bare basename match: co-located with importer, or unique non-vendored non-system header across the repo tree.
 	if strings.EqualFold(path.Base(cleanTarget), mod) {
-		if importerDir == targetDir || basenameCount[lowerMod] == 1 {
+		if importerDir == targetDir {
+			return importMatchDeclaredFile
+		}
+		if basenameCount[lowerMod] == 1 && !standardSystemHeaderBasenames[lowerMod] && !isVendoredPath(cleanTarget) {
 			return importMatchDeclaredFile
 		}
 		return importMatchNone

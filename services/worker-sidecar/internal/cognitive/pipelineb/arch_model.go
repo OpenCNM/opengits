@@ -561,7 +561,34 @@ func RenderMultiScaleMapForIntent(m *RepoMap, subsystems []SubsystemSpec, topo *
 	if maxTokens >= 400 && baseBudget < 200 {
 		baseBudget = 200
 	}
-	base := RenderMultiScaleMapWithPreset(m, subsystems, topo, depth, stylePreset, baseBudget)
+	baseSubsystems := subsystems
+	if intent.IsThematic() && len(subsystems) > 1 {
+		spotHasFirstParty := false
+		spotHasVendoredPrefix := make(map[string]bool)
+		for _, f := range spotlight {
+			if isVendoredPath(f.Path) {
+				if vp := vendoredRootPrefix(f.Path); vp != "" {
+					spotHasVendoredPrefix[vp] = true
+				}
+			} else {
+				spotHasFirstParty = true
+			}
+		}
+		if spotHasFirstParty {
+			filtered := make([]SubsystemSpec, 0, len(subsystems))
+			for _, sp := range subsystems {
+				spNorm := strings.Trim(filepath.ToSlash(sp.Prefix), "/")
+				if isVendoredPath(spNorm+"/x") && !spotHasVendoredPrefix[strings.ToLower(spNorm)] {
+					continue
+				}
+				filtered = append(filtered, sp)
+			}
+			if len(filtered) > 0 {
+				baseSubsystems = filtered
+			}
+		}
+	}
+	base := RenderMultiScaleMapWithPreset(m, baseSubsystems, topo, depth, stylePreset, baseBudget)
 	return strings.TrimRight(base, "\n") + "\n" + strings.TrimLeft(spotText, "\n")
 }
 
