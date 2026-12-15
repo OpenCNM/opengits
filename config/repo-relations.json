@@ -1,0 +1,177 @@
+[
+  {
+    "table": "SavedRepo",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_dedup",
+    "migrationQuery": "MigrateSavedReposForPromotion",
+    "note": "Deduplicated by (repositoryId, userId) before old default repo deletion"
+  },
+  {
+    "table": "HelpfulVote",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_dedup",
+    "migrationQuery": "MigrateHelpfulVotesForPromotion",
+    "note": "Deduplicated by (repositoryId, userId) before old default repo deletion"
+  },
+  {
+    "table": "ImportRecord",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_dedup",
+    "migrationQuery": "MigrateImportRecordsForPromotion",
+    "note": "Deduplicated by (repositoryId, userId, branch) before old default repo deletion"
+  },
+  {
+    "table": "UserReadingProgress",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_dedup",
+    "migrationQuery": "MigrateReadingProgressForPromotion",
+    "note": "Deduplicated by (repositoryId, userId) before old default repo deletion"
+  },
+  {
+    "table": "FavoriteRepo",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_dedup",
+    "migrationQuery": "MigrateFavoriteReposForPromotion",
+    "note": "Deduplicated by (repositoryId, userId) before old default repo deletion"
+  },
+  {
+    "table": "_BundleRepositories",
+    "fkColumn": "B",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_dedup",
+    "migrationQuery": "MigrateBundleRepositoriesForPromotion",
+    "note": "Implicit M2M join table (A=McpBundle, B=Repository); deduplicated by (A, B)"
+  },
+  {
+    "table": "PendingCreditGrant",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_all",
+    "migrationQuery": "MigratePendingCreditGrantsForPromotion",
+    "note": "Preserve vesting credit grants under promoted default repo"
+  },
+  {
+    "table": "Conversation",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_all",
+    "migrationQuery": "MigrateConversationsForPromotion",
+    "note": "Preserve user chat conversations under promoted default repo"
+  },
+  {
+    "table": "ContentReport",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_all",
+    "migrationQuery": "MigrateContentReportsForPromotion",
+    "note": "Preserve moderation reports under promoted default repo"
+  },
+  {
+    "table": "CreditGrantLedger",
+    "fkColumn": "repositoryId",
+    "onDelete": "SetNull",
+    "onPromote": "migrate_all",
+    "migrationQuery": "MigrateCreditGrantLedgersForPromotion",
+    "note": "Preserve credit ledger attribution instead of nulling repositoryId"
+  },
+  {
+    "table": "OfficialQueueRequest",
+    "fkColumn": "targetRepositoryId",
+    "onDelete": "SetNull",
+    "onPromote": "migrate_all",
+    "migrationQuery": "MigrateOfficialQueueRequestsForPromotion",
+    "note": "Preserve fulfilled official queue target link instead of nulling targetRepositoryId"
+  },
+  {
+    "table": "ChapterUpdateJob",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_matched_path",
+    "migrationQuery": "MigrateChapterUpdateJobsForPromotion",
+    "note": "Reparent update market jobs whose document path exists in promoted edition"
+  },
+  {
+    "table": "ChapterVersion",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "migrate_matched_path",
+    "migrationQuery": "MigrateChapterVersionsForPromotion",
+    "note": "Reparent community chapter versions with isCanonical forced false"
+  },
+  {
+    "table": "Repository",
+    "fkColumn": "translationRootId",
+    "onDelete": "Logical",
+    "onPromote": "reparent_self",
+    "migrationQuery": "ReparentTranslationRootsForPromotion",
+    "note": "Logical self-reference from translated editions; reparented to promoted default repo"
+  },
+  {
+    "table": "Document",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "drop_edition_local",
+    "note": "Edition-local chapters replaced by promoted edition's own documents"
+  },
+  {
+    "table": "TutorialOutline",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "drop_edition_local",
+    "note": "Edition-local syllabus replaced by promoted edition's outline"
+  },
+  {
+    "table": "TutorialConceptNode",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "drop_edition_local",
+    "note": "Edition-local knowledge graph nodes tied to old edition documents"
+  },
+  {
+    "table": "TutorialConceptEdge",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "drop_edition_local",
+    "note": "Edition-local knowledge graph edges tied to old edition documents"
+  },
+  {
+    "table": "ChapterQuiz",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "drop_edition_local",
+    "note": "Edition-local chapter quizzes tied to old edition documents"
+  },
+  {
+    "table": "ImportUpdateRun",
+    "fkColumn": "repositoryId",
+    "onDelete": "Cascade",
+    "onPromote": "drop_edition_local",
+    "note": "Edition-local incremental sync plans tied to old edition gitSha/outline"
+  },
+  {
+    "table": "EpisodicEvent",
+    "fkColumn": "repositoryId",
+    "onDelete": "SetNull",
+    "onPromote": "telemetry_setnull",
+    "note": "Historical telemetry log; SetNull preserves event row on old repo deletion"
+  },
+  {
+    "table": "TokenUsageLog",
+    "fkColumn": "repositoryId",
+    "onDelete": "SetNull",
+    "onPromote": "telemetry_setnull",
+    "note": "Historical billing/usage log; SetNull preserves user billing totals"
+  },
+  {
+    "table": "McpCallLog",
+    "fkColumn": "repositoryId",
+    "onDelete": "SetNull",
+    "onPromote": "telemetry_setnull",
+    "note": "Historical MCP call telemetry; SetNull preserves call row"
+  }
+]

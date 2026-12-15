@@ -1,0 +1,41 @@
+{
+  "defaultTier": "FREE",
+  "adminEffectiveTier": "ENTERPRISE",
+  "adminDefaultTokenCap": 8000,
+  "adminRoles": ["ADMIN", "SUPER_ADMIN"],
+  "tiers": [
+    {
+      "id": "FREE",
+      "rank": 0,
+      "label": "Free",
+      "maxRepos": 3,
+      "dailyMcpCalls": 100,
+      "rpm": 30,
+      "tokenCap": 4000,
+      "dailyImportCredits": 1000,
+      "maxImportCreditsPerJob": 300
+    },
+    {
+      "id": "PRO",
+      "rank": 1,
+      "label": "Pro",
+      "maxRepos": 100,
+      "dailyMcpCalls": 3000,
+      "rpm": 120,
+      "tokenCap": 8000,
+      "dailyImportCredits": 3000,
+      "maxImportCreditsPerJob": 600
+    },
+    {
+      "id": "ENTERPRISE",
+      "rank": 2,
+      "label": "Enterprise",
+      "maxRepos": 0,
+      "dailyMcpCalls": 0,
+      "rpm": 600,
+      "tokenCap": 32000,
+      "dailyImportCredits": 0,
+      "maxImportCreditsPerJob": 0
+    }
+  ]
+}
