@@ -155,7 +155,7 @@ export const POST = defineRoute({
         prompt: compiled.compiledPrompt,
         disableThinking: !isThinkingEnabled,
         enableThinking: isThinkingEnabled,
-        maxTokens: isThinkingEnabled ? 8000 : 1200,
+        maxTokens: isThinkingEnabled ? 8000 : 2500,
       });
 
       trackTokenUsage(result.usage, {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { generateObject } from 'ai';
 import { generateStructured } from '../lib/ai';
+import { TruncatedOutputError } from '@/lib/llm-gateway/upstream-error';
 import { withLlmCache, hashCacheVariant } from '../lib/llm-cache';
 import { TRANSLATION_LANGUAGES } from '../lib/constants';
 import type { UpdateCandidateSet, UpdateCandidateChapter, AffectedFile } from './update-candidate-set';
@@ -482,6 +483,10 @@ export async function generateUpdatePlan(params: GenerateUpdatePlanParams): Prom
         } catch (err) {
           lastErr = err;
           console.warn(`[UpdatePlanner] 计划生成第 ${attempt} 次尝试失败: ${String((err as Error)?.message ?? err).slice(0, 150)}`);
+          // Avoid 3x outer retries on token-limit truncation; fall back quickly to AST conservative plan.
+          if (err instanceof TruncatedOutputError) {
+            break;
+          }
         }
       }
       console.error('[UpdatePlanner] 计划生成失败（已重试', MAX_RETRIES, '次），降级候选集 AST 保底:', lastErr);
@@ -592,6 +597,9 @@ async function planChapterBatch(
       throw new Error('批次计划为空');
     } catch (err) {
       console.warn(`[UpdatePlanner] 批次生成第 ${attempt} 次尝试失败: ${String((err as Error)?.message ?? err).slice(0, 150)}`);
+      if (err instanceof TruncatedOutputError) {
+        break;
+      }
     }
   }
 
