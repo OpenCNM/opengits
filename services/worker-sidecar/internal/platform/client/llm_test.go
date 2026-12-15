@@ -1255,3 +1255,89 @@ func TestLlmGatewayClient_StrictOverrideAndExecutionRecorder(t *testing.T) {
 		})
 	}
 }
+
+func TestLlmGatewayClient_ThinkingHintAndReasoningChars(t *testing.T) {
+	tests := []struct {
+		name           string
+		hint           LlmThinkingHint
+		wantHintField  bool
+		wantEscalation string
+		wantLevel      string
+		wantReason     string
+	}{
+		{
+			name:           "escalation up attaches thinkingHint on Complete and Generate",
+			hint:           LlmThinkingHint{Escalation: "up", Reason: "grounding_gate_rewrite"},
+			wantHintField:  true,
+			wantEscalation: "up",
+			wantReason:     "grounding_gate_rewrite",
+		},
+		{
+			name:          "explicit deep level attaches thinkingHint",
+			hint:          LlmThinkingHint{Level: "deep", Reason: "complex_state_machine"},
+			wantHintField: true,
+			wantLevel:     "deep",
+			wantReason:    "complex_state_machine",
+		},
+		{
+			name:          "empty hint omits thinkingHint",
+			hint:          LlmThinkingHint{},
+			wantHintField: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var captured []map[string]any
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				captured = append(captured, body)
+				if r.Header.Get("x-stream-mode") == "1" {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(
+						`{"type":"chunk","kind":"reasoning","delta":"step1 "}` + "\n" +
+							`{"type":"chunk","kind":"content","delta":"final"}` + "\n" +
+							`{"type":"done","ok":true,"text":"final","finishReason":"stop"}` + "\n",
+					))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"ok":true,"object":{"ok":true}}`))
+			}))
+			defer ts.Close()
+
+			c := NewLlmGatewayClient(ts.URL, "tok")
+			ctx := WithThinkingHint(context.Background(), tt.hint)
+			res, err := c.Complete(ctx, "code_chapter_lesson", map[string]any{"x": 1}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "final", res.Text)
+			assert.Equal(t, 6, res.ReasoningChars)
+
+			var out map[string]any
+			err = c.Generate(ctx, "outline_plan_v1", map[string]any{"x": 1}, nil, &out)
+			require.NoError(t, err)
+
+			require.Len(t, captured, 2)
+			for _, body := range captured {
+				rawHint, ok := body["thinkingHint"]
+				assert.Equal(t, tt.wantHintField, ok)
+				if tt.wantHintField {
+					hm, isMap := rawHint.(map[string]any)
+					require.True(t, isMap)
+					if tt.wantEscalation != "" {
+						assert.Equal(t, tt.wantEscalation, hm["escalation"])
+					}
+					if tt.wantLevel != "" {
+						assert.Equal(t, tt.wantLevel, hm["level"])
+					}
+					if tt.wantReason != "" {
+						assert.Equal(t, tt.wantReason, hm["reason"])
+					}
+				}
+			}
+		})
+	}
+}

@@ -1,10 +1,12 @@
 import type { z } from 'zod';
+import type { ThinkingAdvice, ThinkingPolicy } from './thinking-scheduler';
 
 export type MetaBriefState = 'plan' | 'arc';
 
 export interface MetaBriefInjection {
   variables: Record<string, any>;
   briefState?: MetaBriefState;
+  thinkingAdvice?: ThinkingAdvice;
 }
 
 export interface MetaCompilerSpec<TBrief = unknown> {
@@ -27,6 +29,7 @@ export interface LlmGatewayPurpose<P extends z.ZodTypeAny = z.ZodTypeAny> {
   priority: 'interactive' | 'batch';
   temperature?: number;
   maxTokens?: number;
+  thinkingPolicy?: ThinkingPolicy;
   disableThinking?: boolean;
   fastLaneConcurrency?: number;
   // Hard purpose-level deadline aborts upstream AI SDK fetch so cancelled requests stop burning tokens.

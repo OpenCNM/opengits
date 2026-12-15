@@ -9,6 +9,36 @@ const teachingBriefStepSchema = z.object({
 // Isolate malformed steps via .catch(undefined) while keeping OpenAI strict json_schema compatibility (nullable, no default).
 const resilientTeachingBriefStepSchema = teachingBriefStepSchema.catch(undefined as never);
 
+const rawThinkingAdviceSchema = z.object({
+  level: z.enum(['off', 'light', 'deep']),
+  reason: z.string().max(120).optional(),
+});
+
+// Malformed or omitted thinkingAdvice degrades silently to undefined so it never invalidates a valid brief.
+export const thinkingAdviceSchema = rawThinkingAdviceSchema
+  .nullable()
+  .optional()
+  .catch(undefined);
+
+export function normalizeThinkingAdvice(raw: unknown): { level: 'off' | 'light' | 'deep'; reason?: string } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawLevel = typeof obj.level === 'string' ? obj.level.trim().toLowerCase() : '';
+  const level =
+    rawLevel === 'off' || rawLevel === 'light' || rawLevel === 'deep'
+      ? rawLevel
+      : rawLevel === 'none' || rawLevel === 'fast'
+        ? 'off'
+        : rawLevel === 'medium' || rawLevel === 'standard'
+          ? 'light'
+          : rawLevel === 'high'
+            ? 'deep'
+            : null;
+  if (!level) return undefined;
+  const reason = typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim().slice(0, 120) : undefined;
+  return reason ? { level, reason } : { level };
+}
+
 export const teachingBriefSchema = z.object({
   persona: z.string().max(80),
   mentalModel: z.string().max(200),
@@ -19,6 +49,7 @@ export const teachingBriefSchema = z.object({
   }),
   learnerTrap: z.string().max(200),
   narrativeGuidelines: z.string().max(300),
+  thinkingAdvice: thinkingAdviceSchema,
   steps: z
     .array(resilientTeachingBriefStepSchema)
     .nullable()
@@ -73,6 +104,9 @@ export function normalizeTeachingBrief(raw: unknown): unknown {
       }
       return st;
     });
+  }
+  if (obj.thinkingAdvice !== undefined) {
+    obj.thinkingAdvice = normalizeThinkingAdvice(obj.thinkingAdvice);
   }
   return obj;
 }
@@ -275,7 +309,17 @@ export const curriculumBlueprintSchema = z.object({
   ).max(8).optional(),
 
   compilerInstruction: z.string().max(300),
+  thinkingAdvice: thinkingAdviceSchema,
 });
+
+export function normalizeCurriculumBlueprint(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+  if (obj.thinkingAdvice !== undefined) {
+    obj.thinkingAdvice = normalizeThinkingAdvice(obj.thinkingAdvice);
+  }
+  return obj;
+}
 
 export type CurriculumBlueprint = z.infer<typeof curriculumBlueprintSchema>;
 

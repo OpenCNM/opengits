@@ -485,8 +485,9 @@ func obtainPlan(ctx context.Context, planner PlannerModel, root *RepoTreeNode, t
 		skeleton = RenderThematicSkeletonForPromptWithTopics(root, thematicSkeletonBudget, customPrompt, intentTopicCtx.Topics, intentTopicCtx.ExcludeHints)
 	}
 	var raw string
+	planCtx := ctx
 	for attempt := 0; attempt < 2; attempt++ {
-		raw, err = planner.Plan(ctx, skeleton, nil, "", targetLanguage)
+		raw, err = planner.Plan(planCtx, skeleton, nil, "", targetLanguage)
 		if err == nil {
 			break
 		}
@@ -495,6 +496,13 @@ func obtainPlan(ctx context.Context, planner PlannerModel, root *RepoTreeNode, t
 		}
 		if !isRetryablePlanError(err) || attempt >= 1 {
 			return nil, false, diag, err
+		}
+		var gwErr *client.LlmGatewayError
+		if errors.As(err, &gwErr) && gwErr.IsOutputTruncated() {
+			planCtx = client.WithThinkingHint(ctx, client.LlmThinkingHint{
+				Escalation: "down",
+				Reason:     "plan_output_truncated",
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -556,7 +564,11 @@ func obtainPlan(ctx context.Context, planner PlannerModel, root *RepoTreeNode, t
 			lastRollups = collectBroadContainerRollups(resp.Chapters, root, rollupDepth, lastRollups)
 		}
 		log.Printf("[pipelineb] DrillPlan degenerate/uncovered-topics plan (root=%s, chapters=%d, missingTopics=%d) -> feedback replan\n", root.Name, len(resp.Chapters), len(missingTopics(resp.Chapters)))
-		raw2, err2 := planner.Plan(ctx, skeleton, lastRollups, planFeedbackTextWithTopics(resp.Chapters, root, thematic, intentTopicCtx.Topics), targetLanguage)
+		replanCtx := client.WithThinkingHint(ctx, client.LlmThinkingHint{
+			Escalation: "up",
+			Reason:     "plan_feedback_replan",
+		})
+		raw2, err2 := planner.Plan(replanCtx, skeleton, lastRollups, planFeedbackTextWithTopics(resp.Chapters, root, thematic, intentTopicCtx.Topics), targetLanguage)
 		if err2 != nil {
 			// Propagate transport/gateway errors verbatim on feedback replan instead of masking them as plan degeneration.
 			if ctx.Err() != nil {

@@ -96,7 +96,7 @@ export const WEBDOC_AND_DIAGRAM_PURPOSES: Record<string, LlmGatewayPurpose> = {
     priority: 'interactive',
     temperature: 0.2,
     maxTokens: 4000,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
     // Coloring is non-critical; 3s cap prevents thinking models from stalling topology responses.
     timeoutMs: 3_000,
   },
@@ -148,7 +148,7 @@ export const WEBDOC_AND_DIAGRAM_PURPOSES: Record<string, LlmGatewayPurpose> = {
     preferFastFallback: true,
     temperature: 0.1,
     maxTokens: 2000,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
     timeoutMs: 8000,
   },
   webdoc_container_probe: {
@@ -172,7 +172,7 @@ export const WEBDOC_AND_DIAGRAM_PURPOSES: Record<string, LlmGatewayPurpose> = {
     priority: 'batch',
     temperature: 0.0,
     maxTokens: 1600,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
     timeoutMs: 6000,
   },
   webdoc_outline_synthesizer: {
@@ -201,7 +201,7 @@ export const WEBDOC_AND_DIAGRAM_PURPOSES: Record<string, LlmGatewayPurpose> = {
     preferFastFallback: true,
     temperature: 0.1,
     maxTokens: 4096,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
     timeoutMs: 8000,
   },
 };

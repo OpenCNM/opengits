@@ -3,7 +3,17 @@ import { z } from 'zod';
 import { fastExtractJsonObject, fastSalvageJson, salvageOrRepairStructured } from '@/lib/ai/salvage-structured';
 import { TruncatedOutputError } from '@/lib/llm-gateway/upstream-error';
 import { generateStructured } from '@/lib/ai';
-import { getModelThinkingCapability, buildThinkingProviderOptions, normalizeModelId } from '@/lib/llm-gateway/thinking-adapter';
+import {
+  getModelThinkingCapability,
+  getEffectiveModelThinkingCapability,
+  buildThinkingProviderOptions,
+  normalizeModelId,
+  recordThinkingParamRejected,
+  recordObservedReasoning,
+  isThinkingWireRejected,
+  clearThinkingCapabilityCache,
+} from '@/lib/llm-gateway/thinking-adapter';
+import { resolveThinkingSchedule } from '@/lib/llm-gateway/thinking-scheduler';
 import { AGENT_DEFAULTS, DEFAULT_EXPLAIN_DEPTH } from '@/lib/constants';
 import { extractStreamableAssistantText } from '@/lib/ai/unwrap-chat-response';
 import { buildExplainDepthDirective, normalizeExplainDepth, stripLegacyResponseJsonInstruction } from '@/lib/ai/response-depth';
@@ -357,6 +367,97 @@ describe('thinking-adapter', () => {
     });
     expect(buildThinkingProviderOptions({ modelId: 'gpt-4o', enableThinking: true })).toBeUndefined();
     expect(buildThinkingProviderOptions({ modelId: 'glm-5.3-flash' })).toBeUndefined();
+    expect(buildThinkingProviderOptions({ modelId: 'claude-sonnet-4-5', apiFormat: 'anthropic', mode: 'light' })).toEqual({
+      anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } },
+    });
+    expect(buildThinkingProviderOptions({ modelId: 'gemini-2.5-pro', provider: 'google', mode: 'deep' })).toMatchObject({
+      compatible: { enable_thinking: true, reasoning_effort: 'medium' },
+    });
+  });
+
+  it('thinking capability 运行时自学习与 thinking-scheduler 三层调度决策', () => {
+    clearThinkingCapabilityCache();
+    try {
+      // 1. 400 兼容拒绝缓存：记录一次后二次直接跳过 wire 参数
+      const relay = { provider: 'custom-relay', baseURL: 'https://relay.example/v1', modelId: 'qwen3-32b' };
+      expect(buildThinkingProviderOptions({ ...relay, mode: 'fast' })).toBeDefined();
+      recordThinkingParamRejected(relay, 'fast', '不支持关闭思考模式');
+      expect(isThinkingWireRejected(relay, 'fast')).toBe(true);
+      expect(buildThinkingProviderOptions({ ...relay, mode: 'fast' })).toBeUndefined();
+      expect(getEffectiveModelThinkingCapability(relay).type).toBe('thinking-only');
+
+      // 2. 未知中转模型在运行时吐出 reasoning -> supportsThinking=true（可拿 maxTokens 余量）但不盲传未知 wire 字段
+      const mystery = { provider: 'custom', baseURL: 'https://x.example/v1', modelId: 'my-alias-model' };
+      expect(getEffectiveModelThinkingCapability(mystery).supportsThinking).toBe(false);
+      recordObservedReasoning(mystery, 'default', 120);
+      const discovered = getEffectiveModelThinkingCapability(mystery);
+      expect(discovered.type).toBe('non-thinking');
+      expect(discovered.supportsThinking).toBe(true);
+      expect(buildThinkingProviderOptions({ ...mystery, mode: 'deep' })).toBeUndefined();
+
+      // 3. 调度器：MetaCompiler 语义裁决 + 物理反馈升降档 + 超时封顶 + maxTokens 余量联动
+      const hybrid = { provider: 'zhipu', modelId: 'glm-5.4' };
+      const deepFromMeta = resolveThinkingSchedule({
+        purposeName: 'outline_plan_v1',
+        policy: { kind: 'adaptive', defaultLevel: 'light' },
+        metaCompilerAdvice: { level: 'deep', reason: '多模块设计美学权衡' },
+        baseMaxTokens: 4096,
+        timeoutMs: 120_000,
+        candidate: hybrid,
+      });
+      expect(deepFromMeta.effectiveLevel).toBe('deep');
+      expect(deepFromMeta.effectiveMode).toBe('deep');
+      expect(deepFromMeta.source).toBe('meta_compiler');
+      expect(deepFromMeta.effectiveMaxTokens).toBe(10240);
+
+      // 非思考模型不加多余 maxTokens 余量且不注入 wire 参数
+      const nonThinkingRes = resolveThinkingSchedule({
+        purposeName: 'outline_plan_v1',
+        policy: { kind: 'adaptive', defaultLevel: 'light' },
+        metaCompilerAdvice: { level: 'deep', reason: '复杂架构' },
+        baseMaxTokens: 4096,
+        timeoutMs: 120_000,
+        candidate: { provider: 'openai', modelId: 'gpt-4o' },
+      });
+      expect(nonThinkingRes.effectiveMode).toBe('default');
+      expect(nonThinkingRes.effectiveMaxTokens).toBe(4096);
+
+      // 重试物理反馈：planFeedback 升档、callerHint.escalation='down' 降档
+      const escalated = resolveThinkingSchedule({
+        purposeName: 'outline_plan_v1',
+        policy: { kind: 'adaptive', defaultLevel: 'light' },
+        variables: { planFeedback: 'missing topic ae' },
+        baseMaxTokens: 4096,
+        timeoutMs: 120_000,
+        candidate: hybrid,
+      });
+      expect(escalated.effectiveLevel).toBe('deep');
+      expect(escalated.source).toBe('feedback_escalation');
+
+      const deescalated = resolveThinkingSchedule({
+        purposeName: 'code_chapter_lesson',
+        policy: { kind: 'adaptive', defaultLevel: 'light' },
+        metaCompilerAdvice: { level: 'deep', reason: '内存对齐' },
+        callerHint: { escalation: 'down', reason: 'reasoning_budget_burn' },
+        baseMaxTokens: 32768,
+        candidate: hybrid,
+      });
+      expect(deescalated.effectiveLevel).toBe('light');
+      expect(deescalated.source).toBe('feedback_deescalation');
+      expect(deescalated.effectiveMaxTokens).toBe(32768);
+
+      // 物理包络：短超时任务（<=15s）强制封顶为 off
+      const capped = resolveThinkingSchedule({
+        purposeName: 'outline_sampler_v1',
+        policy: { kind: 'adaptive', defaultLevel: 'deep' },
+        timeoutMs: 12_000,
+        candidate: hybrid,
+      });
+      expect(capped.effectiveLevel).toBe('off');
+      expect(capped.envelopeCapped).toBe(true);
+    } finally {
+      clearThinkingCapabilityCache();
+    }
   });
 });
 

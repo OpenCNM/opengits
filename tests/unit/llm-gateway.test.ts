@@ -158,7 +158,7 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(os).toBeDefined();
     expect(os.kind).toBe('structured');
     expect(os.source).toBe('outline-sampler');
-    expect(os.disableThinking).toBe(true);
+    expect(os.thinkingPolicy).toEqual({ kind: 'fixed', level: 'off' });
     expect(os.timeoutMs).toBe(12000);
 
     // Schema 校验：合规采样结果（含可选结构化 includeTopics / excludeHints）
@@ -209,9 +209,9 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(prompt).toContain('硬性上限 25 个');
   });
 
-  it('outline_map_v1 / outline_plan_v1：非 Thinking 直出与 AST 拓扑分层 Prompt 验证', async () => {
+  it('outline_map_v1 / outline_plan_v1：自适应 Thinking 策略与 AST 拓扑分层 Prompt 验证', async () => {
     const om = lookupLlmPurpose('outline_map_v1')!;
-    expect(om.disableThinking).toBe(true);
+    expect(om.thinkingPolicy).toEqual({ kind: 'adaptive', defaultLevel: 'light' });
     const prompt = await om.compile({ map: '=== [Layer 0] ===\na.go\n=== [Layer 1] ===\nb.go' });
     // R1 重写后契约：子系统多尺度地图指令取代旧五维架构维度投影
     expect(prompt).toContain('子系统多尺度地图（Subsystem Topology Map）');
@@ -222,7 +222,7 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(prompt).toContain('直接输出 JSON');
 
     const op = lookupLlmPurpose('outline_plan_v1')!;
-    expect(op.disableThinking).toBe(true);
+    expect(op.thinkingPolicy).toEqual({ kind: 'adaptive', defaultLevel: 'light' });
     const planPrompt = await op.compile({ skeleton: 'root/\n  core/' });
     expect(planPrompt).toContain('全书必须划分为 2~4 个认知模块（moduleTitle）');
     expect(planPrompt).toContain('严格单调递增');
@@ -291,9 +291,13 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(planPrompt).toContain('≤3 个路径');
 
     const { deps, generateCalls } = makeDeps();
-    await runLlmGatewayGenerate({ purpose: 'outline_map_v1', variables: {} }, deps);
+    await runLlmGatewayGenerate(
+      { purpose: 'outline_map_v1', variables: { skipMetaCompiler: true } },
+      { ...deps, cascadeCandidates: [{ provider: 'zhipu', modelId: 'glm-5.4', apiKey: 'test-key' }] },
+    );
     const call = generateCalls[0] as Record<string, unknown>;
-    expect(call.disableThinking).toBe(true);
+    expect(call.thinkingMode).toBe('light');
+    expect(call.maxTokens).toBe(6144);
   });
 
   it('outline_map_v1：自定义视角下承载与 outline_plan_v1 相同的 bookBrief 契约', async () => {

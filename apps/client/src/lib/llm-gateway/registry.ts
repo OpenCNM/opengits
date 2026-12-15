@@ -29,13 +29,24 @@ export type {
 export {
   teachingBriefSchema,
   normalizeTeachingBrief,
+  thinkingAdviceSchema,
+  normalizeThinkingAdvice,
   parseSlotMenu,
   renderLessonPlan,
   curriculumBlueprintSchema,
+  normalizeCurriculumBlueprint,
   formatCurriculumBlueprint,
   type TeachingBriefStep,
   type TeachingBrief,
   type CurriculumBlueprint,
 } from './meta-briefs';
+
+export type {
+  ThinkingLevel,
+  ThinkingPolicy,
+  ThinkingAdvice,
+  ThinkingHint,
+  ThinkingDecision,
+} from './thinking-scheduler';
 
 export { conceptEdgesSchema } from './purposes-pedagogy';

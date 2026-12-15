@@ -5,6 +5,7 @@ import {
   generateStructured,
   generateCompletionText,
   streamCompletionText,
+  isThinkingParamCompat400,
   MissingApiKeyError,
   type GenerateStructuredOptions,
   type GenerateCompletionTextOptions,
@@ -49,6 +50,19 @@ import {
   toInjectableStructuredModel,
 } from '@/lib/ai/user-model-resolver';
 
+import {
+  recordObservedReasoning,
+  recordThinkingParamRejected,
+  type ThinkingMode,
+} from './thinking-adapter';
+import {
+  extractReasoningTokensFromUsage,
+  formatThinkingDecisionLog,
+  resolveThinkingSchedule,
+  type ThinkingAdvice,
+  type ThinkingDecision,
+} from './thinking-scheduler';
+
 export const llmGenerateRequestSchema = z.object({
   purpose: z.string().min(1).max(64),
   variables: z.record(z.string(), z.unknown()).default({}),
@@ -56,6 +70,13 @@ export const llmGenerateRequestSchema = z.object({
   preferredProvider: z.string().trim().max(40).nullable().optional(),
   preferredModel: z.string().trim().max(120).nullable().optional(),
   strictPreferredModel: z.boolean().optional(),
+  thinkingHint: z
+    .object({
+      level: z.enum(['off', 'light', 'deep']).optional(),
+      escalation: z.enum(['up', 'down']).optional(),
+      reason: z.string().max(120).optional(),
+    })
+    .optional(),
 });
 
 type LlmGenerateRequest = z.infer<typeof llmGenerateRequestSchema>;
@@ -247,6 +268,7 @@ interface MetaCompilationResult {
   variables: Record<string, unknown>;
   phase1Usage?: unknown;
   briefState?: MetaBriefState;
+  thinkingAdvice?: ThinkingAdvice;
   fatalError?: LlmGatewayFailure;
   isCancelled?: boolean;
 }
@@ -359,6 +381,7 @@ async function executeMetaCompilation(
           variables: injected.variables,
           phase1Usage: phase1Result.usage,
           briefState: injected.briefState,
+          thinkingAdvice: injected.thinkingAdvice,
         };
       }
       console.warn('[llm-gateway] Meta-compiler schema validation failed, falling back:', parsedBrief.error);
@@ -471,6 +494,7 @@ export async function runLlmGatewayGenerate(
     let effectiveVariables = payload.variables;
     let phase1Usage: unknown = undefined;
     let briefState: MetaBriefState | undefined = undefined;
+    let metaThinkingAdvice: ThinkingAdvice | undefined = undefined;
 
     if (purpose.metaCompiler && !options?.isInternal) {
       const metaRes = await executeMetaCompilation(purpose, payload, deps);
@@ -483,6 +507,7 @@ export async function runLlmGatewayGenerate(
       effectiveVariables = metaRes.variables;
       phase1Usage = metaRes.phase1Usage;
       briefState = metaRes.briefState;
+      metaThinkingAdvice = metaRes.thinkingAdvice;
       logMetaBriefState(briefState, payload.purpose, purpose.metaCompiler.metaPurpose);
     }
 
@@ -515,7 +540,6 @@ export async function runLlmGatewayGenerate(
       source: purpose.source,
       ...(purpose.temperature !== undefined ? { temperature: purpose.temperature } : {}),
       ...(purpose.maxTokens !== undefined ? { maxTokens: purpose.maxTokens } : {}),
-      ...(purpose.disableThinking !== undefined ? { disableThinking: purpose.disableThinking } : {}),
       ...(effectiveSignal ? { abortSignal: effectiveSignal } : {}),
     };
 
@@ -570,16 +594,42 @@ export async function runLlmGatewayGenerate(
       isDeadlineExceeded: deadlineExceeded,
       attempt: async ({ candidate, actualModelMeta }) => {
         const injectableModel = candidate.apiKey ? toInjectableStructuredModel(candidate) : undefined;
+        const thinkingDecision = resolveThinkingSchedule({
+          purposeName: payload.purpose,
+          policy: purpose.thinkingPolicy,
+          legacyDisableThinking: purpose.disableThinking,
+          metaCompilerAdvice: metaThinkingAdvice,
+          callerHint: payload.thinkingHint,
+          variables: effectiveVariables,
+          baseMaxTokens: purpose.maxTokens,
+          timeoutMs: purpose.timeoutMs,
+          candidate,
+        });
+        console.info(formatThinkingDecisionLog(payload.purpose, candidate, thinkingDecision));
         const commonWithCandidate = {
           ...common,
           provider: candidate.provider,
           modelId: candidate.modelId,
+          ...(candidate.apiFormat ? { apiFormat: candidate.apiFormat } : {}),
+          ...(candidate.baseURL ? { baseURL: candidate.baseURL } : {}),
+          thinkingMode: thinkingDecision.effectiveMode,
+          ...(thinkingDecision.thinkingBudgetTokens !== undefined
+            ? { thinkingBudgetTokens: thinkingDecision.thinkingBudgetTokens }
+            : {}),
+          ...(thinkingDecision.effectiveMaxTokens !== undefined
+            ? { maxTokens: thinkingDecision.effectiveMaxTokens }
+            : {}),
           ...(injectableModel ? { model: injectableModel } : {}),
         };
 
         if (purpose.kind === 'text') {
           const result = await (deps.completeFn ?? generateCompletionText)(
             commonWithCandidate as GenerateCompletionTextOptions
+          );
+          recordObservedReasoning(
+            candidate,
+            thinkingDecision.effectiveMode,
+            extractReasoningTokensFromUsage(result.usage)
           );
           await logTokenUsage(result.usage, candidate.provider, candidate.modelId);
           return {
@@ -600,6 +650,11 @@ export async function runLlmGatewayGenerate(
           schema: purpose.schema as z.ZodType<unknown>,
           ...(purpose.normalizeOutput ? { normalizeOutput: purpose.normalizeOutput } : {}),
         } as GenerateStructuredOptions<unknown>);
+        recordObservedReasoning(
+          candidate,
+          thinkingDecision.effectiveMode,
+          extractReasoningTokensFromUsage(result.usage)
+        );
         await logTokenUsage(result.usage, candidate.provider, candidate.modelId);
         return {
           ok: true,
@@ -732,6 +787,7 @@ export function runLlmGatewayStream(
         let effectiveVariables = payload.variables;
         let phase1Usage: unknown = undefined;
         let briefState: MetaBriefState | undefined = undefined;
+        let metaThinkingAdvice: ThinkingAdvice | undefined = undefined;
 
         if (purpose.metaCompiler && !options?.isInternal) {
           const metaRes = await executeMetaCompilation(purpose, payload, deps);
@@ -751,6 +807,7 @@ export function runLlmGatewayStream(
           effectiveVariables = metaRes.variables;
           phase1Usage = metaRes.phase1Usage;
           briefState = metaRes.briefState;
+          metaThinkingAdvice = metaRes.thinkingAdvice;
           logMetaBriefState(briefState, payload.purpose, purpose.metaCompiler.metaPurpose);
         }
 
@@ -786,7 +843,6 @@ export function runLlmGatewayStream(
           source: purpose.source,
           ...(purpose.temperature !== undefined ? { temperature: purpose.temperature } : {}),
           ...(purpose.maxTokens !== undefined ? { maxTokens: purpose.maxTokens } : {}),
-          ...(purpose.disableThinking !== undefined ? { disableThinking: purpose.disableThinking } : {}),
         };
 
         const breaker = deps.circuitBreaker ?? defaultCircuitBreaker;
@@ -817,17 +873,101 @@ export function runLlmGatewayStream(
           attempt: async ({ candidate, actualModelMeta }) => {
             streamCandidateRef.current = candidate;
             const injectableModel = candidate.apiKey ? toInjectableStructuredModel(candidate) : undefined;
+            const thinkingDecision: ThinkingDecision = resolveThinkingSchedule({
+              purposeName: payload.purpose,
+              policy: purpose.thinkingPolicy,
+              legacyDisableThinking: purpose.disableThinking,
+              metaCompilerAdvice: metaThinkingAdvice,
+              callerHint: payload.thinkingHint,
+              variables: effectiveVariables,
+              baseMaxTokens: purpose.maxTokens,
+              timeoutMs: purpose.timeoutMs,
+              candidate,
+            });
+            console.info(formatThinkingDecisionLog(payload.purpose, candidate, thinkingDecision));
             const candidateCommon = {
               ...common,
               provider: candidate.provider,
               modelId: candidate.modelId,
+              ...(candidate.apiFormat ? { apiFormat: candidate.apiFormat } : {}),
+              ...(candidate.baseURL ? { baseURL: candidate.baseURL } : {}),
+              thinkingMode: thinkingDecision.effectiveMode,
+              ...(thinkingDecision.thinkingBudgetTokens !== undefined
+                ? { thinkingBudgetTokens: thinkingDecision.thinkingBudgetTokens }
+                : {}),
+              ...(thinkingDecision.effectiveMaxTokens !== undefined
+                ? { maxTokens: thinkingDecision.effectiveMaxTokens }
+                : {}),
               ...(injectableModel ? { model: injectableModel } : {}),
               abortSignal: effectiveStreamSignal,
+            };
+
+            const pumpWithThinkingSelfHeal = async (
+              runStream: StreamFn,
+              baseOpts: GenerateCompletionTextOptions
+            ): Promise<{
+              cancelled: boolean;
+              fullText: string;
+              finishReason?: unknown;
+              rawFinishReason?: unknown;
+              usage?: unknown;
+              effectiveModeUsed: ThinkingMode;
+            }> => {
+              const runOnce = async (opts: GenerateCompletionTextOptions) => {
+                const streamResult = await runStream(opts);
+                const fullText = await session.pump(streamResult);
+                if (session.cancelled) {
+                  return { cancelled: true, fullText };
+                }
+                const meta = await session.resolveMetadata(streamResult);
+                return { cancelled: false, fullText, ...meta };
+              };
+
+              try {
+                const out = await runOnce(baseOpts);
+                return { ...out, effectiveModeUsed: thinkingDecision.effectiveMode };
+              } catch (err) {
+                if (
+                  !session.cancelled &&
+                  !session.hasEmittedContentInAttempt() &&
+                  thinkingDecision.effectiveMode !== 'default' &&
+                  isThinkingParamCompat400(err, candidate.provider, candidate.modelId, candidate.apiFormat)
+                ) {
+                  const upstream = extractUpstreamError(err, {
+                    provider: candidate.provider,
+                    model: candidate.modelId,
+                  });
+                  recordThinkingParamRejected(
+                    { provider: candidate.provider, baseURL: candidate.baseURL, modelId: candidate.modelId },
+                    thinkingDecision.effectiveMode,
+                    upstream.message
+                  );
+                  console.warn(
+                    `[thinking-scheduler] stream 400 compat self-heal: purpose=${payload.purpose} model=${candidate.provider}/${candidate.modelId} mode=${thinkingDecision.effectiveMode} -> retrying with default`
+                  );
+                  session.beginCascadeAttempt();
+                  const retryOpts: GenerateCompletionTextOptions = {
+                    ...baseOpts,
+                    thinkingMode: 'default',
+                    thinkingBudgetTokens: undefined,
+                    disableThinking: undefined,
+                    enableThinking: undefined,
+                  };
+                  const out = await runOnce(retryOpts);
+                  return { ...out, effectiveModeUsed: 'default' };
+                }
+                throw err;
+              }
             };
 
             if (purpose.kind === 'text') {
               if (deps.completeFn) {
                 const result = await deps.completeFn(candidateCommon as GenerateCompletionTextOptions);
+                recordObservedReasoning(
+                  candidate,
+                  thinkingDecision.effectiveMode,
+                  extractReasoningTokensFromUsage(result.usage)
+                );
                 session.recordTextPart();
                 session.send({ type: 'chunk', kind: 'content', delta: result.text });
                 session.send({
@@ -842,12 +982,19 @@ export function runLlmGatewayStream(
                 return { ok: true, value: undefined };
               }
               const runStream = deps.streamFn ?? streamCompletionText;
-              const streamResult = await runStream(candidateCommon as GenerateCompletionTextOptions);
-              const fullText = await session.pump(streamResult);
-              if (session.cancelled) {
+              const pumped = await pumpWithThinkingSelfHeal(
+                runStream,
+                candidateCommon as GenerateCompletionTextOptions
+              );
+              if (pumped.cancelled) {
                 return { ok: false, aborted: true };
               }
-              const { finishReason, usage } = await session.resolveMetadata(streamResult);
+              const { fullText, finishReason, usage, effectiveModeUsed } = pumped;
+              recordObservedReasoning(
+                candidate,
+                effectiveModeUsed,
+                Math.max(session.getObservedReasoningParts(), extractReasoningTokensFromUsage(usage))
+              );
               const combinedUsage = mergeUsage(phase1Usage, usage);
               session.send({
                 type: 'done',
@@ -867,6 +1014,11 @@ export function runLlmGatewayStream(
                 ...candidateCommon,
                 schema: purpose.schema as z.ZodType<unknown>,
               } as GenerateStructuredOptions<unknown>);
+              recordObservedReasoning(
+                candidate,
+                thinkingDecision.effectiveMode,
+                extractReasoningTokensFromUsage((result as { usage?: unknown }).usage)
+              );
               session.send({
                 type: 'done',
                 ok: true,
@@ -882,12 +1034,19 @@ export function runLlmGatewayStream(
 
             // Structured stream cannot use json_schema or cascade after chunks emit; final Zod gate enforces schema at stream end.
             const runStructuredStream = deps.streamFn ?? streamCompletionText;
-            const streamResult = await runStructuredStream(candidateCommon as GenerateCompletionTextOptions);
-            const fullText = await session.pump(streamResult);
-            if (session.cancelled) {
+            const pumped = await pumpWithThinkingSelfHeal(
+              runStructuredStream,
+              candidateCommon as GenerateCompletionTextOptions
+            );
+            if (pumped.cancelled) {
               return { ok: false, aborted: true };
             }
-            const { finishReason, rawFinishReason, usage } = await session.resolveMetadata(streamResult);
+            const { fullText, finishReason, rawFinishReason, usage, effectiveModeUsed } = pumped;
+            recordObservedReasoning(
+              candidate,
+              effectiveModeUsed,
+              Math.max(session.getObservedReasoningParts(), extractReasoningTokensFromUsage(usage))
+            );
             const strippedText = stripReasoningBlocks(fullText);
             let extracted = extractFirstJsonObject(strippedText);
             // A token-limit cut leaves containers open: the closer must not turn the missing tail into a shorter valid payload.

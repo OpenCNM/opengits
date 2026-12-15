@@ -7,6 +7,7 @@ import {
   teachingBriefSchema,
   normalizeTeachingBrief,
   curriculumBlueprintSchema,
+  normalizeCurriculumBlueprint,
   renderLessonPlan,
   isCheatsheetStyle,
   TEACHING_BRIEF_HEADER,
@@ -16,6 +17,9 @@ import {
   SLOT_MENU_HEADER,
   type TeachingBrief,
 } from './meta-briefs';
+
+const THINKING_ADVICE_COMPILER_FALLBACK =
+  'Also include optional "thinkingAdvice": {"level": "off"|"light"|"deep", "reason": "<=120 chars"} judging how much reasoning the downstream generator needs ("deep" for complex invariants/trade-offs/custom angles/synthesis, "light" for normal code chapters, "off" for simple reference/cheatsheet/config).';
 
 const samplerTopicQuerySchema = z.object({
   topic: z.string().min(1).max(80).describe('用户自定义角度中明确要求精读的单个核心主题/模块名'),
@@ -113,7 +117,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'interactive',
     temperature: 0.1,
     maxTokens: 2500,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
     timeoutMs: 12000,
   },
   mcp_concept_edges: {
@@ -129,6 +133,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     source: 'llm-edges',
     keyOrigin: 'user',
     priority: 'batch',
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'off' },
   },
   chapter_pedagogy_compiler: {
     kind: 'structured',
@@ -192,6 +197,9 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       if (bookBriefText && !promptText.includes(bookBriefText)) {
         promptText += `\n\n${bookBriefText}\n`;
       }
+      if (!promptText.includes('thinkingAdvice')) {
+        promptText += `\n${THINKING_ADVICE_COMPILER_FALLBACK}\n`;
+      }
       if (slotMenuText && !promptText.includes(slotMenuText)) {
         promptText += `\n\n${SLOT_MENU_HEADER}\n${slotMenuText}\n`;
       }
@@ -204,11 +212,12 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'batch',
     temperature: 0.2,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
   },
   outline_curriculum_compiler: {
     kind: 'structured',
     schema: curriculumBlueprintSchema,
+    normalizeOutput: normalizeCurriculumBlueprint,
     compile: async (variables) => {
       const { sanitizePromptText, USER_INTENT_MAX_CHARS } = await import('@/lib/prompt-safety');
       const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
@@ -222,16 +231,20 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
         learnerArchetype: String(variables.learnerArchetype ?? 'architecture_overview'),
         stylePresetSection,
       });
-      if (isCheatsheet && !compiled.compiledPrompt.includes(CHEATSHEET_CURRICULUM_DIRECTIVE)) {
-        return `${compiled.compiledPrompt}\n\n${CHEATSHEET_CURRICULUM_DIRECTIVE}\n`;
+      let promptText = compiled.compiledPrompt;
+      if (isCheatsheet && !promptText.includes(CHEATSHEET_CURRICULUM_DIRECTIVE)) {
+        promptText = `${promptText}\n\n${CHEATSHEET_CURRICULUM_DIRECTIVE}\n`;
       }
-      return compiled.compiledPrompt;
+      if (!promptText.includes('thinkingAdvice')) {
+        promptText = `${promptText}\n${THINKING_ADVICE_COMPILER_FALLBACK}\n`;
+      }
+      return promptText;
     },
     source: 'indexer',
     keyOrigin: 'user',
     priority: 'interactive',
     temperature: 0.2,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
   },
   code_chapter_lesson: {
     kind: 'text',
@@ -241,6 +254,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     temperature: 0.2,
     // Reserve headroom for reasoning + long-form MDX so thinking-enabled models do not hit 16k length truncation.
     maxTokens: 32768,
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'light' },
     metaCompiler: {
       metaPurpose: 'chapter_pedagogy_compiler',
       briefSchema: teachingBriefSchema,
@@ -300,6 +314,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
             teachingBriefSection: `\n${briefBlock}\n`,
           },
           briefState: plan && plan.slotCount > 0 ? 'plan' : 'arc',
+          ...(brief.thinkingAdvice ? { thinkingAdvice: brief.thinkingAdvice } : {}),
         };
       },
     },
@@ -531,7 +546,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'batch',
     temperature: 0.1,
     maxTokens: 16000,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
     fastLaneConcurrency: 8,
   },
   tutorial_mdx_translate: {
@@ -581,7 +596,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'batch',
     temperature: 0.1,
     maxTokens: 16000,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
     fastLaneConcurrency: 8,
   },
   doc_translation_sample: {
@@ -598,7 +613,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'interactive',
     temperature: 0,
     maxTokens: 256,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
   },
   relay_transcription: {
     kind: 'structured',
@@ -617,6 +632,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'batch',
     temperature: 0,
     maxTokens: 16000,
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'off' },
     timeoutMs: 120_000,
   },
   doc_enhance: {
@@ -643,6 +659,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'batch',
     temperature: 0.1,
     maxTokens: 16000,
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'off' },
   },
   mdx_repair: {
     kind: 'text',
@@ -658,6 +675,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'batch',
     temperature: 0.0,
     maxTokens: 16000,
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'light' },
   },
   mermaid_resilience: {
     kind: 'text',
@@ -674,6 +692,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     priority: 'interactive',
     temperature: 0.1,
     maxTokens: 2000,
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'off' },
   },
   chapter_map: {
     kind: 'structured',
@@ -691,5 +710,6 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     source: 'indexer',
     keyOrigin: 'user',
     priority: 'interactive',
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'off' },
   },
 };

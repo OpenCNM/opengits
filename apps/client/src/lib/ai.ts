@@ -9,7 +9,12 @@ import { DEFAULT_AI_PROVIDER, DEFAULT_AI_MODEL, AI_PROVIDER_PRESETS, AI_PROVIDER
 import { getLlmProtocolAdapter } from '@/lib/ai/protocol-adapters';
 import * as m from '@/paraglide/messages';
 import { trackTokenUsage } from '@/lib/analytics/token-usage';
-import { buildThinkingProviderOptions } from '@/lib/llm-gateway/thinking-adapter';
+import {
+  buildThinkingProviderOptions,
+  recordThinkingParamRejected,
+  resolveEffectiveThinkingMode,
+  type ThinkingMode,
+} from '@/lib/llm-gateway/thinking-adapter';
 import { ignoreBestEffort } from '@/lib/best-effort';
 import {
   TruncatedOutputError,
@@ -127,6 +132,10 @@ interface GenerateStructuredBaseOptions<T> {
   model?: LanguageModelLike;
   userId?: string | null;
   source?: string;
+  apiFormat?: 'openai' | 'anthropic';
+  baseURL?: string;
+  thinkingMode?: ThinkingMode;
+  thinkingBudgetTokens?: number;
   disableThinking?: boolean;
   enableThinking?: boolean;
   abortSignal?: AbortSignal;
@@ -150,33 +159,79 @@ function resolveModelInfo(opts: { modelId?: string; provider?: string; model?: L
   return { modelId, provider };
 }
 
-function isThinkingParamCompat400(err: unknown, providerKey: string, modelId?: string): boolean {
+export function isThinkingParamCompat400(
+  err: unknown,
+  providerKey: string,
+  modelId?: string,
+  apiFormat?: 'openai' | 'anthropic'
+): boolean {
   const upstream = extractUpstreamError(err, {
     provider: providerKey,
     model: modelId || defaultEngineModel,
   });
-  const format = AI_PROVIDER_PRESETS[providerKey]?.apiFormat;
+  const format = apiFormat || AI_PROVIDER_PRESETS[providerKey]?.apiFormat;
   return (
     upstream.code === 'UPSTREAM_BAD_REQUEST' &&
     getLlmProtocolAdapter(format).isThinkingParamCompatError(upstream.message)
   );
 }
 
+function recordThinkingCompatRejection(
+  err: unknown,
+  opts: {
+    providerKey: string;
+    modelId?: string;
+    baseURL?: string;
+    thinkingMode?: ThinkingMode;
+    disableThinking?: boolean;
+    enableThinking?: boolean;
+  }
+): void {
+  const upstream = extractUpstreamError(err, {
+    provider: opts.providerKey,
+    model: opts.modelId || defaultEngineModel,
+  });
+  const effectiveMode = resolveEffectiveThinkingMode({
+    mode: opts.thinkingMode,
+    disableThinking: opts.disableThinking,
+    enableThinking: opts.enableThinking,
+  });
+  recordThinkingParamRejected(
+    { provider: opts.providerKey, baseURL: opts.baseURL, modelId: opts.modelId },
+    effectiveMode,
+    upstream.message
+  );
+}
+
 function resolveProviderOptions(
   opts: {
+    thinkingMode?: ThinkingMode;
+    thinkingBudgetTokens?: number;
     disableThinking?: boolean;
     enableThinking?: boolean;
     modelId?: string;
     provider?: string;
+    baseURL?: string;
+    apiFormat?: 'openai' | 'anthropic';
+    modelHandle?: ResolvedModelHandle;
     model?: LanguageModelLike;
   },
   modelObj?: LanguageModelLike
 ): ProviderOptionsLike {
   const effectiveModel = modelObj || opts.model;
   const { modelId, provider } = resolveModelInfo({ ...opts, model: effectiveModel });
+  const effectiveApiFormat =
+    opts.apiFormat ||
+    opts.modelHandle?.apiFormat ||
+    (provider ? AI_PROVIDER_PRESETS[provider]?.apiFormat : undefined);
+  const effectiveBaseURL = opts.baseURL || opts.modelHandle?.baseURL;
   return buildThinkingProviderOptions({
     modelId,
     provider,
+    baseURL: effectiveBaseURL,
+    apiFormat: effectiveApiFormat,
+    mode: opts.thinkingMode,
+    budgetTokens: opts.thinkingBudgetTokens,
     disableThinking: opts.disableThinking,
     enableThinking: opts.enableThinking,
   }) as ProviderOptionsLike;
@@ -211,7 +266,7 @@ async function generateStructuredViaJsonMode<T>(
   let lastTruncated = false;
   let truncationRetries = 0;
   const maxTruncationRetries = 1;
-  const providerOptions = resolveProviderOptions(opts, model);
+  let providerOptions = resolveProviderOptions(opts, model);
   for (let attempt = 0; attempt <= MAX_JSON_MODE_RETRIES; attempt++) {
     // A cut payload is never echoed back: the model would continue it instead of emitting a self-contained object.
     let feedback = '';
@@ -220,14 +275,37 @@ async function generateStructuredViaJsonMode<T>(
         ? '\n\n上次输出在 JSON 闭合前触及 maxTokens 上限被截断。请精简内容，确保在输出上限内输出完整闭合的单个 JSON 对象。'
         : `\n\n上次输出不符合要求：${JSON.stringify(lastIssues)}\n上次输出：\n${lastText}\n请修正后只输出一个 JSON 对象（字段齐全、类型正确）。`;
     }
-    const textResult = await generateText({
-      model,
-      prompt: `${prompt}\n\n必须只输出一个 JSON 对象：不要 Markdown 代码块、不要任何额外说明文字。${schemaHint}${feedback}`,
-      ...(temperature !== undefined ? { temperature } : {}),
-      ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
-      ...(providerOptions ? { providerOptions } : {}),
-      ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
-    });
+    const runJsonModeText = (withProviderOpts: boolean) =>
+      generateText({
+        model,
+        prompt: `${prompt}\n\n必须只输出一个 JSON 对象：不要 Markdown 代码块、不要任何额外说明文字。${schemaHint}${feedback}`,
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(opts.maxTokens !== undefined ? { maxOutputTokens: opts.maxTokens } : {}),
+        ...(withProviderOpts && providerOptions ? { providerOptions } : {}),
+        ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
+      });
+    let textResult;
+    try {
+      textResult = await runJsonModeText(true);
+    } catch (err) {
+      const effectiveProvider = provider || opts.modelHandle?.provider || defaultEngineProvider;
+      const effectiveModelId = opts.modelId || opts.modelHandle?.modelId || defaultEngineModel;
+      const effectiveApiFormat = opts.apiFormat || opts.modelHandle?.apiFormat;
+      if (providerOptions && isThinkingParamCompat400(err, effectiveProvider, effectiveModelId, effectiveApiFormat)) {
+        recordThinkingCompatRejection(err, {
+          providerKey: effectiveProvider,
+          modelId: effectiveModelId,
+          baseURL: opts.baseURL || opts.modelHandle?.baseURL,
+          thinkingMode: opts.thinkingMode,
+          disableThinking: opts.disableThinking,
+          enableThinking: opts.enableThinking,
+        });
+        providerOptions = undefined;
+        textResult = await runJsonModeText(false);
+      } else {
+        throw err;
+      }
+    }
     lastUsage = textResult.usage;
     lastText = textResult.text;
     lastFinishReason = textResult.finishReason;
@@ -314,6 +392,10 @@ interface GenerateCompletionTextBaseOptions {
   model?: LanguageModelLike;
   userId?: string | null;
   source?: string;
+  apiFormat?: 'openai' | 'anthropic';
+  baseURL?: string;
+  thinkingMode?: ThinkingMode;
+  thinkingBudgetTokens?: number;
   disableThinking?: boolean;
   enableThinking?: boolean;
   abortSignal?: AbortSignal;
@@ -412,7 +494,16 @@ export async function generateCompletionText(opts: GenerateCompletionTextOptions
   try {
     result = await runGenerateText(true);
   } catch (err) {
-    if (providerOptions && isThinkingParamCompat400(err, resolved.providerKey, resolved.modelId)) {
+    const effectiveApiFormat = opts.apiFormat || opts.modelHandle?.apiFormat;
+    if (providerOptions && isThinkingParamCompat400(err, resolved.providerKey, resolved.modelId, effectiveApiFormat)) {
+      recordThinkingCompatRejection(err, {
+        providerKey: resolved.providerKey,
+        modelId: resolved.modelId,
+        baseURL: opts.baseURL || opts.modelHandle?.baseURL,
+        thinkingMode: opts.thinkingMode,
+        disableThinking: opts.disableThinking,
+        enableThinking: opts.enableThinking,
+      });
       result = await runGenerateText(false);
     } else {
       throw err;
@@ -507,7 +598,16 @@ export async function generateStructured<T>(opts: GenerateStructuredOptions<T>):
     try {
       result = await runGenerateObject(true);
     } catch (firstErr) {
-      if (providerOptions && isThinkingParamCompat400(firstErr, resolved.providerKey, resolved.modelId)) {
+      const effectiveApiFormat = opts.apiFormat || opts.modelHandle?.apiFormat;
+      if (providerOptions && isThinkingParamCompat400(firstErr, resolved.providerKey, resolved.modelId, effectiveApiFormat)) {
+        recordThinkingCompatRejection(firstErr, {
+          providerKey: resolved.providerKey,
+          modelId: resolved.modelId,
+          baseURL: opts.baseURL || opts.modelHandle?.baseURL,
+          thinkingMode: opts.thinkingMode,
+          disableThinking: opts.disableThinking,
+          enableThinking: opts.enableThinking,
+        });
         result = await runGenerateObject(false);
       } else {
         throw firstErr;

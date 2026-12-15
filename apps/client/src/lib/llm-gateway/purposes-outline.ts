@@ -125,6 +125,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
             ...variables,
             curriculumBlueprintSection: `\n${formatCurriculumBlueprint(brief)}\n`,
           },
+          ...(brief.thinkingAdvice ? { thinkingAdvice: brief.thinkingAdvice } : {}),
         };
       },
     },
@@ -257,7 +258,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
     priority: 'interactive',
     temperature: 0.3,
     maxTokens: OUTLINE_MAX_TOKENS,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'light' },
     // Ceiling above Go caller ctx timeout (10-90s); aborts only hung streams.
     timeoutMs: 95_000,
   },
@@ -358,6 +359,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
             ...variables,
             curriculumBlueprintSection: `\n${formatCurriculumBlueprint(brief)}\n`,
           },
+          ...(brief.thinkingAdvice ? { thinkingAdvice: brief.thinkingAdvice } : {}),
         };
       },
     },
@@ -529,7 +531,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
     priority: 'interactive',
     temperature: 0.3,
     maxTokens: OUTLINE_MAX_TOKENS,
-    disableThinking: true,
+    thinkingPolicy: { kind: 'adaptive', defaultLevel: 'light' },
     timeoutMs: 120_000,
   },
 };

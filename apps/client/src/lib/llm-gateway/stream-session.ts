@@ -230,6 +230,10 @@ export class StreamSession {
     return this.attemptContentChunks > 0;
   }
 
+  getObservedReasoningParts(): number {
+    return this.partsHistogram.reasoning;
+  }
+
   // Defer sending "reset" until the backup candidate actually emits a chunk so a skipped (OPEN) or
   // zero-byte backup failure never wipes the prior candidate's salvageable partial output.
   resetForCascade(): void {

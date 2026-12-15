@@ -225,6 +225,20 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		// Failed or empty LLM output fails closed rather than publishing a scaffold fallback.
 		return BodyFailed, fmt.Sprintf("code-chapter LLM failed for %s: %v", prep.Doc.Path, err), fmt.Errorf("code-chapter llm: %w", err)
 	}
+	if strings.TrimSpace(llmRes.Text) == "" && (llmRes.ReasoningChars > 0 || pipeline.IsTruncatedFinishReason(llmRes.FinishReason)) {
+		log.Printf("[code-chapter] empty completion after reasoning/truncation for %s (finish=%s reasoning_chars=%d) -> de-escalating thinking and retrying once",
+			prep.Doc.Path, llmRes.FinishReason, llmRes.ReasoningChars)
+		deescalatedCtx := client.WithThinkingHint(llmCtx, client.LlmThinkingHint{
+			Escalation: "down",
+			Reason:     "reasoning_budget_burn_recovery",
+		})
+		retryRes, retryErr := withLlmRetry(ctx, func() (LlmTextResult, error) {
+			return deps.Llm.Complete(deescalatedCtx, "code_chapter_lesson", vars, uid)
+		})
+		if retryErr == nil && strings.TrimSpace(retryRes.Text) != "" {
+			llmRes = retryRes
+		}
+	}
 	if strings.TrimSpace(llmRes.Text) == "" {
 		return BodyFailed,
 			fmt.Sprintf("code-chapter empty completion for %s (finish_reason=%s — reasoning budget burn?)", prep.Doc.Path, llmRes.FinishReason),

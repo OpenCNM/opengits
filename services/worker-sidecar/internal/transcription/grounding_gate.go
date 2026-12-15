@@ -15,6 +15,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
 	"github.com/opengits/worker-sidecar/internal/pipeline"
+	"github.com/opengits/worker-sidecar/internal/platform/client"
 )
 
 type GroundingGateOutcome string
@@ -829,8 +830,12 @@ func runGroundingGate(p groundingGateParams) (MdxConvergenceResult, GroundingLed
 	}
 	rewriteVars["groundingFeedback"] = *feedback
 	rewriteVars["skipMetaCompiler"] = true
+	rewriteCtx := client.WithThinkingHint(p.RewriteCtx, client.LlmThinkingHint{
+		Escalation: "up",
+		Reason:     "grounding_gate_rewrite",
+	})
 	rewriteRes, err := withLlmRetry(p.Ctx, func() (LlmTextResult, error) {
-		return p.Llm.Complete(p.RewriteCtx, "code_chapter_lesson", rewriteVars, p.Uid)
+		return p.Llm.Complete(rewriteCtx, "code_chapter_lesson", rewriteVars, p.Uid)
 	})
 	if err != nil {
 		return MdxConvergenceResult{}, GroundingLedger{}, err

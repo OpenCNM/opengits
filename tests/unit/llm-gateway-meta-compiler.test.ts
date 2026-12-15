@@ -9,6 +9,7 @@ import {
   type LlmGatewayDeps,
 } from '@/lib/llm-gateway/service';
 import { lookupLlmPurpose, teachingBriefSchema, type TeachingBrief } from '@/lib/llm-gateway/registry';
+import { clearThinkingCapabilityCache } from '@/lib/llm-gateway/thinking-adapter';
 import { ConcurrencyCoordinator } from '@/lib/llm-gateway/concurrency-coordinator';
 
 const validTeachingBrief: TeachingBrief = {
@@ -59,7 +60,7 @@ describe('LLM 网关两阶段元提示词编译器底座 (Meta-Compiler Gateway 
     expect(purpose?.source).toBe('transcription');
     expect(purpose?.keyOrigin).toBe('user');
     expect(purpose?.priority).toBe('batch');
-    expect(purpose?.disableThinking).toBe(true);
+    expect(purpose?.thinkingPolicy).toEqual({ kind: 'fixed', level: 'off' });
 
     const validParsed = teachingBriefSchema.safeParse(validTeachingBrief);
     expect(validParsed.success).toBe(true);
@@ -908,6 +909,114 @@ describe('LLM 网关两阶段元提示词编译器底座 (Meta-Compiler Gateway 
     expect(completeCalls).toHaveLength(1);
     const stage2Prompt = String(completeCalls[0].prompt);
     expect(stage2Prompt).toContain('看代码架构设计与设计模式的使用');
+  });
+
+  it('metaCompiler thinkingAdvice 透传到下游模型，且流式 400 思考参数不兼容可零首包自愈并缓存', async () => {
+    clearThinkingCapabilityCache();
+    try {
+      const completeCalls: Record<string, unknown>[] = [];
+      const res1 = await runLlmGatewayGenerate(
+        {
+          purpose: 'code_chapter_lesson',
+          variables: {
+            chapterIndex: 1,
+            totalChapters: 3,
+            isFinalChapter: false,
+            chapterTitle: 'SDS 紧凑内存布局',
+            chapterDescription: '位域与指针回退',
+            targetLanguage: 'zh',
+          },
+          userId: 'user-thinking-advice-test',
+        },
+        {
+          cascadeCandidates: [{ provider: 'zhipu', modelId: 'glm-5.4', apiKey: 'test-key' }],
+          generateFn: (async () => ({
+            object: {
+              ...validTeachingBrief,
+              thinkingAdvice: { level: 'deep', reason: '涉及 packed 内存布局与指针偏移不变量推导' },
+            },
+            usage: { promptTokens: 40, completionTokens: 20, totalTokens: 60 },
+            mode: 'json_schema' as const,
+            finishReason: 'stop',
+          })) as never,
+          completeFn: (async (opts: Record<string, unknown>) => {
+            completeCalls.push(opts);
+            return {
+              text: '## 深度解析\n\n正文',
+              usage: { promptTokens: 100, completionTokens: 80, totalTokens: 180 },
+              finishReason: 'stop',
+            };
+          }) as never,
+        },
+      );
+      expect(res1.ok).toBe(true);
+      expect(completeCalls).toHaveLength(1);
+      expect(completeCalls[0].thinkingMode).toBe('deep');
+
+      // 流式 400 自愈：首次携带 thinkingMode='light' 报 thinking 参数 400 -> 自动降级 default 重试成功，且二次不再传参
+      const streamModes: unknown[] = [];
+      let streamAttempt = 0;
+      const makeStream = (opts: Record<string, unknown>) => {
+        streamModes.push(opts.thinkingMode);
+        streamAttempt++;
+        if (streamAttempt === 1) {
+          return Promise.resolve({
+            textStream: (async function* () {})(),
+            fullStream: (async function* () {
+              yield {
+                type: 'error',
+                error: Object.assign(new Error('400 Bad Request: unknown parameter enable_thinking'), { statusCode: 400 }),
+              };
+            })(),
+            finishReason: Promise.resolve('error'),
+            usage: Promise.resolve({}),
+          });
+        }
+        return Promise.resolve({
+          textStream: (async function* () {
+            yield 'ok-content';
+          })(),
+          fullStream: (async function* () {
+            yield { type: 'text-delta', text: 'ok-content' };
+          })(),
+          finishReason: Promise.resolve('stop'),
+          usage: Promise.resolve({ promptTokens: 10, completionTokens: 5, totalTokens: 15 }),
+        });
+      };
+
+      const candidate = {
+        provider: 'custom-proxy',
+        baseURL: 'https://strict-proxy.example/v1',
+        modelId: 'qwen3-32b',
+        apiKey: 'k',
+      };
+      const stream1 = runLlmGatewayStream(
+        {
+          purpose: 'code_chapter_lesson',
+          variables: { skipMetaCompiler: true, chapterTitle: 't', targetLanguage: 'zh' },
+          userId: 'u-stream-heal',
+        },
+        { cascadeCandidates: [candidate], streamFn: makeStream as never },
+      );
+      const events1 = await readNdjsonEvents(stream1);
+      expect(events1.some((e) => e.type === 'done' && e.ok === true)).toBe(true);
+      expect(streamModes).toEqual(['light', 'default']);
+
+      // 第二次同端点同模型：命中运行时缓存，首包直接走 default（零 400）
+      const stream2 = runLlmGatewayStream(
+        {
+          purpose: 'code_chapter_lesson',
+          variables: { skipMetaCompiler: true, chapterTitle: 't2', targetLanguage: 'zh' },
+          userId: 'u-stream-heal',
+        },
+        { cascadeCandidates: [candidate], streamFn: makeStream as never },
+      );
+      const events2 = await readNdjsonEvents(stream2);
+      expect(events2.some((e) => e.type === 'done' && e.ok === true)).toBe(true);
+      expect(streamModes).toEqual(['light', 'default', 'default']);
+    } finally {
+      clearThinkingCapabilityCache();
+    }
   });
 });
 

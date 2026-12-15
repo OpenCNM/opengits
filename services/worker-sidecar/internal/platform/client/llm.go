@@ -71,6 +71,61 @@ func GetModelOverride(ctx context.Context) LlmModelOverride {
 	return LlmModelOverride{}
 }
 
+type LlmThinkingHint struct {
+	Level      string
+	Escalation string
+	Reason     string
+}
+
+type thinkingHintKey struct{}
+
+// Attaches a per-request thinking schedule hint (level or retry escalation/de-escalation) for the gateway scheduler.
+func WithThinkingHint(ctx context.Context, hint LlmThinkingHint) context.Context {
+	h := LlmThinkingHint{
+		Level:      strings.TrimSpace(hint.Level),
+		Escalation: strings.TrimSpace(hint.Escalation),
+		Reason:     strings.TrimSpace(hint.Reason),
+	}
+	if h.Level == "" && h.Escalation == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, thinkingHintKey{}, h)
+}
+
+func GetThinkingHint(ctx context.Context) LlmThinkingHint {
+	if h, ok := ctx.Value(thinkingHintKey{}).(LlmThinkingHint); ok {
+		return h
+	}
+	return LlmThinkingHint{}
+}
+
+func attachContextHints(ctx context.Context, body map[string]any) {
+	if ovr := GetModelOverride(ctx); ovr.Provider != "" || ovr.Model != "" {
+		if ovr.Provider != "" {
+			body["preferredProvider"] = ovr.Provider
+		}
+		if ovr.Model != "" {
+			body["preferredModel"] = ovr.Model
+		}
+		if ovr.Strict {
+			body["strictPreferredModel"] = true
+		}
+	}
+	if hint := GetThinkingHint(ctx); hint.Level != "" || hint.Escalation != "" {
+		payload := map[string]any{}
+		if hint.Level != "" {
+			payload["level"] = hint.Level
+		}
+		if hint.Escalation != "" {
+			payload["escalation"] = hint.Escalation
+		}
+		if hint.Reason != "" {
+			payload["reason"] = hint.Reason
+		}
+		body["thinkingHint"] = payload
+	}
+}
+
 type ModelExecutionRecorder struct {
 	mu           sync.Mutex
 	provider     string
@@ -499,6 +554,7 @@ type LlmTextResult struct {
 	ActualProvider string
 	ActualModel    string
 	FallbackFrom   string
+	ReasoningChars int
 }
 
 func (c *LlmGatewayClient) post(ctx context.Context, body map[string]any, limit int64) (int, []byte, error) {
@@ -532,17 +588,7 @@ func (c *LlmGatewayClient) Complete(ctx context.Context, purpose string, variabl
 	if userId != nil {
 		body["userId"] = *userId
 	}
-	if ovr := GetModelOverride(ctx); ovr.Provider != "" || ovr.Model != "" {
-		if ovr.Provider != "" {
-			body["preferredProvider"] = ovr.Provider
-		}
-		if ovr.Model != "" {
-			body["preferredModel"] = ovr.Model
-		}
-		if ovr.Strict {
-			body["strictPreferredModel"] = true
-		}
-	}
+	attachContextHints(ctx, body)
 	b, err := json.Marshal(body)
 	if err != nil {
 		return LlmTextResult{}, err
@@ -779,6 +825,7 @@ func (c *LlmGatewayClient) Complete(ctx context.Context, purpose string, variabl
 				ActualProvider: event.ActualProvider,
 				ActualModel:    event.ActualModel,
 				FallbackFrom:   event.FallbackFrom,
+				ReasoningChars: reasoningChars,
 			}
 			recordModelExecution(ctx, event.ActualProvider, event.ActualModel, event.FallbackFrom)
 		case "error":
@@ -854,17 +901,7 @@ func (c *LlmGatewayClient) Generate(ctx context.Context, purpose string, variabl
 	if userId != nil {
 		body["userId"] = *userId
 	}
-	if ovr := GetModelOverride(ctx); ovr.Provider != "" || ovr.Model != "" {
-		if ovr.Provider != "" {
-			body["preferredProvider"] = ovr.Provider
-		}
-		if ovr.Model != "" {
-			body["preferredModel"] = ovr.Model
-		}
-		if ovr.Strict {
-			body["strictPreferredModel"] = true
-		}
-	}
+	attachContextHints(ctx, body)
 	status, raw, err := c.post(ctx, body, 16<<20)
 	if err != nil {
 		return err
