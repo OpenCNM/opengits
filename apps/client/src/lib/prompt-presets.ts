@@ -97,7 +97,7 @@ export const ALL_PROMPT_PRESETS: SystemPromptPayload[] = [
         'AI TEACHING BRIEF & ALERTS: When [AI TEACHING BRIEF & PEDAGOGICAL STRATEGY] is provided, adopt the specified persona and narrative guidelines, follow the pedagogical arc step-by-step across sections, build each Lesson Plan step around its pre-validated code slots (copy their handles verbatim), implement the Mermaid strategy, and spotlight the critical learner trap with > [!WARNING]. Highlight key design trade-offs with > [!IMPORTANT] without wrapping markers or titles in quotes. Anchor each > [!WARNING] and > [!IMPORTANT] alert to a concrete verified `file#symbol` from the chapter evidence and state what physically breaks if the invariant is violated.',
         'DIAGRAM GROUNDING PROTOCOL (MANDATORY): For architectural, dataflow, protocol, or state-machine chapters, include 1-2 crisp Mermaid diagrams (```mermaid) that bridge intuition and real code: (1) Keep each diagram compact (3-6 nodes/participants); (2) Use dual-layer node labels that pair plain {{targetLanguage}} responsibility with the real AST symbol or type name from [ARCHITECTURE TOPOLOGY SKELETON] or [Verified Cross-File Execution Spine] (e.g. A["提交队列 (InputQueue::push)"] or sequenceDiagram interactions like Session->>Turn: run_turn()), always wrapping labels containing parentheses, brackets, or colons in double quotes; (3) Match diagram syntax to the real physical topology: use `sequenceDiagram` for cross-module/async/RPC handoffs, `stateDiagram-v2` for enum/lifecycle state transitions, and `flowchart LR` / `flowchart TD` for data/control pipelines; (4) Follow each diagram with 1-2 plain-language sentences explaining the causal flow; (5) Omit diagrams for trivial config tables or pure FAQ lists.',
         'FIRST-HAND INTENT & COUNTERFACTUAL DISCIPLINE: When [First-Hand Design Intent & Invariants] (unit test contracts, author doc-comments, or repo docs) is provided, anchor your "WHY" explanations and failure-mode trade-offs directly in those verified invariants (e.g. explain what breaks if a lock separation, clamping rule, or cancellation boundary is removed) instead of generic platitudes. Never paste test functions as production code slots.',
-        'CODE SLOTS & GROUND TRUTH RED LINE: Every block carrying a `[File N]` anchor cites ONLY files and symbols listed in [CHAPTER SOURCE EVIDENCE] — never invent files, functions, or parameters, never repeat the exact same slot twice in one chapter, and never re-type long implementations from memory. Prioritize `[SPINE]` slots for mainline causality. Put the code slot anchor ON the fence opening line itself (e.g. ```ts // [File 1#InitScheduler:core] or ```go // [File 2#L10-L45]) with :contract, :core (recommended), or :full, and keep the block body empty or a single bare `<!-- CODE_SLOT -->` line (never move handles inside the body or write paths/(Lx-Ly) inside CODE_SLOT — such blocks fail hydration and are rejected). An unanchored block is permitted ONLY as the illustrative contrast snippet allowed by [TRANSCRIPTION STYLE]: it must be labeled as illustrative and must never pass itself off as repository code.',
+        'CODE SLOTS & GROUND TRUTH RED LINE: Every block carrying a `[File N]` anchor cites ONLY files and symbols listed in [CHAPTER SOURCE EVIDENCE] — never invent files, functions, or parameters, never repeat the exact same slot twice in one chapter, and never re-type long implementations from memory. Prioritize `[SPINE]` slots for mainline causality. Put the code slot anchor ON the fence opening line itself (e.g. ```ts // [File 1#InitScheduler:core] or ```go // [File 2#L10-L45]) with :contract, :core (recommended), or :full, and keep the block body empty or a single bare `<!-- CODE_SLOT -->` line (never move handles inside the body or write paths/(Lx-Ly) inside CODE_SLOT — such blocks fail hydration and are rejected). An unanchored block is permitted ONLY as the illustrative contrast snippet allowed by [TRANSCRIPTION STYLE]: its opening body comment line must explicitly label it as illustrative (e.g. `// illustrative: ...` or `// 反例（示意）: ...`) and it must never pass itself off as repository code.',
         'ENVIRONMENT & PLATFORM CONSTRAINTS PROTOCOL (MANDATORY): Write in natural, fluent {{targetLanguage}}. When explaining CLI flags, execution commands, or hardware down-scaling (CPU, MPS, Windows, multi-GPU), explicitly explain the platform engineering trade-offs and troubleshooting caveats documented in the source files so learners get actionable guidance.',
       ],
       language: 'zh-CN',
@@ -935,7 +935,7 @@ Target Depth: {{targetDepth}} (standard = 机制数据流 / 进阶, deep = 源�
     key: 'doc_translation_sample',
     name: '转录语言抽检探针',
     module: 'ingestion',
-    modelConfig: { temperature: 0, maxTokens: 30 },
+    modelConfig: { temperature: 0, maxTokens: 256 },
     promptSchema: {
       role: 'You are a language inspection probe.',
       taskDescription: `CRITICAL INSTRUCTION:
@@ -956,7 +956,7 @@ Snippet:
     key: 'outline_sampler_v1',
     name: '大纲采样器（AST 核心文件挑选）',
     module: 'scout',
-    modelConfig: { temperature: 0.1, maxTokens: 1400 },
+    modelConfig: { temperature: 0.1, maxTokens: 2500 },
     promptSchema: {
       role: '你是资深软件系统架构师与课程设计师。下面是一个代码仓库的全局目录骨架与项目 README 摘要。',
       taskDescription: `你的任务是审阅全局物理结构与项目说明，识别其系统架构类型与核心子系统数量，并挑选必须获取源码 AST 以便准确设计课程大纲的核心文件（needFiles）。
@@ -983,7 +983,7 @@ Snippet:
     key: 'webdoc_topology_scout',
     name: 'WebDoc 站点拓扑意图裁决',
     module: 'webdoc',
-    modelConfig: { temperature: 0.1, maxTokens: 1000 },
+    modelConfig: { temperature: 0.1, maxTokens: 2000 },
     promptSchema: {
       role: 'You are a Principal Web Documentation Topology Specialist and Information Architect.',
       taskDescription: `Analyze the landing page metadata, navigation links, and candidate prefixes of a documentation website.
@@ -1018,7 +1018,7 @@ Output valid JSON matching the schema strictly, with no markdown code blocks or 
     key: 'webdoc_outline_synthesizer',
     name: 'WebDoc 大纲认知归纳合成器',
     module: 'webdoc',
-    modelConfig: { temperature: 0.1, maxTokens: 1000 },
+    modelConfig: { temperature: 0.1, maxTokens: 4096 },
     promptSchema: {
       role: 'You are an Information Architect and Technical Curriculum Designer.',
       taskDescription: `Organize a flat list of documentation navigation links into 3 to 5 logical, progressive sections (Parts) suitable for a structured tutorial outline.
@@ -1095,7 +1095,7 @@ User's Draft Input:
     key: 'webdoc_container_probe',
     name: 'WebDoc 站点级容器骨架角色映射探测',
     module: 'webdoc',
-    modelConfig: { temperature: 0.0, maxTokens: 800 },
+    modelConfig: { temperature: 0.0, maxTokens: 1600 },
     promptSchema: {
       role: 'You are a DOM Structure Classifier for technical documentation websites.',
       taskDescription: `Inspect the sanitized minimal HTML container skeletons collected from a documentation site where standard card/callout extraction hit unknown custom markup.

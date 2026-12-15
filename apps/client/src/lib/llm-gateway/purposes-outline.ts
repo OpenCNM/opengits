@@ -468,11 +468,12 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
         lines.push('输出范例（full_repo 全仓模式，严禁输出 focusFiles 字段）:');
         lines.push(fullRepoExample);
         lines.push('输出范例（thematic_slice 目标域独立重构模式，排除无关模块后沿核心机制拆深为多模块完整大纲）:');
-        lines.push(
-          '{"curriculumMode":"matrix","intentMode":"thematic_slice",' +
+        const thematicExample = isCheatsheet
+          ? '{"curriculumMode":"matrix","intentMode":"thematic_slice","chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false}]}'
+          : '{"curriculumMode":"matrix","intentMode":"thematic_slice",' +
             bookBriefExampleObject +
-            '"chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false,"chapterRole":"opening_thesis","thesisRole":"本章论证职责"},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false}]}',
-        );
+            '"chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false,"chapterRole":"opening_thesis","thesisRole":"确立视角与全书导览"},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"拆解状态机主干"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"剖析工具协议边界"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false,"chapterRole":"closing_synthesis","thesisRole":"收束全书并综合权衡"}]}';
+        lines.push(thematicExample);
       } else {
         lines.push(fullRepoExample);
       }

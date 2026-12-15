@@ -10,6 +10,7 @@ import {
   LLM_GATEWAY_ERROR_CODES,
 } from '@/lib/llm-gateway/service';
 import { normalizeStreamPart } from '@/lib/llm-gateway/stream-normalizer';
+import { buildBreakerKey, CircuitBreaker } from '@/lib/llm-gateway/circuit-breaker';
 import { POST as llmGenerateRoute } from '@/app/api/internal/llm/generate/route';
 import { lookupLlmPurpose, registeredLlmPurposes } from '@/lib/llm-gateway/registry';
 import { PromptRegistry } from '@/lib/prompt-registry';
@@ -1732,6 +1733,120 @@ describe('structured purpose 流式直出（outline 交互路径：活性透传 
     expect(done?.object?.chapters?.[0]?.name).toBe('第 1 章：自愈测试');
   });
 
+  it('🧪 [TC-GATEWAY-STREAM-CASCADE-TRUNCATED-PRESERVES-CHUNKS] Candidate 1 截断后若 Candidate 2 熔断跳过或零输出，不发 reset 且保留 OUTPUT_TRUNCATED', async () => {
+    const breaker = new CircuitBreaker({ failureThreshold: 1, cooldownMs: 60_000 });
+    breaker.recordFailure(
+      buildBreakerKey('qwen', 'qwen3.8-max', 'u1'),
+      Object.assign(new Error('503'), { statusCode: 503 }),
+    );
+    const candidates = [
+      { provider: 'zhipu' as const, modelId: 'glm-5.3-flash' },
+      { provider: 'qwen' as const, modelId: 'qwen3.8-max' },
+    ];
+    const stream = runLlmGatewayStream(
+      {
+        purpose: 'outline_map_v1',
+        variables: { map: 'repo: t', targetLanguage: 'zh-CN', skipMetaCompiler: true },
+        userId: 'u1',
+      },
+      {
+        cascadeCandidates: candidates,
+        circuitBreaker: breaker,
+        streamFn: async () => ({
+          fullStream: (async function* () {
+            yield { type: 'text-delta', textDelta: '{"chapters":[{"name":"第 1 章","files":["a.go"]},{"name":"cut' };
+          })(),
+          finishReason: Promise.resolve('length'),
+          usage: Promise.resolve({ totalTokens: 50 }),
+        }),
+        pingIntervalMs: 0,
+      },
+    );
+
+    const events = await readNdjsonEvents(stream);
+    expect(events.filter((e) => e.type === 'reset')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'chunk')).toHaveLength(1);
+    const errEvent = events.find((e) => e.type === 'error') as unknown as { code?: string };
+    expect(errEvent?.code).toBe('OUTPUT_TRUNCATED');
+  });
+
+  it('🧪 [TC-GATEWAY-STREAM-THINK-AND-BARE-ARRAY] <think> 内花括号不屏蔽截断；合法裸数组与 stop 未闭合 JSON 均按契约处理', async () => {
+    // 1) <think>{draft}</think> followed by truncated JSON must still throw OUTPUT_TRUNCATED
+    const cutStream = runLlmGatewayStream(
+      {
+        purpose: 'outline_map_v1',
+        variables: { map: 'repo: t', targetLanguage: 'zh-CN', skipMetaCompiler: true },
+        userId: 'u1',
+      },
+      {
+        cascadeCandidates: STUB_CASCADE,
+        streamFn: async () => ({
+          fullStream: (async function* () {
+            yield { type: 'text-delta', textDelta: '<think>plan {a:1}</think>{"chapters":[{"name":"ch1","files":["a.go"' };
+          })(),
+          finishReason: Promise.resolve('length'),
+          usage: Promise.resolve({ totalTokens: 20 }),
+        }),
+        pingIntervalMs: 0,
+      },
+    );
+    const cutEvents = await readNdjsonEvents(cutStream);
+    expect((cutEvents.find((e) => e.type === 'error') as unknown as { code?: string })?.code).toBe('OUTPUT_TRUNCATED');
+
+    // 1b) finishReason='other' + rawFinishReason='MAX_TOKENS' triggers OUTPUT_TRUNCATED
+    const rawCutStream = runLlmGatewayStream(
+      {
+        purpose: 'outline_map_v1',
+        variables: { map: 'repo: t', targetLanguage: 'zh-CN', skipMetaCompiler: true },
+        userId: 'u1',
+      },
+      {
+        cascadeCandidates: STUB_CASCADE,
+        streamFn: async () => ({
+          fullStream: (async function* () {
+            yield { type: 'text-delta', textDelta: '{"chapters":[{"name":"ch1","files":["a.go"' };
+          })(),
+          finishReason: Promise.resolve('other'),
+          rawFinishReason: Promise.resolve('MAX_TOKENS'),
+          usage: Promise.resolve({ totalTokens: 20 }),
+        }),
+        pingIntervalMs: 0,
+      },
+    );
+    const rawCutEvents = await readNdjsonEvents(rawCutStream);
+    expect((rawCutEvents.find((e) => e.type === 'error') as unknown as { code?: string })?.code).toBe('OUTPUT_TRUNCATED');
+
+    // 2) Closed bare JSON array is wrapped into { chapters } cleanly by normalizeOutlineMap
+    const arrStream = runLlmGatewayStream(
+      {
+        purpose: 'outline_map_v1',
+        variables: { map: 'repo: t', targetLanguage: 'zh-CN', skipMetaCompiler: true },
+        userId: 'u1',
+      },
+      {
+        cascadeCandidates: STUB_CASCADE,
+        streamFn: async () => ({
+          fullStream: (async function* () {
+            yield {
+              type: 'text-delta',
+              textDelta: '[{"name":"第 1 章","summary":"s1","files":["a.go"]},{"name":"第 2 章","summary":"s2","files":["b.go"]}]',
+            };
+          })(),
+          finishReason: Promise.resolve('stop'),
+          usage: Promise.resolve({ totalTokens: 30 }),
+        }),
+        pingIntervalMs: 0,
+      },
+    );
+    const arrEvents = await readNdjsonEvents(arrStream);
+    const arrDone = arrEvents.find((e) => e.type === 'done') as unknown as {
+      ok?: boolean;
+      object?: { chapters?: Array<{ name?: string }> };
+    };
+    expect(arrDone?.ok).toBe(true);
+    expect(arrDone?.object?.chapters).toHaveLength(2);
+  });
+
 
   it('🧪 [TC-GATEWAY-STREAM-CASCADE-RESET] Candidate 1 流式吐出残缺内容失败后，发送 reset 事件并级联至 Candidate 2 成功完成', async () => {
     let callCount = 0;
@@ -2350,6 +2465,29 @@ describe('自定义视角写课契约：bookBrief 段位置、cheatsheet 排除�
     );
     expect(prompt).not.toContain('PRIMARY LENS ENFORCEMENT');
     expect(prompt).not.toContain('BOOK-LEVEL NARRATIVE CONTRACT');
+
+    const planCheatsheet = String(
+      await lookupLlmPurpose('outline_plan_v1')!.compile({
+        skeleton: 'root/',
+        targetLanguage: 'zh-CN',
+        customPrompt: '整理 API 速查',
+        stylePreset: 'cheatsheet',
+        skipMetaCompiler: true,
+      }),
+    );
+    expect(planCheatsheet).not.toContain('"bookBrief"');
+
+    const planThematic = String(
+      await lookupLlmPurpose('outline_plan_v1')!.compile({
+        skeleton: 'root/',
+        targetLanguage: 'zh-CN',
+        customPrompt: '精读 Agent 架构',
+        skipMetaCompiler: true,
+      }),
+    );
+    expect(planThematic).toContain('"chapterRole":"opening_thesis"');
+    expect(planThematic).toContain('"chapterRole":"core_dissection"');
+    expect(planThematic).toContain('"chapterRole":"closing_synthesis"');
   });
 
   it('自定义视角但大纲未给出 bookBrief：反例指引不再引用不存在的契约段', async () => {

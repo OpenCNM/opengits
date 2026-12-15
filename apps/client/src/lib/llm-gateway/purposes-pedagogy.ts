@@ -112,7 +112,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'interactive',
     temperature: 0.1,
-    maxTokens: 1400,
+    maxTokens: 2500,
     disableThinking: true,
     timeoutMs: 12000,
   },
@@ -427,7 +427,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'batch',
     temperature: 0.0,
-    maxTokens: 1200,
+    maxTokens: 2500,
   },
   book_final_audit: {
     kind: 'text',
@@ -443,7 +443,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'batch',
     temperature: 0.0,
-    maxTokens: 2000,
+    maxTokens: 4000,
   },
   chapter_intro_repair: {
     kind: 'text',
@@ -480,7 +480,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'batch',
     temperature: 0.0,
-    maxTokens: 1500,
+    maxTokens: 3000,
   },
   doc_transcribe_enhance_localize: {
     kind: 'text',
@@ -596,7 +596,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'interactive',
     temperature: 0,
-    maxTokens: 30,
+    maxTokens: 256,
     disableThinking: true,
   },
   relay_transcription: {
@@ -615,6 +615,8 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'batch',
     temperature: 0,
+    maxTokens: 16000,
+    timeoutMs: 120_000,
   },
   doc_enhance: {
     kind: 'text',

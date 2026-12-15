@@ -321,10 +321,15 @@ export function normalizeOutlinePlan(raw: unknown): unknown {
   };
 }
 
+function clipCodePoints(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max).join('') : text;
+}
+
 // Chapter narrative roles are shared by both outline purposes; anything outside the closed enum is dropped so an
 // uncleaned payload never leaks to Zod/Go.
 function normalizeChapterRoles(ch: Record<string, any>): void {
-  const rawRole = typeof ch.chapterRole === 'string' ? ch.chapterRole.trim() : '';
+  const rawRole = typeof ch.chapterRole === 'string' ? ch.chapterRole.trim().toLowerCase() : '';
   if (rawRole === 'opening_thesis' || rawRole === 'core_dissection' || rawRole === 'closing_synthesis') {
     ch.chapterRole = rawRole;
   } else {
@@ -332,7 +337,7 @@ function normalizeChapterRoles(ch: Record<string, any>): void {
   }
   const rawThesisRole = typeof ch.thesisRole === 'string' ? ch.thesisRole.trim() : '';
   if (rawThesisRole) {
-    ch.thesisRole = rawThesisRole.length > 100 ? rawThesisRole.slice(0, 100) : rawThesisRole;
+    ch.thesisRole = clipCodePoints(rawThesisRole, 100);
   } else {
     delete ch.thesisRole;
   }
@@ -347,7 +352,7 @@ const VALID_EVIDENCE_PREFERENCES = new Set([
   'balanced',
 ]);
 
-function normalizeBookBrief(raw: unknown): Record<string, unknown> | undefined {
+export function normalizeBookBrief(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return undefined;
   }
@@ -355,7 +360,7 @@ function normalizeBookBrief(raw: unknown): Record<string, unknown> | undefined {
   const clamp = (val: unknown, max: number): string => {
     if (typeof val !== 'string') return '';
     const t = val.trim();
-    return t.length > max ? t.slice(0, max) : t;
+    return clipCodePoints(t, max);
   };
   const clampArr = (val: unknown, minItems: number, maxItems: number, maxLen: number): string[] => {
     if (!Array.isArray(val)) return [];
@@ -398,6 +403,9 @@ function normalizeBookBrief(raw: unknown): Record<string, unknown> | undefined {
 }
 
 export function normalizeOutlineMap(raw: unknown): unknown {
+  if (Array.isArray(raw)) {
+    raw = { chapters: raw };
+  }
   if (!raw || typeof raw !== 'object') {
     return raw;
   }
