@@ -9,19 +9,8 @@ import (
 
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
+	"github.com/opengits/worker-sidecar/internal/rsg"
 )
-
-func (h *Handler) archiveOnDisk(req TreeOutlineRequest) bool {
-	if h.CacheDir != "" && req.SHA != "" {
-		if c, err := LoadTreeMap(h.CacheDir, req.Owner, req.Repo, req.SHA); err == nil && c.Tree != nil {
-			return true
-		}
-	}
-	if h.statDir == nil {
-		return false
-	}
-	return h.statDir(req.Owner, req.Repo, req.SHA)
-}
 
 // Run background preparation on a detached context so client disconnect does not abort cold-start caching.
 func (h *Handler) launchPrep(req TreeOutlineRequest) {
@@ -38,33 +27,44 @@ func (h *Handler) launchPrep(req TreeOutlineRequest) {
 		if err != nil {
 			return err
 		}
-		if m == nil || m.Tree == nil {
+		if m == nil || m.Tree == nil || m.Tree.FileCount == 0 {
 			return errors.New("repo map build failed (empty archive or extraction failure)")
 		}
-		if h.CacheDir != "" {
+		if h.CacheDir != "" && (req.FileCap <= 0 || req.FileCap >= DefaultMaxFilesInMap) {
 			_, _ = SaveTreeMap(h.CacheDir, req.Owner, req.Repo, req.SHA, NewTreeMapCache(req.SHA, m, TreeMapSourceArchive))
 		}
 		return nil
 	})
 }
 
-func (h *Handler) loadCachedOrBuild(root string, req TreeOutlineRequest, patterns cognitive.Patterns) *RepoMap {
+func (h *Handler) loadCachedOrBuild(root string, req TreeOutlineRequest, patterns cognitive.Patterns) (*RepoMap, error) {
 	if h.CacheDir != "" && req.SHA != "" {
 		// A sampled cache is never served when the archive is at hand: rebuild from it and overwrite the entry.
 		if cache, err := LoadTreeMap(h.CacheDir, req.Owner, req.Repo, req.SHA); err == nil && cache.Tree != nil && !cache.IsSampled() {
 			if m := cache.ToRepoMap(req.Repo); m != nil {
-				return m
+				return m, nil
 			}
 		}
 	}
-	m, err := BuildScopedRepoMap(root, req.Repo, req.Prefix, h.defsFn(), patterns, req.FileCap)
-	if err != nil {
-		return &RepoMap{RepoName: req.Repo}
+	var defs *rsg.LanguageDefinitions
+	if h.defsFn != nil {
+		defs = h.defsFn()
 	}
-	if h.CacheDir != "" && req.SHA != "" && req.Prefix == "" && m.Tree != nil {
+	// When a shared cache is configured and the request uses standard capacity, build the full repo once so
+	// prefix-scoped requests warm the cache and slice in memory via scopeMapToPrefix instead of rebuilding each time.
+	canPersistFull := h.CacheDir != "" && req.SHA != "" && (req.FileCap <= 0 || req.FileCap >= DefaultMaxFilesInMap)
+	buildPrefix := req.Prefix
+	if canPersistFull {
+		buildPrefix = ""
+	}
+	m, err := BuildScopedRepoMap(root, req.Repo, buildPrefix, defs, patterns, req.FileCap)
+	if err != nil {
+		return nil, err
+	}
+	if canPersistFull && m.Tree != nil && m.Tree.FileCount > 0 {
 		_, _ = SaveTreeMap(h.CacheDir, req.Owner, req.Repo, req.SHA, NewTreeMapCache(req.SHA, m, TreeMapSourceArchive))
 	}
-	return m
+	return m, nil
 }
 
 func filterRepoMapMetadata(m *RepoMap, keepFile func(string) bool, keepPrefix func(string) bool) {
@@ -111,7 +111,7 @@ func filterRepoMapMetadata(m *RepoMap, keepFile func(string) bool, keepPrefix fu
 
 func scopeMapToPrefix(m *RepoMap, prefix string) *RepoMap {
 	prefix = strings.Trim(filepath.ToSlash(prefix), "/ ")
-	if prefix == "" || m == nil {
+	if prefix == "" || m == nil || (m.Tree == nil && len(m.Files) == 0) {
 		return m
 	}
 	scopedName := m.RepoName + "/" + prefix

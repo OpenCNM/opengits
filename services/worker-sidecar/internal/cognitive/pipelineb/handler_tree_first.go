@@ -157,8 +157,10 @@ func (h *Handler) tryFullAstMap(
 	defs *rsg.LanguageDefinitions, patterns cognitive.Patterns, cb ProgressCallback,
 ) (*RepoMap, *SamplingStats, error) {
 	paths := make([]string, 0, len(contentEntries))
+	oversizeSkipped := false
 	for _, e := range contentEntries {
 		if e.Size > fullAstPrefilterMaxBytes {
+			oversizeSkipped = true
 			continue
 		}
 		paths = append(paths, strings.TrimPrefix(filepath.ToSlash(e.Path), "/"))
@@ -190,7 +192,7 @@ func (h *Handler) tryFullAstMap(
 	}
 
 	strategy := SamplingStrategyFullAst
-	if truncated {
+	if truncated || oversizeSkipped {
 		strategy = SamplingStrategyPartialAst
 	}
 	ratio := 1.0

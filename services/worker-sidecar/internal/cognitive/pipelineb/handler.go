@@ -445,7 +445,8 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 	if h.CacheDir != "" && req.SHA != "" {
 		if cache, err := LoadTreeMap(h.CacheDir, req.Owner, req.Repo, req.SHA); err == nil && cache.Tree != nil {
 			candidate := cache.ToRepoMap(req.Repo)
-			if candidate != nil && cache.IsSampled() && h.statDir != nil && h.statDir(req.Owner, req.Repo, req.SHA) {
+			hasLocalSource := req.RepoDir != "" || (h.statDir != nil && h.statDir(req.Owner, req.Repo, req.SHA))
+			if candidate != nil && cache.IsSampled() && hasLocalSource {
 				log.Printf("[pipelineb] bypassing sampled treemap cache for %s/%s@%s: local archive available for full AST", req.Owner, req.Repo, req.SHA)
 			} else {
 				m = candidate
@@ -465,7 +466,12 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 			sendError(http.StatusBadGateway, "repo dir unavailable: "+err.Error())
 			return
 		}
-		m = h.loadCachedOrBuild(req.RepoDir, req, patterns)
+		var buildErr error
+		m, buildErr = h.loadCachedOrBuild(req.RepoDir, req, patterns)
+		if buildErr != nil {
+			sendError(http.StatusBadGateway, "repo map build failed: "+buildErr.Error())
+			return
+		}
 		if cb != nil && m != nil && m.Tree != nil {
 			cb(ProgressStep{
 				Stage:  "tree",
@@ -489,7 +495,12 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 			sendError(http.StatusBadGateway, "repo dir unavailable: "+err.Error())
 			return
 		}
-		m = h.loadCachedOrBuild(dir, req, patterns)
+		var buildErr error
+		m, buildErr = h.loadCachedOrBuild(dir, req, patterns)
+		if buildErr != nil {
+			sendError(http.StatusBadGateway, "repo map build failed: "+buildErr.Error())
+			return
+		}
 		if cb != nil && m != nil && m.Tree != nil {
 			cb(ProgressStep{
 				Stage:  "tree",
@@ -552,7 +563,12 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 				sendError(http.StatusBadGateway, "archive ensure failed: "+err.Error())
 				return
 			}
-			m = h.loadCachedOrBuild(dir, req, patterns)
+			var buildErr error
+			m, buildErr = h.loadCachedOrBuild(dir, req, patterns)
+			if buildErr != nil {
+				sendError(http.StatusBadGateway, "repo map build failed: "+buildErr.Error())
+				return
+			}
 		}
 	} else if m == nil && req.RepoDir == "" {
 		if h.ensureDir == nil {
@@ -564,7 +580,12 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 			sendError(http.StatusBadGateway, "archive ensure failed: "+err.Error())
 			return
 		}
-		m = h.loadCachedOrBuild(dir, req, patterns)
+		var buildErr error
+		m, buildErr = h.loadCachedOrBuild(dir, req, patterns)
+		if buildErr != nil {
+			sendError(http.StatusBadGateway, "repo map build failed: "+buildErr.Error())
+			return
+		}
 	}
 
 	m = scopeMapToPrefix(m, req.Prefix)

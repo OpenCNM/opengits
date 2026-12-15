@@ -2,6 +2,7 @@ package pipelineb
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,6 +150,12 @@ func TreeMapPathFor(storeDir, owner, repo, sha string) (string, error) {
 }
 
 func SaveTreeMap(storeDir, owner, repo, sha string, cache *TreeMapCache) (string, error) {
+	if cache == nil || cache.Tree == nil || cache.Tree.FileCount == 0 {
+		return "", errors.New("refusing to persist empty treemap cache")
+	}
+	if cache.IsSampled() {
+		return "", errors.New("refusing to persist sampled or unknown-source treemap cache")
+	}
 	cache.Version = TreeMapCacheVersion
 	file, err := TreeMapPathFor(storeDir, owner, repo, sha)
 	if err != nil {
