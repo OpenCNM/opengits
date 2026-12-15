@@ -21,6 +21,8 @@ export interface OutlineChapter {
   summary: string;
   files: Array<{ path: string; shortTitle: string; anchor?: string; companionFiles?: string[] }>;
   partTitle?: string;
+  chapterRole?: string;
+  thesisRole?: string;
 }
 
 export interface MacroTopologyNode {

@@ -564,18 +564,16 @@ export function ImportWorkbench() {
         }));
       }
 
-      if (data.courseTree || data.macroTopology || data.bookBrief) {
-        useImportWizardStore.setState((s) => ({
-          scoutData: s.scoutData ? {
-            ...s.scoutData,
-            courseTree: data.courseTree ?? (s.scoutData as any)?.courseTree,
-            macroTopology: data.macroTopology ?? (s.scoutData as any)?.macroTopology,
-            // A fresh outline owns the brief: absent means the new angle produced none, so a previous angle's
-            // brief must not survive into the next ingest.
-            bookBrief: data.bookBrief,
-          } : s.scoutData,
-        }));
-      }
+      useImportWizardStore.setState((s) => ({
+        scoutData: s.scoutData ? {
+          ...s.scoutData,
+          courseTree: data.courseTree ?? (s.scoutData as any)?.courseTree,
+          macroTopology: data.macroTopology ?? (s.scoutData as any)?.macroTopology,
+          // A fresh outline owns the brief: absent means the new angle produced none, so a previous angle's
+          // brief must not survive into the next ingest.
+          bookBrief: data.bookBrief,
+        } : s.scoutData,
+      }));
 
       let chaptersToSet = data.chapters ?? [];
       if (data.depth === 2 && data.courseTree) {

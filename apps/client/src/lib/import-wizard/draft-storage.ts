@@ -23,6 +23,7 @@ export interface WorkbenchDraftData {
   customPrompt?: string;
   transcriptionPreset?: string;
   targetLanguage?: string;
+  bookBrief?: unknown;
 }
 
 export const WORKBENCH_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -36,6 +37,7 @@ export function saveWorkbenchDraft(
     customPrompt?: string;
     transcriptionPreset?: string;
     targetLanguage?: string;
+    bookBrief?: unknown;
   }
 ): boolean {
   if (!owner || !repo || !Array.isArray(data.customOutline) || data.customOutline.length === 0) {
@@ -52,6 +54,7 @@ export function saveWorkbenchDraft(
     customPrompt: data.customPrompt,
     transcriptionPreset: data.transcriptionPreset,
     targetLanguage: data.targetLanguage,
+    ...(data.bookBrief !== undefined ? { bookBrief: data.bookBrief } : {}),
   };
 
   return safeSetJSON(key, payload);

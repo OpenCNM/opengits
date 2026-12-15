@@ -14,6 +14,7 @@ import { ApiError } from '@/lib/api/server/api-error';
 import { assert } from '@/lib/api/server/api-guards';
 import { isEmergencyReadOnly } from '@/lib/gateway/policy';
 import { bookNarrativeBriefSchema } from '@/lib/llm-gateway/purposes-outline';
+import { normalizeBookBrief } from '@/lib/llm-gateway/normalizers';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,13 +77,16 @@ export const POST = defineRoute({
       parsedMacroTopology.ok ? undefined : parsedMacroTopology.detail
     );
     const validatedMacroTopology = parsedMacroTopology.data;
-    // A malformed brief is optional narrative metadata: strip it rather than fail the whole import. The sidecar then
-    // writes no bookBrief and chapters fall back to their plain pedagogy.
-    const parsedBookBrief =
-      bookBrief && typeof bookBrief === 'object' && !Array.isArray(bookBrief)
-        ? bookNarrativeBriefSchema.safeParse(bookBrief)
-        : undefined;
+    // Normalize then validate optional bookBrief; strip invalid payloads with telemetry rather than failing the import.
+    const hasRawBookBrief = bookBrief !== undefined && bookBrief !== null;
+    const normalizedBookBrief = hasRawBookBrief ? normalizeBookBrief(bookBrief) : undefined;
+    const parsedBookBrief = normalizedBookBrief
+      ? bookNarrativeBriefSchema.safeParse(normalizedBookBrief)
+      : undefined;
     const validatedBookBrief = parsedBookBrief?.success ? parsedBookBrief.data : undefined;
+    if (hasRawBookBrief && !validatedBookBrief) {
+      console.warn('[ingest] Stripped invalid bookBrief payload on ingest');
+    }
     const publishRequested = body.isPublic === true;
     // Force private on ingest so publication cannot bypass License Gate and security review.
     const isPublic = false;
@@ -237,8 +241,11 @@ export const POST = defineRoute({
       (typeof body.model === 'string' && body.model.trim()) ||
       activeModelId;
 
+    const sanitizedProfileBase = profileObj ? { ...profileObj } : {};
+    // Prevent stale or unvalidated profile.bookBrief from bypassing top-level bookBrief validation in Go profile_filter.
+    delete sanitizedProfileBase.bookBrief;
     const mergedProfile = {
-      ...(profileObj ?? {}),
+      ...sanitizedProfileBase,
       ...(probedDescription && !profileObj?.description
         ? { description: probedDescription }
         : {}),
@@ -246,6 +253,25 @@ export const POST = defineRoute({
       ...(resolvedFocusSummary ? { focusSummary: resolvedFocusSummary } : {}),
       ...(resolvedIntentMode ? { intentMode: resolvedIntentMode } : {}),
     };
+    const sanitizedDraftOutline =
+      draftOutline && typeof draftOutline === 'object' && !Array.isArray(draftOutline)
+        ? (() => {
+            const copy = { ...(draftOutline as Record<string, unknown>) };
+            if (copy.bookBrief !== undefined) {
+              const normDraftBrief = normalizeBookBrief(copy.bookBrief);
+              const parsedDraftBrief = normDraftBrief ? bookNarrativeBriefSchema.safeParse(normDraftBrief) : undefined;
+              if (parsedDraftBrief?.success) {
+                copy.bookBrief = parsedDraftBrief.data;
+              } else {
+                delete copy.bookBrief;
+              }
+            }
+            return copy;
+          })()
+        : draftOutline;
+    if (hasRawBookBrief && !validatedBookBrief) {
+      degradations.push('bookBrief');
+    }
 
     const { jobId, deduped } = await createImportJob(
       {
@@ -289,7 +315,7 @@ export const POST = defineRoute({
           ...(validatedBookBrief ? { bookBrief: validatedBookBrief } : {}),
           versions,
           gitSha: currentSha ?? undefined,
-          draftOutline,
+          draftOutline: sanitizedDraftOutline,
         },
         },
       }
