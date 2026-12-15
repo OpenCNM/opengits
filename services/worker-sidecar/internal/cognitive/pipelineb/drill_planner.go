@@ -658,10 +658,16 @@ func parsePlan(raw string) (*planResponse, error) {
 	if len(p.Chapters) == 0 {
 		return nil, errors.New("zero plan chapters")
 	}
-	for _, c := range p.Chapters {
+	for i := range p.Chapters {
+		c := &p.Chapters[i]
 		if strings.TrimSpace(c.Name) == "" || (len(c.TargetPaths) == 0 && len(c.FocusFiles) == 0) {
 			return nil, errors.New("invalid plan chapter (empty name, targets and focusFiles)")
 		}
+		c.ChapterRole = cognitive.NormalizeChapterRole(c.ChapterRole)
+		c.ThesisRole = cognitive.ClipThesisRole(c.ThesisRole)
+	}
+	if p.BookBrief != nil && strings.TrimSpace(p.BookBrief.MacroThesis) == "" && strings.TrimSpace(p.BookBrief.ArchitectPersona) == "" {
+		p.BookBrief = nil
 	}
 	return &p, nil
 }

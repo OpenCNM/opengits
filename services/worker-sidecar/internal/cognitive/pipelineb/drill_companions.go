@@ -50,29 +50,39 @@ const (
 )
 
 var headerExts = map[string]bool{
-	".h": true, ".hpp": true, ".hh": true, ".hxx": true, ".d.ts": true,
+	".h": true, ".hpp": true, ".hh": true, ".hxx": true,
+	".d.ts": true, ".d.mts": true, ".d.cts": true,
 }
 
 func splitExtAndStem(filePath string) (dir, stem, ext string) {
 	dir = path.Dir(filePath)
 	base := path.Base(filePath)
 	lower := strings.ToLower(base)
-	if strings.HasSuffix(lower, ".d.ts") {
-		return dir, strings.ToLower(base[:len(base)-len(".d.ts")]), ".d.ts"
+	for _, declExt := range []string{".d.ts", ".d.mts", ".d.cts"} {
+		if strings.HasSuffix(lower, declExt) {
+			return dir, strings.ToLower(base[:len(base)-len(declExt)]), declExt
+		}
 	}
 	e := strings.ToLower(path.Ext(base))
 	return dir, strings.ToLower(strings.TrimSuffix(base, path.Ext(base))), e
 }
 
-// languageFamily groups the extensions whose header and implementation may form a conjugate pair.
 func languageFamily(ext string) string {
 	switch ext {
 	case ".h", ".hpp", ".hh", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm":
 		return "c"
-	case ".d.ts", ".ts", ".tsx", ".js":
+	case ".d.ts", ".d.mts", ".d.cts", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
 		return "ts"
 	}
 	return ""
+}
+
+func isCppOnlyHeaderExt(ext string) bool {
+	return ext == ".hpp" || ext == ".hh" || ext == ".hxx"
+}
+
+func isPureCOrObjCImplExt(ext string) bool {
+	return ext == ".c" || ext == ".m"
 }
 
 func sameStemHeaderImpl(p1, p2 string) bool {
@@ -82,7 +92,13 @@ func sameStemHeaderImpl(p1, p2 string) bool {
 	_, s1, e1 := splitExtAndStem(p1)
 	_, s2, e2 := splitExtAndStem(p2)
 	family := languageFamily(e1)
-	return s1 != "" && s1 == s2 && family != "" && family == languageFamily(e2) && headerExts[e1] != headerExts[e2]
+	if s1 == "" || s1 != s2 || family == "" || family != languageFamily(e2) || headerExts[e1] == headerExts[e2] {
+		return false
+	}
+	if (isCppOnlyHeaderExt(e1) && isPureCOrObjCImplExt(e2)) || (isCppOnlyHeaderExt(e2) && isPureCOrObjCImplExt(e1)) {
+		return false
+	}
+	return true
 }
 
 // conjugateHeaderImplPair detects same-directory interface/implementation pairs (e.g. src/sds.c <-> src/sds.h).
@@ -143,10 +159,9 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 		return
 	}
 
-	// Companions are mounted in iteration order, so the order decides which candidates consume the per-file budget
-	// first: thematic slices follow causal centrality (Hotness), the full tour follows implementation weight (LOC).
+	// Rank candidates by causal centrality (Hotness) then implementation weight (LOC) uniformly across modes.
 	sort.Slice(unselected, func(i, j int) bool {
-		if thematic && unselected[i].Hotness != unselected[j].Hotness {
+		if unselected[i].Hotness != unselected[j].Hotness {
 			return unselected[i].Hotness > unselected[j].Hotness
 		}
 		if unselected[i].LOC != unselected[j].LOC {
@@ -216,7 +231,7 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 				if len(pFile.CompanionFiles) >= maxCompanions {
 					continue
 				}
-				if thematic && isVendoredPath(u.Path) && !isVendoredPath(pFile.Path) {
+				if isVendoredPath(u.Path) && !isVendoredPath(pFile.Path) {
 					continue
 				}
 				if conjugateHeaderImplPair(u.Path, pFile.Path) {
@@ -230,7 +245,10 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 			}
 		}
 	}
-	for pass := 0; pass < passLimit; pass++ {
+	// Pass 0 mounts by declared relation strength (conjugate > outbound import > AST edge) so low-Hotness headers
+	// (e.g. include/foo.h with Hotness 0) are never crowded out by weaker high-Hotness edges.
+	pass0Tiers := []int{conjugatePairCompanionPriority, importEdgeCompanionPriority, astEdgeCompanionPriority}
+	for _, targetPrio := range pass0Tiers {
 		for _, u := range unselected {
 			if mounted[u.Path] {
 				continue
@@ -247,42 +265,77 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 					if len(pFile.CompanionFiles) >= maxCompanions {
 						continue
 					}
-					if thematic && isVendoredPath(u.Path) && !isVendoredPath(pFile.Path) {
+					if isVendoredPath(u.Path) && !isVendoredPath(pFile.Path) {
+						continue
+					}
+					var prio int
+					if thematic {
+						prio = thematicOutboundPriority(u, pFile.Path, primaryImports[pFile.Path], callAdj, basenameCount)
+					} else {
+						prio = explicitPairPriority(u.Path, u.Imports, primaryImports[pFile.Path], pFile.Path, basenameCount)
+						if prio == 0 && hasAstEdge(u, pFile.Path, primaryImports[pFile.Path], callAdj, basenameCount) {
+							prio = astEdgeCompanionPriority
+						}
+					}
+					if prio != targetPrio {
 						continue
 					}
 					depth := commonDirDepth(u.Path, pFile.Path)
 					uSub, pSub := subsystemIndexOf(u.Path), subsystemIndexOf(pFile.Path)
-					score := -1
-					if pass == 0 {
-						var prio int
-						if thematic {
-							prio = thematicOutboundPriority(u, pFile.Path, primaryImports[pFile.Path], callAdj, basenameCount)
-						} else {
-							prio = explicitPairPriority(u.Path, u.Imports, primaryImports[pFile.Path], pFile.Path, basenameCount)
-							if prio == 0 && hasAstEdge(u, pFile.Path, primaryImports[pFile.Path], callAdj, basenameCount) {
-								prio = astEdgeCompanionPriority
-							}
-						}
-						if prio == 0 {
-							continue
-						}
-						// A conjugate or outbound import is a declared fact about the primary file and outranks directory
-						// and subsystem locality: an include/ <-> src/ split must not hide a primary's own header.
-						if prio < importEdgeCompanionPriority && (depth <= 0 || uSub < 0 || uSub != pSub) {
-							continue
-						}
-						score = prio + depth*100 - len(pFile.CompanionFiles)
-					} else {
-						if subsystemExists {
-							if uSub != pSub {
-								continue
-							}
-							if uSub < 0 && commonDirDepth(u.Path, pFile.Path) < 2 {
-								continue
-							}
-						}
-						score = depth*100 - len(pFile.CompanionFiles)
+					// A declared conjugate or file-level outbound import outranks directory and subsystem locality:
+					// an include/ <-> src/ split must not hide a primary's own header.
+					if prio < importEdgeCompanionPriority && (depth <= 0 || uSub < 0 || uSub != pSub) {
+						continue
 					}
+					score := prio + depth*100 - len(pFile.CompanionFiles)
+					if score > bestScore {
+						bestScore = score
+						bestChIdx = chIdx
+						bestFileIdx = fIdx
+					}
+				}
+			}
+
+			if bestChIdx >= 0 && bestFileIdx >= 0 {
+				chapters[bestChIdx].Files[bestFileIdx].CompanionFiles = append(
+					chapters[bestChIdx].Files[bestFileIdx].CompanionFiles,
+					u.Path,
+				)
+				mounted[u.Path] = true
+			}
+		}
+	}
+	if passLimit > 1 {
+		for _, u := range unselected {
+			if mounted[u.Path] {
+				continue
+			}
+			bestChIdx, bestFileIdx := -1, -1
+			bestScore := -1
+
+			for chIdx := range chapters {
+				for fIdx := range chapters[chIdx].Files {
+					pFile := &chapters[chIdx].Files[fIdx]
+					if len(pFile.CompanionFiles) >= maxCompanions {
+						continue
+					}
+					if isVendoredPath(u.Path) && !isVendoredPath(pFile.Path) {
+						continue
+					}
+					depth := commonDirDepth(u.Path, pFile.Path)
+					if depth <= 0 {
+						continue
+					}
+					uSub, pSub := subsystemIndexOf(u.Path), subsystemIndexOf(pFile.Path)
+					if subsystemExists {
+						if uSub != pSub {
+							continue
+						}
+						if uSub < 0 && depth < 2 {
+							continue
+						}
+					}
+					score := depth*100 - len(pFile.CompanionFiles)
 					if score > bestScore {
 						bestScore = score
 						bestChIdx = chIdx
@@ -311,16 +364,17 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 	}
 }
 
-// explicitPairPriority reports the strongest declared relation between a candidate and a primary file: a header/impl
-// conjugate (co-located, or split across trees such as include/ <-> src/ and proven by an include/import edge in
-// either direction) ranks above a plain outbound import; 0 means no declared relation.
+// explicitPairPriority reports the strongest declared file-level relation between a candidate and a primary file:
+// a header/impl conjugate (co-located, or split across trees such as include/ <-> src/ and proven by an include/import
+// edge in either direction) ranks above a plain outbound import; bare package-directory fallbacks never qualify to
+// bypass locality gates.
 func explicitPairPriority(uPath string, uImports, pImports []string, pPath string, basenameCount map[string]int) int {
 	if conjugateHeaderImplPair(uPath, pPath) {
 		return conjugatePairCompanionPriority
 	}
 	outbound := false
 	for _, imp := range pImports {
-		if importMatchesFile(imp, pPath, uPath, basenameCount) {
+		if classifyImportMatch(imp, pPath, uPath, basenameCount) == importMatchDeclaredFile {
 			outbound = true
 			break
 		}
@@ -336,7 +390,7 @@ func explicitPairPriority(uPath string, uImports, pImports []string, pPath strin
 		return conjugatePairCompanionPriority
 	}
 	for _, imp := range uImports {
-		if importMatchesFile(imp, uPath, pPath, basenameCount) {
+		if classifyImportMatch(imp, uPath, pPath, basenameCount) == importMatchDeclaredFile {
 			return conjugatePairCompanionPriority
 		}
 	}
@@ -372,42 +426,156 @@ func hasAstEdge(u FileMap, pPath string, pImports []string, callAdj map[string]m
 	return false
 }
 
-// importMatchesFile reports whether the specifier `imp`, written in `importerPath`, resolves to `filePath`. A
-// path-qualified specifier resolves by path suffix. A bare specifier that carries an extension resolves by basename
-// only when the file is co-located with the importer or the basename is unique in the tree (basenameCount), so a
-// common header such as config.h never drags in an unrelated namesake. A bare extension-less specifier falls back to
-// a non-generic package directory segment.
+type importMatchKind int
+
+const (
+	importMatchNone importMatchKind = iota
+	// importMatchPackageDir matches a bare non-generic package segment (kept inside locality gates).
+	importMatchPackageDir
+	// importMatchDeclaredFile matches a resolved relative path, path-qualified file/module, or co-located/unique basename.
+	importMatchDeclaredFile
+)
+
+// importMatchesFile reports whether the specifier `imp`, written in `importerPath`, resolves to `filePath`.
 func importMatchesFile(imp, importerPath, filePath string, basenameCount map[string]int) bool {
-	imp = strings.Trim(strings.TrimSpace(imp), "\"'<>")
-	imp = strings.TrimPrefix(imp, "./")
-	for strings.HasPrefix(imp, "../") {
-		imp = strings.TrimPrefix(imp, "../")
+	return classifyImportMatch(imp, importerPath, filePath, basenameCount) != importMatchNone
+}
+
+func classifyImportMatch(rawImp, importerPath, filePath string, basenameCount map[string]int) importMatchKind {
+	trimmed := strings.TrimSpace(rawImp)
+	// System angle-bracket headers (<time.h>, <stdio.h>) belong to the toolchain, never repo-local files.
+	if strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">") {
+		return importMatchNone
 	}
-	if imp == "" {
-		return false
+	imp := strings.Trim(trimmed, "\"'")
+	if imp == "" || filePath == "" {
+		return importMatchNone
 	}
-	cleanTarget := strings.TrimPrefix(filePath, "/")
+
+	cleanTarget := strings.TrimPrefix(path.Clean(filePath), "/")
 	lowerTarget := strings.ToLower(cleanTarget)
-	if path.Base(imp) != imp {
-		return strings.EqualFold(cleanTarget, imp) || strings.HasSuffix(lowerTarget, "/"+strings.ToLower(imp))
+	targetDir := path.Dir(cleanTarget)
+	if targetDir == "." {
+		targetDir = ""
 	}
-	if path.Ext(imp) == "" &&
-		(strings.EqualFold(cleanTarget, imp) || strings.HasSuffix(lowerTarget, "/"+strings.ToLower(imp))) {
-		return true
+	lowerTargetDir := strings.ToLower(targetDir)
+	targetNoExt := strings.TrimSuffix(cleanTarget, path.Ext(cleanTarget))
+	lowerTargetNoExt := strings.ToLower(targetNoExt)
+
+	cleanImporter := strings.TrimPrefix(path.Clean(importerPath), "/")
+	importerDir := path.Dir(cleanImporter)
+	if importerDir == "." {
+		importerDir = ""
 	}
-	if strings.EqualFold(path.Base(cleanTarget), imp) {
-		return path.Dir(importerPath) == path.Dir(cleanTarget) || basenameCount[strings.ToLower(imp)] == 1
+
+	// Relative specifiers resolve strictly against the importer's directory so ../common/util.h in pkgA
+	// never aliases pkgB/common/util.h.
+	if strings.HasPrefix(imp, "./") || strings.HasPrefix(imp, "../") {
+		resolved := strings.TrimPrefix(path.Clean(path.Join(importerDir, imp)), "/")
+		if resolved == "" || resolved == "." || strings.HasPrefix(resolved, "../") {
+			return importMatchNone
+		}
+		lowerResolved := strings.ToLower(resolved)
+		if strings.EqualFold(cleanTarget, resolved) || (path.Ext(resolved) == "" && strings.EqualFold(targetNoExt, resolved)) {
+			return importMatchDeclaredFile
+		}
+		if path.Ext(resolved) == "" &&
+			(strings.HasPrefix(lowerTarget, lowerResolved+"/index.") ||
+				strings.EqualFold(cleanTarget, resolved+"/__init__.py") ||
+				strings.EqualFold(cleanTarget, resolved+"/mod.rs") ||
+				strings.EqualFold(targetDir, resolved)) {
+			return importMatchDeclaredFile
+		}
+		return importMatchNone
 	}
-	if path.Ext(imp) != "" {
-		return false
+
+	// Alias and namespace prefixes (@/lib/auth, ~/utils, crate::foo::bar).
+	mod := strings.TrimPrefix(strings.TrimPrefix(strings.ReplaceAll(imp, "::", "/"), "@/"), "~/")
+	mod = strings.Trim(mod, "/")
+	if mod == "" {
+		return importMatchNone
 	}
-	if _, generic := genericImportDirSegments[imp]; generic {
-		return false
+	lowerMod := strings.ToLower(mod)
+
+	// Path-qualified specifier (Go packages, nested TS/alias barrels, C/C++ subdir headers).
+	if strings.Contains(mod, "/") {
+		if strings.EqualFold(cleanTarget, mod) || strings.HasSuffix(lowerTarget, "/"+lowerMod) {
+			return importMatchDeclaredFile
+		}
+		if path.Ext(mod) == "" {
+			if strings.EqualFold(targetNoExt, mod) || strings.HasSuffix(lowerTargetNoExt, "/"+lowerMod) {
+				return importMatchDeclaredFile
+			}
+			if lowerTargetDir != "" && (lowerTargetDir == lowerMod ||
+				strings.HasSuffix(lowerTargetDir, "/"+lowerMod) ||
+				strings.HasSuffix(lowerMod, "/"+lowerTargetDir)) {
+				return importMatchDeclaredFile
+			}
+			// Monorepo Go import (e.g. github.com/org/repo/internal/cognitive vs services/sidecar/internal/cognitive/types.go).
+			modSegs := strings.Split(lowerMod, "/")
+			dirSegs := strings.Split(lowerTargetDir, "/")
+			if len(modSegs) >= 2 && len(dirSegs) >= 2 &&
+				modSegs[len(modSegs)-1] == dirSegs[len(dirSegs)-1] &&
+				modSegs[len(modSegs)-2] == dirSegs[len(dirSegs)-2] {
+				return importMatchDeclaredFile
+			}
+			if last := path.Base(lowerMod); last != "" {
+				if _, generic := genericImportDirSegments[last]; !generic && lowerTargetDir != "" {
+					for _, seg := range dirSegs {
+						if seg == last {
+							return importMatchPackageDir
+						}
+					}
+				}
+			}
+		}
+		return importMatchNone
 	}
-	for _, seg := range strings.Split(path.Dir(filePath), "/") {
-		if seg != "" && seg == imp {
-			return true
+
+	// Bare basename match: co-located with importer or unique across the repo tree.
+	if strings.EqualFold(path.Base(cleanTarget), mod) {
+		if importerDir == targetDir || basenameCount[lowerMod] == 1 {
+			return importMatchDeclaredFile
+		}
+		return importMatchNone
+	}
+
+	// Dotted module specifier (e.g. Python app.models.user -> app/models/user.py or app/models/user/__init__.py).
+	if strings.Contains(mod, ".") && path.Ext(cleanTarget) != "" {
+		dottedSlash := strings.ToLower(strings.ReplaceAll(mod, ".", "/"))
+		if lowerTargetNoExt == dottedSlash || strings.HasSuffix(lowerTargetNoExt, "/"+dottedSlash) ||
+			lowerTargetDir == dottedSlash || strings.HasSuffix(lowerTargetDir, "/"+dottedSlash) {
+			return importMatchDeclaredFile
 		}
 	}
-	return false
+
+	if path.Ext(mod) != "" {
+		return importMatchNone
+	}
+	if _, generic := genericImportDirSegments[lowerMod]; generic {
+		return importMatchNone
+	}
+	for _, seg := range strings.Split(lowerTargetDir, "/") {
+		if seg != "" && seg == lowerMod {
+			return importMatchPackageDir
+		}
+	}
+	return importMatchNone
+}
+
+func buildRepoBasenameCount(m *RepoMap, fallback []FileMap) map[string]int {
+	var leaves []FileMap
+	switch {
+	case m != nil && m.Tree != nil:
+		leaves = m.Tree.LeafFiles()
+	case m != nil && len(m.Files) > 0:
+		leaves = m.Files
+	default:
+		leaves = fallback
+	}
+	counts := make(map[string]int, len(leaves))
+	for _, lf := range leaves {
+		counts[strings.ToLower(path.Base(lf.Path))]++
+	}
+	return counts
 }

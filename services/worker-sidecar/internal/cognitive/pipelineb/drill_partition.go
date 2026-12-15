@@ -410,7 +410,7 @@ func partitionSubtreeWithModel(
 	if m != nil {
 		callEdges = m.CallEdges
 	}
-	return partitionSubtreeForChapters(sortedLeaves, claims, chunkSize, callEdges...)
+	return partitionSubtreeForChaptersWithBasenames(sortedLeaves, claims, chunkSize, callEdges, buildRepoBasenameCount(m, sortedLeaves))
 }
 
 func mapSubtreeClaimsWithModel(
@@ -547,12 +547,19 @@ func mapSubtreeClaimsWithModel(
 	return out
 }
 
-func buildSubtreeCallNeighbors(pool []FileMap, callEdges []ASTCallEdge) map[string]map[string]bool {
+func buildSubtreeCallNeighbors(pool []FileMap, callEdges []ASTCallEdge, repoBasenameCount ...map[string]int) map[string]map[string]bool {
 	inPool := make(map[string]bool, len(pool))
-	basenameCount := make(map[string]int, len(pool))
+	var basenameCount map[string]int
+	if len(repoBasenameCount) > 0 && repoBasenameCount[0] != nil {
+		basenameCount = repoBasenameCount[0]
+	} else {
+		basenameCount = make(map[string]int, len(pool))
+		for _, f := range pool {
+			basenameCount[strings.ToLower(path.Base(f.Path))]++
+		}
+	}
 	for _, f := range pool {
 		inPool[f.Path] = true
-		basenameCount[strings.ToLower(path.Base(f.Path))]++
 	}
 	adj := make(map[string]map[string]bool, len(pool))
 	addEdge := func(a, b string) {
@@ -647,6 +654,10 @@ func fileCohesionWithBucket(
 // partitionSubtreeForChapters partitions a subtree claimed by multiple chapters using language-agnostic
 // token overlap, directory clustering, and AST call/symbol cohesion rather than ASCII-only score slicing.
 func partitionSubtreeForChapters(sortedLeaves []FileMap, claims []PlanChapter, chunkSize int, callEdges ...ASTCallEdge) []cognitive.OutlineChapter {
+	return partitionSubtreeForChaptersWithBasenames(sortedLeaves, claims, chunkSize, callEdges, nil)
+}
+
+func partitionSubtreeForChaptersWithBasenames(sortedLeaves []FileMap, claims []PlanChapter, chunkSize int, callEdges []ASTCallEdge, repoBasenameCount map[string]int) []cognitive.OutlineChapter {
 	k := len(claims)
 	if k <= 1 || len(sortedLeaves) == 0 {
 		return chunkFilesIntoOutlineChapters(sortedLeaves, chunkSize)
@@ -670,7 +681,7 @@ func partitionSubtreeForChapters(sortedLeaves []FileMap, claims []PlanChapter, c
 		tokensByClaim[i] = extractUnicodeChapterTokens(ch)
 	}
 
-	callNeighbors := buildSubtreeCallNeighbors(primaryPool, callEdges)
+	callNeighbors := buildSubtreeCallNeighbors(primaryPool, callEdges, repoBasenameCount)
 	poolSymSets := make([]map[string]bool, len(primaryPool))
 	for i, f := range primaryPool {
 		poolSymSets[i] = fileSymbolTokenSet(f)

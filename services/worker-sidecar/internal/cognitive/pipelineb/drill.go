@@ -97,6 +97,8 @@ type PipelineDiagnostics struct {
 	NeedRollupQuota           int    `json:"needRollupQuota,omitempty"`
 	NeedRollupDepth           int    `json:"needRollupDepth,omitempty"`
 	IntentMode                string `json:"intentMode,omitempty"`
+	TruncatedSalvaged         bool   `json:"truncatedSalvaged,omitempty"`
+	ContinuationFailed        bool   `json:"continuationFailed,omitempty"`
 }
 
 const drillChapterFileCap = 8
@@ -226,7 +228,7 @@ func runDrillLevel(
 				if err != nil {
 					return nil, fmt.Errorf("single mode run: %w", err)
 				}
-				AttachSubtreeCompanionsWithMap(res.Chapters, root, m, subsystems, thematic)
+				AttachSubtreeCompanionsWithMap(res.Chapters, m.Tree, m, subsystems, thematic)
 				// The returned chapters come from outline_map_v1, so its own brief is the one consistent with them.
 				brief := res.BookBrief
 				if brief == nil {
@@ -512,7 +514,7 @@ func runDrillLevel(
 	chapters = san.Sanitized
 	droppedPaths := san.DroppedPaths
 
-	AttachSubtreeCompanionsWithMap(chapters, root, m, subsystems, thematic)
+	AttachSubtreeCompanionsWithMap(chapters, m.Tree, m, subsystems, thematic)
 
 	observabilityCustomPrompt := ""
 	if ca, ok := model.(teachingContextAware); ok {

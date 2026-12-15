@@ -59,6 +59,32 @@ func TestImportMatchesFile(t *testing.T) {
 			name: "different stem never matches",
 			imp:  "sds.h", importer: "src/sds.c", target: "src/other.h", want: false,
 		},
+		{
+			name: "system angle-bracket header never resolves to repo files",
+			imp:  "<time.h>", importer: "src/main.c", target: "ports/win32/time.h",
+			count: map[string]int{"time.h": 1}, want: false,
+		},
+		{
+			name: "relative parent path resolves against importer directory without cross-package aliasing",
+			imp:  "../common/util.h", importer: "pkgA/sub/a.c", target: "pkgB/common/util.h", want: false,
+		},
+		{
+			name: "Go package path resolves to package files",
+			imp:  "github.com/opengits/worker-sidecar/internal/cognitive", importer: "cmd/main.go",
+			target: "services/worker-sidecar/internal/cognitive/types.go", want: true,
+		},
+		{
+			name: "nested TS alias import resolves to barrel index and module file",
+			imp:  "@/lib/auth", importer: "src/app.ts", target: "src/lib/auth/index.ts", want: true,
+		},
+		{
+			name: "extension-less relative TS import resolves to sibling module file",
+			imp:  "./utils", importer: "src/a.ts", target: "src/utils.ts", want: true,
+		},
+		{
+			name: "Python dotted module import resolves to module file",
+			imp:  "app.models.user", importer: "app/main.py", target: "app/models/user.py", want: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,7 +104,9 @@ func TestConjugateHeaderImplPair(t *testing.T) {
 		{name: "order does not matter", p1: "src/sds.h", p2: "src/sds.c", want: true},
 		{name: "same stem in another tree is not a pair by itself", p1: "include/foo.h", p2: "src/foo.c", want: false},
 		{name: "same-stem TypeScript declaration and module", p1: "src/types.d.ts", p2: "src/types.ts", want: true},
+		{name: "same-stem ESM declaration and module", p1: "src/types.d.mts", p2: "src/types.mts", want: true},
 		{name: "a C header is never paired with a same-stem TypeScript module", p1: "src/types.h", p2: "src/types.ts", want: false},
+		{name: "a pure C file is never paired with a C++-only header", p1: "src/foo.c", p2: "src/foo.hpp", want: false},
 		{name: "two headers are not a pair", p1: "src/a.h", p2: "src/a.hpp", want: false},
 		{name: "different stems are not a pair", p1: "src/sds.c", p2: "src/zmalloc.h", want: false},
 		{name: "empty path", p1: "", p2: "src/sds.c", want: false},
@@ -233,4 +261,76 @@ func TestBuildSubtreeCallNeighbors(t *testing.T) {
 	assert.True(t, adj["src/main.c"]["lib/util.h"], "a path-qualified include resolves by path suffix")
 	assert.False(t, adj["src/main.c"]["deps/a/config.h"], "ambiguous namesakes never join a foreign importer")
 	assert.False(t, adj["deps/a/config.h"]["deps/b/config.h"])
+}
+
+func TestAttachSubtreeCompanions_Pass1DepthGuardAndVendoredIsolation(t *testing.T) {
+	tests := []struct {
+		name     string
+		thematic bool
+		files    []FileMap
+		want     []string
+	}{
+		{
+			name:     "full tour without subsystems never mounts zero-shared-dir files in pass 1",
+			thematic: false,
+			files: []FileMap{
+				{Path: "src/main.c", LOC: 500},
+				{Path: "deps/huge.c", LOC: 9000},
+				{Path: "scripts/deploy.sh", LOC: 200},
+			},
+			want: nil,
+		},
+		{
+			name:     "full tour never mounts vendored header onto first-party primary via outbound import",
+			thematic: false,
+			files: []FileMap{
+				{Path: "src/main.c", LOC: 500, Imports: []string{`"linenoise.h"`}},
+				{Path: "deps/linenoise/linenoise.h", LOC: 200},
+			},
+			want: nil,
+		},
+		{
+			name:     "bare package segment fallback does not bypass subsystem gate",
+			thematic: true,
+			files: []FileMap{
+				{Path: "apps/billing/invoice.go", LOC: 400, Imports: []string{`"context"`}},
+				{Path: "examples/context/demo.go", LOC: 200},
+			},
+			want: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chapters := []cognitive.OutlineChapter{{Name: "main", Files: []cognitive.ChapterFile{{Path: tt.files[0].Path}}}}
+			AttachSubtreeCompanionsWithMap(chapters, BuildRepoTree(tt.files, "demo"), &RepoMap{RepoName: "demo", Files: tt.files}, nil, tt.thematic)
+			assert.Equal(t, tt.want, chapters[0].Files[0].CompanionFiles)
+		})
+	}
+}
+
+func TestAttachSubtreeCompanions_CrossDirConjugateOutranksHotterImports(t *testing.T) {
+	files := []FileMap{
+		{Path: "src/foo.c", LOC: 900, Imports: []string{`"foo.h"`, `"a.h"`, `"b.h"`, `"c.h"`, `"d.h"`}},
+		{Path: "include/foo.h", LOC: 120, Hotness: 0},
+		{Path: "src/a.h", LOC: 200, Hotness: 90},
+		{Path: "src/b.h", LOC: 200, Hotness: 80},
+		{Path: "src/c.h", LOC: 200, Hotness: 70},
+		{Path: "src/d.h", LOC: 200, Hotness: 60},
+	}
+	chapters := []cognitive.OutlineChapter{{Name: "foo", Files: []cognitive.ChapterFile{{Path: "src/foo.c"}}}}
+	AttachSubtreeCompanionsWithMap(chapters, BuildRepoTree(files, "demo"), &RepoMap{RepoName: "demo", Files: files}, nil, true)
+	assert.Contains(t, chapters[0].Files[0].CompanionFiles, "include/foo.h",
+		"cross-directory conjugate header (Hotness 0) must not be crowded out of the 4-slot budget by plain imports")
+	assert.Len(t, chapters[0].Files[0].CompanionFiles, thematicMaxCompanionsPerLesson)
+}
+
+func TestBuildSubtreeCallNeighbors_RespectsRepoWideBasenameCount(t *testing.T) {
+	pool := []FileMap{
+		{Path: "src/core/main.c", Imports: []string{`"config.h"`}},
+		{Path: "src/legacy/config.h"},
+	}
+	repoCount := map[string]int{"main.c": 1, "config.h": 2}
+	adj := buildSubtreeCallNeighbors(pool, nil, repoCount)
+	assert.False(t, adj["src/core/main.c"]["src/legacy/config.h"],
+		"a header duplicated elsewhere in the repo must not be treated as unique inside a local subtree pool")
 }
