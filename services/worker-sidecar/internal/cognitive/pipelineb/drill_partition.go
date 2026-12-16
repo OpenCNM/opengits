@@ -177,8 +177,13 @@ func resolveFocusTargets(root *RepoTreeNode, rawFocus []string) (validFiles []st
 		return nil, nil
 	}
 	leaves, leafIdx := root.leafFilesIndexed()
+	leafByPath := make(map[string]FileMap, len(leaves))
+	for _, lf := range leaves {
+		leafByPath[lf.Path] = lf
+	}
 	seenFiles := make(map[string]bool, len(rawFocus))
 	seenTargets := make(map[string]bool)
+	var testFallbackFiles []string
 
 	addFile := func(p string) {
 		if p == "" || seenFiles[p] || len(validFiles) >= drillChapterFileCap {
@@ -222,6 +227,15 @@ func resolveFocusTargets(root *RepoTreeNode, rawFocus []string) (validFiles []st
 		}
 
 		if resolved := lookupLeafFilePath(root, leaves, leafIdx, clean); resolved != "" {
+			// Keep unit-test files out of primary chapter file lists when production source files are present;
+			// tests already feed into first-hand intentBrief invariants separately.
+			if lf, ok := leafByPath[resolved]; (ok && lf.IsTest) || cognitive.IsTestFilePath(resolved) {
+				if !seenFiles[resolved] {
+					seenFiles[resolved] = true
+					testFallbackFiles = append(testFallbackFiles, resolved)
+				}
+				continue
+			}
 			addFile(resolved)
 			continue
 		}
@@ -251,6 +265,12 @@ func resolveFocusTargets(root *RepoTreeNode, rawFocus []string) (validFiles []st
 				addFile(df.Path)
 			}
 		}
+	}
+	if len(validFiles) == 0 && len(testFallbackFiles) > 0 {
+		if len(testFallbackFiles) > drillChapterFileCap {
+			testFallbackFiles = testFallbackFiles[:drillChapterFileCap]
+		}
+		validFiles = testFallbackFiles
 	}
 	return validFiles, rescuedTargets
 }
@@ -725,11 +745,17 @@ func partitionSubtreeForChaptersWithBasenames(sortedLeaves []FileMap, claims []P
 		}
 
 		// Expand chapters using lexical overlap plus directory and AST/symbol cohesion with each chapter's seed.
+		// Multi-chapter opening_thesis chapters stay light-evidence (<= 3 files) so core dissection chapters retain implementation files.
+		const openingThesisSubtreeFileCap = 3
 		perCap := min(chunkSize, max(1, (len(primaryPool)+k-1)/k))
 		for round := 1; round < perCap; round++ {
 			progressed := false
 			for ci := 0; ci < k; ci++ {
-				if len(buckets[ci]) >= perCap {
+				claimCap := perCap
+				if k >= 3 && claims[ci].ChapterRole == cognitive.ChapterRoleOpeningThesis && claimCap > openingThesisSubtreeFileCap {
+					claimCap = openingThesisSubtreeFileCap
+				}
+				if len(buckets[ci]) >= claimCap {
 					continue
 				}
 				bestIdx, bestScore := -1, -1

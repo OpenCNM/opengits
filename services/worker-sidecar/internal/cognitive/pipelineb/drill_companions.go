@@ -179,7 +179,8 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 	for _, lf := range allLeaves {
 		seen[lf.Path] = true
 		basenameCount[strings.ToLower(path.Base(lf.Path))]++
-		if !primarySet[lf.Path] {
+		// Unit-test files feed into intentBrief invariants; never mount them as companion source files.
+		if !primarySet[lf.Path] && !lf.IsTest && !cognitive.IsTestFilePath(lf.Path) {
 			unselected = append(unselected, lf)
 		}
 	}
@@ -294,6 +295,9 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 			bestScore := -1
 
 			for chIdx := range chapters {
+				if len(chapters) >= 3 && chapters[chIdx].ChapterRole == cognitive.ChapterRoleOpeningThesis {
+					continue
+				}
 				for fIdx := range chapters[chIdx].Files {
 					pFile := &chapters[chIdx].Files[fIdx]
 					if len(pFile.CompanionFiles) >= maxCompanions {
@@ -348,6 +352,9 @@ func attachSubtreeCompanions(chapters []cognitive.OutlineChapter, root *RepoTree
 			bestScore := -1
 
 			for chIdx := range chapters {
+				if len(chapters) >= 3 && chapters[chIdx].ChapterRole == cognitive.ChapterRoleOpeningThesis {
+					continue
+				}
 				for fIdx := range chapters[chIdx].Files {
 					pFile := &chapters[chIdx].Files[fIdx]
 					if len(pFile.CompanionFiles) >= maxCompanions {

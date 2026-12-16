@@ -462,9 +462,9 @@ func formatBookBriefSectionForChapter(brief *cognitive.BookNarrativeBrief, chapt
 
 	single := totalChapters == 1
 	if single && brief != nil {
-		fmt.Fprintf(&sb, "- This Chapter's Role in Book Arc: single-chapter book (opening_thesis + closing_synthesis)\n")
-	} else if role != "" {
-		fmt.Fprintf(&sb, "- This Chapter's Role in Book Arc: %s\n", role)
+		fmt.Fprintf(&sb, "- This Chapter's Role in Book Arc: Single-chapter complete guide (combines opening overview, core dissection, and closing synthesis)\n")
+	} else if roleLabel := formatChapterRoleForPrompt(role); roleLabel != "" {
+		fmt.Fprintf(&sb, "- This Chapter's Role in Book Arc: %s\n", roleLabel)
 	}
 	if thesisRole != "" {
 		fmt.Fprintf(&sb, "- This Chapter's Specific Thesis Responsibility: %s\n", thesisRole)
@@ -489,6 +489,21 @@ func formatBookBriefSectionForChapter(brief *cognitive.BookNarrativeBrief, chapt
 		writeConceptPillarsGuidance(&sb, brief.ConceptPillars, opening, closing, chapterOrder, totalChapters)
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+// Translates internal chapter-role enum values into human-readable guidance so snake_case protocol tokens
+// never leak into reader-facing tutorial prose.
+func formatChapterRoleForPrompt(role string) string {
+	switch role {
+	case cognitive.ChapterRoleOpeningThesis:
+		return "Opening overview chapter (establishes the book thesis, panoramic pillars map, and reading coordinates)"
+	case cognitive.ChapterRoleCoreDissection:
+		return "Core topic dissection chapter (deep-dives the pillars owned by this chapter)"
+	case cognitive.ChapterRoleClosingSynthesis:
+		return "Closing synthesis chapter (consolidates verified cross-chapter receipts longitudinally by pillar)"
+	default:
+		return ""
+	}
 }
 
 func writeConceptPillarsGuidance(sb *strings.Builder, pillars []cognitive.BookConceptPillar, opening, closing bool, chapterOrder, totalChapters int) {

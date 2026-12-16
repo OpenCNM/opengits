@@ -15,6 +15,45 @@ type SkeletonOptions struct {
 	AllowedFiles    []string
 }
 
+type skeletonCallEdge struct {
+	caller     string
+	callee     string
+	calleeFile string
+}
+
+func maxCallEdgeComponentSize(edges []skeletonCallEdge) int {
+	adj := make(map[string][]string, len(edges)*2)
+	for _, e := range edges {
+		adj[e.caller] = append(adj[e.caller], e.callee)
+		adj[e.callee] = append(adj[e.callee], e.caller)
+	}
+	visited := make(map[string]bool, len(adj))
+	maxSize := 0
+	for node := range adj {
+		if visited[node] {
+			continue
+		}
+		queue := []string{node}
+		visited[node] = true
+		size := 0
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			size++
+			for _, nxt := range adj[cur] {
+				if !visited[nxt] {
+					visited[nxt] = true
+					queue = append(queue, nxt)
+				}
+			}
+		}
+		if size > maxSize {
+			maxSize = size
+		}
+	}
+	return maxSize
+}
+
 func BuildModuleArchitectureMermaidSkeleton(title string, cog *cognitive.ModuleCognition, goldenSymbols []cognitive.ModuleGoldenSymbol, opts SkeletonOptions) string {
 	maxSteps := opts.MaxCallSteps
 	if maxSteps <= 0 {
@@ -68,6 +107,7 @@ func BuildModuleArchitectureMermaidSkeleton(title string, cog *cognitive.ModuleC
 	declaredNodes := make(map[string]bool)
 	seenEdges := make(map[string]bool)
 
+	var callEdges []skeletonCallEdge
 	if cog != nil && len(cog.CallFlow) > 0 {
 		selectedSteps := make([]cognitive.ModuleCallStep, 0, len(cog.CallFlow))
 		if len(allowedFileSet) > 0 {
@@ -81,23 +121,42 @@ func BuildModuleArchitectureMermaidSkeleton(title string, cog *cognitive.ModuleC
 			selectedSteps = cog.CallFlow
 		}
 
-		stepsCount := 0
 		for _, step := range selectedSteps {
 			caller := strings.TrimSpace(step.Caller)
 			callee := strings.TrimSpace(step.Callee)
 			if caller == "" || callee == "" || caller == callee {
 				continue
 			}
-			callerId := getNodeId(caller)
-			calleeId := getNodeId(callee)
-			edgeKey := callerId + "->" + calleeId
+			edgeKey := caller + "->" + callee
 			if seenEdges[edgeKey] {
 				continue
 			}
 			seenEdges[edgeKey] = true
+			callEdges = append(callEdges, skeletonCallEdge{
+				caller:     caller,
+				callee:     callee,
+				calleeFile: step.CalleeFile,
+			})
+			if len(callEdges) >= maxSteps {
+				break
+			}
+		}
 
-			callerLabel := strings.ReplaceAll(caller, `"`, "''")
-			calleeLabel := strings.ReplaceAll(callee, `"`, "''")
+		// Reject fragmented call lists where every edge is an isolated 2-node island (no two edges share a node);
+		// forcing disconnected 1-hop pairs as "Ground Truth" causes prose/diagram mismatch.
+		if len(callEdges) >= 2 && maxCallEdgeComponentSize(callEdges) < 3 {
+			hasExternal := opts.IncludeExternal && (len(cog.UpstreamModules) > 0 || len(cog.DownstreamModules) > 0)
+			if !hasExternal {
+				return ""
+			}
+			callEdges = nil
+		}
+
+		for _, edge := range callEdges {
+			callerId := getNodeId(edge.caller)
+			calleeId := getNodeId(edge.callee)
+			callerLabel := strings.ReplaceAll(edge.caller, `"`, "''")
+			calleeLabel := strings.ReplaceAll(edge.callee, `"`, "''")
 
 			if !declaredNodes[callerId] {
 				declaredNodes[callerId] = true
@@ -105,8 +164,8 @@ func BuildModuleArchitectureMermaidSkeleton(title string, cog *cognitive.ModuleC
 			}
 			if !declaredNodes[calleeId] {
 				declaredNodes[calleeId] = true
-				if step.CalleeFile != "" {
-					b.WriteString(fmt.Sprintf("    %s[\"%s()<br/>%s\"]\n", calleeId, calleeLabel, strings.ReplaceAll(step.CalleeFile, `"`, "''")))
+				if edge.calleeFile != "" {
+					b.WriteString(fmt.Sprintf("    %s[\"%s()<br/>%s\"]\n", calleeId, calleeLabel, strings.ReplaceAll(edge.calleeFile, `"`, "''")))
 				} else {
 					b.WriteString(fmt.Sprintf("    %s[\"%s()\"]\n", calleeId, calleeLabel))
 				}
@@ -118,11 +177,6 @@ func BuildModuleArchitectureMermaidSkeleton(title string, cog *cognitive.ModuleC
 			}
 			lastNodeId = calleeId
 			hasInternalNodes = true
-
-			stepsCount++
-			if stepsCount >= maxSteps {
-				break
-			}
 		}
 	}
 

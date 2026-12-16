@@ -694,26 +694,42 @@ func IsVendoredPath(filePath string) bool {
 	return false
 }
 
-// IsAuxiliaryPath reports whether filePath resides in an auxiliary directory or is a unit/spec test file.
-func IsAuxiliaryPath(filePath string) bool {
+// IsTestFilePath reports whether filePath has a unit/spec test filename across common language conventions.
+func IsTestFilePath(filePath string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/"))
 	if norm == "" {
 		return false
 	}
 	parts := strings.Split(norm, "/")
 	base := parts[len(parts)-1]
-	if strings.HasSuffix(base, "_test.go") ||
+	return strings.HasSuffix(base, "_test.go") ||
 		strings.HasSuffix(base, "_test.rs") ||
 		strings.HasSuffix(base, "_test.py") ||
+		strings.HasSuffix(base, "_test.c") ||
+		strings.HasSuffix(base, "_test.cc") ||
+		strings.HasSuffix(base, "_test.cpp") ||
+		strings.HasSuffix(base, "_test.cxx") ||
+		strings.HasSuffix(base, "_test.h") ||
+		strings.HasSuffix(base, "_test.hpp") ||
 		strings.HasPrefix(base, "test_") ||
 		strings.HasSuffix(base, ".test.ts") ||
 		strings.HasSuffix(base, ".test.tsx") ||
 		strings.HasSuffix(base, ".test.js") ||
 		strings.HasSuffix(base, ".spec.ts") ||
 		strings.HasSuffix(base, ".spec.tsx") ||
-		strings.HasSuffix(base, ".spec.js") {
+		strings.HasSuffix(base, ".spec.js")
+}
+
+// IsAuxiliaryPath reports whether filePath resides in an auxiliary directory or is a unit/spec test file.
+func IsAuxiliaryPath(filePath string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/"))
+	if norm == "" {
+		return false
+	}
+	if IsTestFilePath(norm) {
 		return true
 	}
+	parts := strings.Split(norm, "/")
 	for _, seg := range parts[:len(parts)-1] {
 		if IsAuxiliaryDirName(seg) {
 			return true

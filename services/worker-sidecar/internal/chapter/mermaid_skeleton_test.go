@@ -197,3 +197,33 @@ func TestBuildIsomorphicMermaidSkeleton_AndVerifyMultiSyntax(t *testing.T) {
 		assert.Equal(t, 3, m2)
 	})
 }
+
+func TestBuildModuleArchitectureMermaidSkeleton_RejectsDisconnectedIslands(t *testing.T) {
+	disconnected := &cognitive.ModuleCognition{
+		CallFlow: []cognitive.ModuleCallStep{
+			{Caller: "setTypeExpireIfNeeded", Callee: "setTypeExpireIfNeededSlow", CalleeFile: "src/server.h"},
+			{Caller: "connIsTLS", Callee: "connectionTypeTls", CalleeFile: "src/connection.h"},
+			{Caller: "mstrGetFlag", Callee: "mstrFlagsRef", CalleeFile: "src/mstr.h"},
+			{Caller: "_serverLog", Callee: "serverLogRaw", CalleeFile: "src/server.c"},
+			{Caller: "afterSleep", Callee: "updateCachedTime", CalleeFile: "src/server.c"},
+			{Caller: "beforeSleep", Callee: "iAmMaster", CalleeFile: "src/server.c"},
+		},
+	}
+	assert.Empty(t, BuildModuleArchitectureMermaidSkeleton("Chapter 1", disconnected, nil, SkeletonOptions{
+		MaxCallSteps:    6,
+		IncludeExternal: true,
+	}), "fragmented 1-hop islands with zero shared nodes must not be emitted as a fake architecture diagram")
+
+	connected := &cognitive.ModuleCognition{
+		CallFlow: []cognitive.ModuleCallStep{
+			{Caller: "serverCron", Callee: "databasesCron", CalleeFile: "src/server.c"},
+			{Caller: "databasesCron", Callee: "updateDictResizePolicy", CalleeFile: "src/server.c"},
+		},
+	}
+	got := BuildModuleArchitectureMermaidSkeleton("Chapter 1", connected, nil, SkeletonOptions{
+		MaxCallSteps:    6,
+		IncludeExternal: true,
+	})
+	assert.Contains(t, got, "serverCron()")
+	assert.Contains(t, got, "updateDictResizePolicy()")
+}

@@ -213,3 +213,47 @@ func TestParseOutlineWithMeta_RootBriefWithNestedChaptersAndCaseInsensitiveRole(
 	assert.Nil(t, p.BookBrief)
 	assert.Equal(t, cognitive.ChapterRoleClosingSynthesis, p.Chapters[0].ChapterRole)
 }
+
+func TestOpeningThesisCapAndCTestFiltering(t *testing.T) {
+	t.Run("IsAuxiliaryPath recognizes C and C++ test files", func(t *testing.T) {
+		assert.True(t, cognitive.IsAuxiliaryPath("modules/vector-sets/fastjson_test.c"))
+		assert.True(t, cognitive.IsAuxiliaryPath("src/dict_test.cpp"))
+		assert.False(t, cognitive.IsAuxiliaryPath("modules/vector-sets/fastjson.c"))
+	})
+
+	t.Run("resolveFocusTargets drops unit test files when production files are present", func(t *testing.T) {
+		root := &RepoTreeNode{
+			Name: "repo",
+			Files: []FileMap{
+				{Path: "modules/vector-sets/expr.c", LOC: 900},
+				{Path: "modules/vector-sets/fastjson.c", LOC: 400},
+				{Path: "modules/vector-sets/fastjson_test.c", LOC: 300},
+			},
+		}
+		valid, _ := resolveFocusTargets(root, []string{
+			"modules/vector-sets/expr.c",
+			"modules/vector-sets/fastjson.c",
+			"modules/vector-sets/fastjson_test.c",
+		})
+		assert.Equal(t, []string{"modules/vector-sets/expr.c", "modules/vector-sets/fastjson.c"}, valid)
+
+		testOnly, _ := resolveFocusTargets(root, []string{"modules/vector-sets/fastjson_test.c"})
+		assert.Equal(t, []string{"modules/vector-sets/fastjson_test.c"}, testOnly)
+	})
+
+	t.Run("partitionSubtreeForChapters keeps opening_thesis light (<= 3 files) in 3+ chapter books", func(t *testing.T) {
+		var leaves []FileMap
+		for i := 1; i <= 18; i++ {
+			leaves = append(leaves, FileMap{Path: "src/f" + string(rune('a'+i-1)) + ".c", LOC: 300, Hotness: 20 - i})
+		}
+		claims := []PlanChapter{
+			{Name: "第 1 章：全局开篇", Summary: "总览", ChapterRole: cognitive.ChapterRoleOpeningThesis},
+			{Name: "第 2 章：核心拆解一", Summary: "拆解一", ChapterRole: cognitive.ChapterRoleCoreDissection},
+			{Name: "第 3 章：核心拆解二", Summary: "拆解二", ChapterRole: cognitive.ChapterRoleClosingSynthesis},
+		}
+		parts := partitionSubtreeForChapters(leaves, claims, 12)
+		require.Len(t, parts, 3)
+		assert.LessOrEqual(t, len(parts[0].Files), 3, "opening_thesis must stay light-evidence")
+		assert.Greater(t, len(parts[1].Files), 3, "core_dissection retains implementation budget")
+	})
+}
