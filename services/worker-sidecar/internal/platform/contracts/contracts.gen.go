@@ -53,6 +53,7 @@ const (
 	AdvisoryLockPrefixMcpTokenUser = "mcp-token-user:"
 	AdvisoryLockPrefixFreeQueueUser = "free-queue:"
 	AdvisoryLockPrefixFreeQueueVote = "free-queue-vote:"
+	AdvisoryLockPrefixRepoAtlas = "repo-atlas:"
 )
 
 const (
@@ -62,6 +63,17 @@ const (
 
 const (
 	MaxTokensPerUser = 20
+	AtlasConfidenceStatic = 0
+	AtlasConfidenceScout = 1
+	AtlasConfidenceVerified = 2
+	AtlasConfidenceCurated = 3
+	AtlasMaxResponsibilityRunes = 120
+	AtlasMaxSubGroupLabelRunes = 48
+	AtlasMaxCapabilities = 12
+	AtlasMaxEntryFiles = 12
+	AtlasMaxSubGroups = 16
+	AtlasMaxSubGroupFiles = 12
+	AtlasMaxSourceEditions = 24
 )
 
 var ForbiddenSSRFPorts = map[string]bool{

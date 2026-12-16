@@ -1574,6 +1574,31 @@ model RepoSemanticGraph {
   @@index([owner, repo])
 }
 
+/// 仓库目录级客观职责地图（底层基础设施：服务大纲规划、MCP 架构导航与 Admin 治理；严禁面向前台用户直出独立视图）。
+/// 按 (owner, repo, dirPath) 唯一锚定，借规范 dirStructHash 跨 commit 保留未改动目录职责（新鲜度运行时推导，不物化标志），
+/// 按 confidence 阶梯（0=L0_STATIC, 1=L1_SCOUT, 2=L2_VERIFIED, 3=L3_CURATED）单调演进；
+/// 运行时由 Go sidecar 单一写者维护，Admin 跨库 local-sync 共享同一 REPO_ATLAS 事务级 advisory lock。
+model RepoAtlasNode {
+  id             String   @id @default(cuid())
+  owner          String
+  repo           String
+  dirPath        String
+  parentPath     String   @default("")
+  responsibility String   @default("") @db.Text
+  capabilities   String[] @default([])
+  entryFiles     String[] @default([])
+  subGroups      Json     @default("[]")
+  dirStructHash  String   @default("")
+  verifiedSha    String   @default("")
+  confidence     Int      @default(0)
+  prevConfidence Int      @default(0)
+  sourceEditions String[] @default([])
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([owner, repo, dirPath])
+}
+
 /// 官方免费队列请求（用户无 BYOK API Key 时的社区打榜队列；Node/Admin Prisma 单写者）。
 /// 线上仅存请求、方向与点赞；本地 Admin 守护进程每日 06:00 认领赞数前 3 名在本地完成转录后同步上线。
 model OfficialQueueRequest {

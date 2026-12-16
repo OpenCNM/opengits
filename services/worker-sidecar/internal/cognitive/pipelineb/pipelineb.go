@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/opengits/worker-sidecar/internal/cluster"
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
 	"github.com/opengits/worker-sidecar/internal/platform/client"
@@ -312,6 +313,10 @@ type RepoMap struct {
 	SubsystemCentrality map[string]int                   `json:"subsystemCentrality,omitempty"`
 	IntentTopics        []ResolvedIntentTopic            `json:"intentTopics,omitempty"`
 	ExcludeHints        []string                         `json:"excludeHints,omitempty"`
+	// Persisted RepoAtlasNode cards & per-request canonical dir hash index (never serialized to TreeMapCache).
+	AtlasNodes       map[string]atlas.Node `json:"-"`
+	DirStructHashes  map[string]string     `json:"-"`
+	IsScopedOrPruned bool                  `json:"-"`
 }
 
 const (

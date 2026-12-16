@@ -6,17 +6,20 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/opengits/worker-sidecar/internal/atlas"
 )
 
 type RepoTreeNode struct {
-	Path      string          `json:"path"`
-	Name      string          `json:"name"`
-	Children  []*RepoTreeNode `json:"children,omitempty"`
-	FileCount int             `json:"fileCount"`
-	LOC       int             `json:"loc"`
-	LangDist  map[string]int  `json:"langDist,omitempty"`
-	Hotness   int             `json:"hotness"`
-	Files     []FileMap       `json:"files,omitempty"`
+	Path       string          `json:"path"`
+	Name       string          `json:"name"`
+	Children   []*RepoTreeNode `json:"children,omitempty"`
+	FileCount  int             `json:"fileCount"`
+	LOC        int             `json:"loc"`
+	LangDist   map[string]int  `json:"langDist,omitempty"`
+	Hotness    int             `json:"hotness"`
+	StructHash string          `json:"structHash,omitempty"`
+	Files      []FileMap       `json:"files,omitempty"`
 
 	leafMu   sync.Mutex
 	leafIdx  map[string]*FileMap
@@ -81,21 +84,70 @@ func RollupTree(n *RepoTreeNode) {
 	n.FileCount = len(n.Files)
 	n.LOC = 0
 	n.Hotness = 0
+	directPaths := make([]string, 0, len(n.Files))
 	for _, f := range n.Files {
 		n.LOC += f.LOC
 		n.Hotness += f.Hotness
 		ext := extOf(f.Path)
 		n.LangDist[ext]++
+		if !f.IsTest && !f.IsConfig && !f.IsDoc {
+			directPaths = append(directPaths, f.Path)
+		}
 	}
+	childNames := make([]string, 0, len(n.Children))
 	for _, c := range n.Children {
 		RollupTree(c)
 		n.FileCount += c.FileCount
 		n.LOC += c.LOC
 		n.Hotness += c.Hotness
+		childNames = append(childNames, c.Name)
 		for k, v := range c.LangDist {
 			n.LangDist[k] += v
 		}
 	}
+	// Preserve canonical StructHash set at full-tree build time so PruneTree / FilterByPrefix
+	// / thematic sampling clones never mutate the physical directory fingerprint.
+	if n.StructHash == "" {
+		n.StructHash = atlas.ComputeDirStructHash(directPaths, childNames)
+	}
+}
+
+// DirStructHash returns the canonical structural fingerprint or computes it on demand for older caches.
+func (n *RepoTreeNode) DirStructHash() string {
+	if n == nil {
+		return ""
+	}
+	if n.StructHash != "" {
+		return n.StructHash
+	}
+	directPaths := make([]string, 0, len(n.Files))
+	for _, f := range n.Files {
+		if !f.IsTest && !f.IsConfig && !f.IsDoc {
+			directPaths = append(directPaths, f.Path)
+		}
+	}
+	childNames := make([]string, 0, len(n.Children))
+	for _, c := range n.Children {
+		childNames = append(childNames, c.Name)
+	}
+	return atlas.ComputeDirStructHash(directPaths, childNames)
+}
+
+// CollectDirStructHashes indexes every directory node's structural hash in a single in-memory pass.
+func CollectDirStructHashes(root *RepoTreeNode) map[string]string {
+	out := make(map[string]string)
+	var walk func(*RepoTreeNode)
+	walk = func(n *RepoTreeNode) {
+		if n == nil {
+			return
+		}
+		out[atlas.NormalizeDirPath(n.Path)] = n.DirStructHash()
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(root)
+	return out
 }
 
 func RenderSkeleton(n *RepoTreeNode) string {
@@ -450,11 +502,12 @@ func (n *RepoTreeNode) Clone() *RepoTreeNode {
 		return nil
 	}
 	c := &RepoTreeNode{
-		Path:      n.Path,
-		Name:      n.Name,
-		FileCount: n.FileCount,
-		LOC:       n.LOC,
-		Hotness:   n.Hotness,
+		Path:       n.Path,
+		Name:       n.Name,
+		FileCount:  n.FileCount,
+		LOC:        n.LOC,
+		Hotness:    n.Hotness,
+		StructHash: n.StructHash,
 	}
 	if n.LangDist != nil {
 		c.LangDist = make(map[string]int, len(n.LangDist))

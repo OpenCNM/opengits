@@ -61,6 +61,7 @@ export const ADVISORY_LOCK_PREFIX = {
   MCP_TOKEN_USER: "mcp-token-user:",
   FREE_QUEUE_USER: "free-queue:",
   FREE_QUEUE_VOTE: "free-queue-vote:",
+  REPO_ATLAS: "repo-atlas:",
 } as const;
 
 export type AdvisoryLockPrefix = (typeof ADVISORY_LOCK_PREFIX)[keyof typeof ADVISORY_LOCK_PREFIX];
@@ -103,6 +104,17 @@ export const WEB_DOC_OWNER = "web-docs" as const;
 export const WEB_DOC_PREFIX = "web-docs-" as const;
 
 export const MAX_TOKENS_PER_USER = 20 as const;
+export const ATLAS_CONFIDENCE_STATIC = 0 as const;
+export const ATLAS_CONFIDENCE_SCOUT = 1 as const;
+export const ATLAS_CONFIDENCE_VERIFIED = 2 as const;
+export const ATLAS_CONFIDENCE_CURATED = 3 as const;
+export const ATLAS_MAX_RESPONSIBILITY_RUNES = 120 as const;
+export const ATLAS_MAX_SUB_GROUP_LABEL_RUNES = 48 as const;
+export const ATLAS_MAX_CAPABILITIES = 12 as const;
+export const ATLAS_MAX_ENTRY_FILES = 12 as const;
+export const ATLAS_MAX_SUB_GROUPS = 16 as const;
+export const ATLAS_MAX_SUB_GROUP_FILES = 12 as const;
+export const ATLAS_MAX_SOURCE_EDITIONS = 24 as const;
 
 export interface GeneratedLanguageOption {
   code: string;

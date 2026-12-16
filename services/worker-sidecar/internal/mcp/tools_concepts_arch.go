@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/cognitive/pipelineb"
@@ -27,12 +28,13 @@ func (s *readService) runConceptArchitecture(ctx context.Context, repo RepoRow, 
 		}
 	}
 	artifact := s.loadRepoSemanticGraph(ctx, repo)
+	atlasNodes := s.loadRepoAtlasNodes(ctx, repo)
 
 	var text string
 	if conceptLower == "" || conceptLower == "all" || conceptLower == "root" || conceptLower == "system" {
-		text = renderMacroArchitectureWithRSG(repo, artifact)
+		text = renderMacroArchitectureWithAtlas(repo, artifact, atlasNodes)
 	} else {
-		text = renderSubsystemArchitectureWithRSG(repo, cleanConcept, artifact)
+		text = renderSubsystemArchitectureWithAtlas(repo, cleanConcept, artifact, atlasNodes)
 	}
 
 	s.recordTelemetry(ctx, CallLogEntry{
@@ -78,10 +80,30 @@ func renderMacroArchitecture(repo RepoRow) string {
 	return renderMacroArchitectureWithRSG(repo, nil)
 }
 
+func (s *readService) loadRepoAtlasNodes(ctx context.Context, repo RepoRow) []atlas.Node {
+	if s == nil || s.store == nil || repo.Owner == "" || repo.Repo == "" {
+		return nil
+	}
+	loader, ok := s.store.(RepoAtlasLoader)
+	if !ok {
+		return nil
+	}
+	nodes, err := loader.ListRepoAtlasNodes(ctx, repo.Owner, repo.Repo)
+	if err != nil {
+		return nil
+	}
+	return nodes
+}
+
 func renderMacroArchitectureWithRSG(repo RepoRow, artifact *rsg.SemanticGraphArtifact) string {
+	return renderMacroArchitectureWithAtlas(repo, artifact, nil)
+}
+
+func renderMacroArchitectureWithAtlas(repo RepoRow, artifact *rsg.SemanticGraphArtifact, atlasNodes []atlas.Node) string {
 	topoSection := extractMacroTopologySection(repo)
+	atlasSection := formatRepoAtlasSection(atlasNodes, "", repo.GitSha)
 	spineSection := buildArchitectureSpineSection(artifact, nil)
-	if topoSection == "" && spineSection == "" {
+	if topoSection == "" && atlasSection == "" && spineSection == "" {
 		return fmt.Sprintf("No code architecture topology available for %s/%s (non-code documentation repository).", repo.Owner, repo.Repo)
 	}
 	var b strings.Builder
@@ -89,6 +111,10 @@ func renderMacroArchitectureWithRSG(repo RepoRow, artifact *rsg.SemanticGraphArt
 		b.WriteString(wm)
 	}
 	fmt.Fprintf(&b, "# 🏛️ System Architecture Topology (C4 L1 System Context)\nRepository: %s/%s\n\n", repo.Owner, repo.Repo)
+	if atlasSection != "" {
+		b.WriteString(atlasSection)
+		b.WriteString("\n")
+	}
 	if topoSection != "" {
 		b.WriteString(topoSection)
 	}
@@ -100,6 +126,119 @@ func renderMacroArchitectureWithRSG(repo RepoRow, artifact *rsg.SemanticGraphArt
 		b.WriteString("\n")
 	}
 	b.WriteString("\n(Next steps: use browse with view=\"architecture\", path=\"<subsystem_name>\" to drill down into subsystem component collaboration maps and AST call flows, or call read_code(symbol=\"...\") to inspect exact contracts.)")
+	return b.String()
+}
+
+func renderSubsystemArchitectureWithAtlas(repo RepoRow, concept string, artifact *rsg.SemanticGraphArtifact, atlasNodes []atlas.Node) string {
+	base := renderSubsystemArchitectureCore(repo, concept, artifact)
+	atlasSection := formatRepoAtlasSection(atlasNodes, concept, repo.GitSha)
+	if atlasSection == "" {
+		return base
+	}
+	return base + "\n\n" + atlasSection
+}
+
+func formatRepoAtlasSection(nodes []atlas.Node, filter string, currentSha string) string {
+	if len(nodes) == 0 {
+		return ""
+	}
+	filterLower := strings.ToLower(strings.TrimSpace(filter))
+	var matched []atlas.Node
+	for _, n := range nodes {
+		if n.Confidence < atlas.ConfidenceScout || (n.Responsibility == "" && len(n.SubGroups) == 0) {
+			continue
+		}
+		if filterLower != "" {
+			hay := strings.ToLower(n.DirPath + " " + n.Responsibility + " " + strings.Join(n.Capabilities, " "))
+			if !strings.Contains(hay, filterLower) {
+				subMatch := false
+				for _, sg := range n.SubGroups {
+					if strings.Contains(strings.ToLower(sg.Key+" "+sg.Label+" "+sg.Responsibility), filterLower) {
+						subMatch = true
+						break
+					}
+				}
+				if !subMatch {
+					continue
+				}
+			}
+		}
+		matched = append(matched, n)
+	}
+	if len(matched) == 0 {
+		return ""
+	}
+
+	// Rank by centrality & confidence rather than truncating alphabetically.
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].Confidence != matched[j].Confidence {
+			return matched[i].Confidence > matched[j].Confidence
+		}
+		if len(matched[i].SubGroups) != len(matched[j].SubGroups) {
+			return len(matched[i].SubGroups) > len(matched[j].SubGroups)
+		}
+		if len(matched[i].EntryFiles) != len(matched[j].EntryFiles) {
+			return len(matched[i].EntryFiles) > len(matched[j].EntryFiles)
+		}
+		return matched[i].DirPath < matched[j].DirPath
+	})
+
+	limit := len(matched)
+	if limit > 16 {
+		limit = 16
+	}
+	selected := matched[:limit]
+
+	hasVerified := false
+	for _, n := range selected {
+		if n.Confidence >= atlas.ConfidenceVerified {
+			hasVerified = true
+			break
+		}
+	}
+
+	var b strings.Builder
+	if hasVerified {
+		b.WriteString("### Directory Responsibility Atlas (Includes Cross-Edition Verified L2/L3)\n")
+	} else {
+		b.WriteString("### Directory Responsibility Atlas (Scout L1)\n")
+	}
+	for _, n := range selected {
+		dirLabel := n.DirPath
+		if dirLabel == "" {
+			dirLabel = "."
+		}
+		// Freshness is governed by canonical dirStructHash (cross-commit invariant), never by raw commit SHA inequality.
+		staleTag := ""
+		if strings.TrimSpace(n.DirStructHash) == "" {
+			staleTag = " [stale]"
+		}
+		if n.Responsibility != "" {
+			fmt.Fprintf(&b, "- `%s` (L%d%s): %s\n", dirLabel, n.Confidence, staleTag, n.Responsibility)
+		} else {
+			fmt.Fprintf(&b, "- `%s` (L%d%s)\n", dirLabel, n.Confidence, staleTag)
+		}
+		if len(n.EntryFiles) > 0 {
+			ef := n.EntryFiles
+			if len(ef) > 4 {
+				ef = ef[:4]
+			}
+			fmt.Fprintf(&b, "  - Entry files: `%s`\n", strings.Join(ef, "`, `"))
+		}
+		if len(n.SubGroups) > 0 {
+			sgLimit := len(n.SubGroups)
+			if sgLimit > 8 {
+				sgLimit = 8
+			}
+			for _, sg := range n.SubGroups[:sgLimit] {
+				files := sg.Files
+				if len(files) > 4 {
+					files = files[:4]
+				}
+				fmt.Fprintf(&b, "  - Group [%s]: %s (`%s`)\n", sg.Label, sg.Responsibility, strings.Join(files, "`, `"))
+			}
+		}
+	}
 	return b.String()
 }
 

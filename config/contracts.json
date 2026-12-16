@@ -45,7 +45,8 @@
       "CANONICAL_DOC": "doc:",
       "MCP_TOKEN_USER": "mcp-token-user:",
       "FREE_QUEUE_USER": "free-queue:",
-      "FREE_QUEUE_VOTE": "free-queue-vote:"
+      "FREE_QUEUE_VOTE": "free-queue-vote:",
+      "REPO_ATLAS": "repo-atlas:"
     }
   },
   "strings": {
@@ -88,6 +89,17 @@
     ]
   },
   "limits": {
-    "MaxTokensPerUser": 20
+    "MaxTokensPerUser": 20,
+    "AtlasConfidenceStatic": 0,
+    "AtlasConfidenceScout": 1,
+    "AtlasConfidenceVerified": 2,
+    "AtlasConfidenceCurated": 3,
+    "AtlasMaxResponsibilityRunes": 120,
+    "AtlasMaxSubGroupLabelRunes": 48,
+    "AtlasMaxCapabilities": 12,
+    "AtlasMaxEntryFiles": 12,
+    "AtlasMaxSubGroups": 16,
+    "AtlasMaxSubGroupFiles": 12,
+    "AtlasMaxSourceEditions": 24
   }
 }

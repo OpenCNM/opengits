@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/mdpat"
 	"github.com/opengits/worker-sidecar/internal/rsg"
@@ -784,8 +785,26 @@ func assembleMultiScaleMap(
 		if s.IsAuxiliary {
 			line += " | auxiliary"
 		}
+		if card, ok := lookupAtlasNodeForPrefix(m.AtlasNodes, s.Prefix); ok && card.Confidence >= atlas.ConfidenceScout && card.Responsibility != "" {
+			normPrefix := atlas.NormalizeDirPath(s.Prefix)
+			curHash := m.DirStructHashes[normPrefix]
+			isFresh := curHash == "" || atlas.IsFresh(card, curHash)
+			if isFresh {
+				line += " | " + atlas.TruncateRunes(card.Responsibility, 45)
+			} else if card.Confidence >= atlas.ConfidenceVerified {
+				line += " | " + atlas.TruncateRunes(card.Responsibility, 40) + " (stale)"
+			}
+		}
 		sb.WriteString(line)
 		sb.WriteByte('\n')
+	}
+
+	if subGroupLines := selectFocusedAtlasSubGroups(m, panoSubs, 8); len(subGroupLines) > 0 {
+		sb.WriteString("\n[目录已知功能分组]\n")
+		for _, gl := range subGroupLines {
+			sb.WriteString(gl)
+			sb.WriteByte('\n')
+		}
 	}
 
 	if edgeLimit > 0 && len(topo.Edges) > 0 {

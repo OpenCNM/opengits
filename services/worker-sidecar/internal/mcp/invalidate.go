@@ -16,6 +16,16 @@ func (m *MCPServer) InvalidateRepo(repoID, owner, repo string) {
 	m.server.invalidateRepoViews(repoID, owner, repo)
 }
 
+// InvalidateAtlas drops ONLY the single owner/repo entry from atlasNodesCache without disturbing
+// bookshelf, hub, bundle, resolve, or graph-position caches.
+func (m *MCPServer) InvalidateAtlas(owner, repo string) {
+	key := atlasCacheKey(owner, repo)
+	if key == "" {
+		return
+	}
+	atlasNodesCache.deleteIf(func(k string, _ any) bool { return k == key })
+}
+
 // InvalidateUserBookshelf drops one user's bookshelf views so the owner of the shelf reads their own
 // saved-repo write instead of a list up to 45s old.
 func (m *MCPServer) InvalidateUserBookshelf(userID string) {
@@ -112,6 +122,7 @@ func (s *server) invalidateRepoViews(repoID, owner, repo string) {
 	})
 	if byName {
 		s.projectionStore.Invalidate(owner, repo)
+		atlasNodesCache.deleteIf(func(key string, _ any) bool { return key == atlasCacheKey(owner, repo) })
 	}
 	if repoID == "" {
 		// A name does not reveal which repository IDs were cached for it, because ID-keyed entries carry

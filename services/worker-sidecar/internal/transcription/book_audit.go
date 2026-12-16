@@ -209,6 +209,8 @@ func runBookAuditOnce(ctx context.Context, cfg Config, deps BodyDeps, store Book
 	if err := store.MarkBookAuditStatus(ctx, scope, finalStatus); err != nil {
 		return true, fmt.Errorf("mark status %q: %w", finalStatus, err)
 	}
+	// Single-writer whole-book convergence tail: feed verified L2 directory responsibilities & subgroups back to RepoAtlasNode.
+	convergeRepoAtlasFromEdition(ctx, cfg, deps, store, prep)
 	return true, nil
 }
 

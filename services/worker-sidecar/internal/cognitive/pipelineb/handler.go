@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/platform/client"
 	"github.com/opengits/worker-sidecar/internal/platform/httpx"
@@ -64,6 +65,7 @@ type Handler struct {
 	samplerFor func(userId string) OutlineSampler
 	CacheDir    string
 	ArchiveRoot string
+	atlasStore  atlas.Store
 	statDir     func(owner, repo, sha string) bool
 	prep       *PrepTracker
 
@@ -589,6 +591,9 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m = scopeMapToPrefix(m, req.Prefix)
+	if strings.TrimSpace(req.Prefix) != "" && m != nil {
+		m.IsScopedOrPruned = true
+	}
 
 	// Fail closed when map building leaves Tree nil instead of panicking on FileCount dereference.
 	if m == nil || m.Tree == nil {
@@ -597,6 +602,7 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(req.ExcludedPaths) > 0 {
+		m.IsScopedOrPruned = true
 		m.Tree = PruneTree(m.Tree, req.ExcludedPaths)
 		m.Files = m.Tree.LeafFiles()
 		m.TotalLOC = 0
@@ -612,6 +618,7 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m = h.enrichMapWithThematicSampling(reqCtx, m, req, patterns, cb)
+	h.attachAtlasNodes(reqCtx, req, m)
 
 	handlerBudget := 15 * time.Minute
 	if req.BudgetMs > 0 {
@@ -730,6 +737,59 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 		payload["bookBrief"] = res.BookBrief
 	}
 	sendSuccess(http.StatusOK, attachModelExecutionMeta(payload, modelExecRec))
+}
+
+func (h *Handler) SetAtlasStore(s atlas.Store) {
+	h.atlasStore = s
+}
+
+// attachAtlasNodes loads persisted RepoAtlasNode cards in 1 indexed SELECT (<2ms).
+// Structural freshness is derived on demand by comparing DirStructHash against m.DirStructHashes
+// (Zero-Materialization: no MarkStale DB writes). On unpruned/unscoped canonical trees, non-curated
+// orphan cards for directories that no longer exist are garbage-collected asynchronously.
+func (h *Handler) attachAtlasNodes(ctx context.Context, req TreeOutlineRequest, m *RepoMap) {
+	if h == nil || m == nil || req.Owner == "" || req.Repo == "" || atlas.IsWebDocOwner(req.Owner) {
+		return
+	}
+	if m.Tree != nil && len(m.DirStructHashes) == 0 {
+		m.DirStructHashes = CollectDirStructHashes(m.Tree)
+	}
+	if h.atlasStore == nil {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	nodes, err := h.atlasStore.ListNodes(readCtx, req.Owner, req.Repo)
+	if err != nil || len(nodes) == 0 {
+		return
+	}
+
+	treeHashes := m.DirStructHashes
+	byPath := make(map[string]atlas.Node, len(nodes))
+	var orphans []string
+	for _, n := range nodes {
+		norm := atlas.NormalizeDirPath(n.DirPath)
+		if !m.IsScopedOrPruned && len(treeHashes) > 0 {
+			if _, exists := treeHashes[norm]; !exists {
+				if n.Confidence < atlas.ConfidenceCurated {
+					orphans = append(orphans, norm)
+				}
+				continue
+			}
+		}
+		byPath[norm] = n
+	}
+	m.AtlasNodes = byPath
+
+	if len(orphans) > 0 {
+		owner, repo := req.Owner, req.Repo
+		store := h.atlasStore
+		go func() {
+			sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer scancel()
+			_ = store.DeleteOrphans(sctx, owner, repo, orphans)
+		}()
+	}
 }
 
 func attachModelExecutionMeta(payload map[string]any, rec *client.ModelExecutionRecorder) map[string]any {

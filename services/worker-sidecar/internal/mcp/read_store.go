@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/rsg"
 	"github.com/opengits/worker-sidecar/internal/search"
 )
@@ -203,6 +204,10 @@ type BatchTaxonomyLoader interface {
 
 type BatchConceptResolver interface {
 	ResolveConceptNodesByRepoIDs(ctx context.Context, repositoryIDs []string, concept string) (map[string]*ConceptRichNode, error)
+}
+
+type RepoAtlasLoader interface {
+	ListRepoAtlasNodes(ctx context.Context, owner, repo string) ([]atlas.Node, error)
 }
 
 func (s *pgxStore) SearchChunks(ctx context.Context, req SearchChunksRequest) ([]SearchChunkHit, error) {

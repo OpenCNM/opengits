@@ -13,6 +13,7 @@ import (
 type Querier interface {
 	AcquireAdvisoryLockHashtext(ctx context.Context, dollar_1 string) error
 	AcquireDocumentLock(ctx context.Context, id string) (int64, error)
+	AcquireRepoAtlasLock(ctx context.Context, lockKey string) error
 	ActivateOutline(ctx context.Context, id string) (int64, error)
 	ActiveArchiveKeys(ctx context.Context) ([]interface{}, error)
 	ActiveRepoKeys(ctx context.Context) ([]ActiveRepoKeysRow, error)
@@ -41,6 +42,7 @@ type Querier interface {
 	BatchInsertLlmConceptEdges(ctx context.Context, arg BatchInsertLlmConceptEdgesParams) error
 	BatchUpdateCanonicalNames(ctx context.Context, arg BatchUpdateCanonicalNamesParams) error
 	BatchUpsertConcepts(ctx context.Context, arg BatchUpsertConceptsParams) ([]BatchUpsertConceptsRow, error)
+	BatchUpsertRepoAtlasNodes(ctx context.Context, arg BatchUpsertRepoAtlasNodesParams) error
 	BindConceptGlobalId(ctx context.Context, arg BindConceptGlobalIdParams) error
 	BindConceptGlobalIdBatch(ctx context.Context, arg []BindConceptGlobalIdBatchParams) *BindConceptGlobalIdBatchBatchResults
 	// 全书收尾审计（Book Final Audit）存储语句。
@@ -163,7 +165,9 @@ type Querier interface {
 	DeleteMcpBundle(ctx context.Context, id string) (int64, error)
 	DeleteObsoleteConcepts(ctx context.Context, arg DeleteObsoleteConceptsParams) error
 	DeleteOrphanContentBatch(ctx context.Context, arg DeleteOrphanContentBatchParams) (int64, error)
+	DeleteOrphanRepoAtlasNodes(ctx context.Context, arg DeleteOrphanRepoAtlasNodesParams) error
 	DeleteQuotaLogsBefore(ctx context.Context, createdat pgtype.Timestamp) (int64, error)
+	DeleteRepoAtlasNodeByID(ctx context.Context, id string) (DeleteRepoAtlasNodeByIDRow, error)
 	DeleteRepoById(ctx context.Context, id string) (int64, error)
 	DeleteRepoByTuple(ctx context.Context, arg DeleteRepoByTupleParams) (int64, error)
 	DeleteRepositoryRow(ctx context.Context, arg DeleteRepositoryRowParams) (int64, error)
@@ -245,6 +249,7 @@ type Querier interface {
 	GetPublishGiftAmount(ctx context.Context, arg GetPublishGiftAmountParams) (float64, error)
 	GetRecipientForPublishGift(ctx context.Context, repositoryid string) (string, error)
 	GetRemainingFirstProviderID(ctx context.Context, userid string) (string, error)
+	GetRepoAtlasNodeByID(ctx context.Context, id string) (GetRepoAtlasNodeByIDRow, error)
 	GetRepoDocumentsForProgress(ctx context.Context, repositoryid string) ([]GetRepoDocumentsForProgressRow, error)
 	GetRepoForInRepoSearch(ctx context.Context, arg GetRepoForInRepoSearchParams) (GetRepoForInRepoSearchRow, error)
 	GetRepoForPromotion(ctx context.Context, id string) (GetRepoForPromotionRow, error)
@@ -346,6 +351,7 @@ type Querier interface {
 	// 名字列表语义）：updatedAt 最近的正典概念行，Go 层按 canonicalKey 去重
 	// （代表变体优先 conceptName==canonicalName），上限由调用方截断。
 	ListRecentCanonicalConcepts(ctx context.Context, arg ListRecentCanonicalConceptsParams) ([]ListRecentCanonicalConceptsRow, error)
+	ListRepoAtlasNodes(ctx context.Context, arg ListRepoAtlasNodesParams) ([]ListRepoAtlasNodesRow, error)
 	ListRepositoriesByIds(ctx context.Context, dollar_1 []string) ([]ListRepositoriesByIdsRow, error)
 	ListUpdatableRepos(ctx context.Context, limit int32) ([]ListUpdatableReposRow, error)
 	ListUserModelProvidersByUserID(ctx context.Context, userid string) ([]UserModelProvider, error)
@@ -580,6 +586,7 @@ type Querier interface {
 	UnsaveRepo(ctx context.Context, arg UnsaveRepoParams) (int64, error)
 	UpdateCanonicalConceptNamesAndKeys(ctx context.Context, arg UpdateCanonicalConceptNamesAndKeysParams) (int64, error)
 	UpdateContentRequestFingerprint(ctx context.Context, arg UpdateContentRequestFingerprintParams) error
+	UpdateCuratedRepoAtlasNode(ctx context.Context, arg UpdateCuratedRepoAtlasNodeParams) (UpdateCuratedRepoAtlasNodeRow, error)
 	UpdateDocumentPointer(ctx context.Context, arg UpdateDocumentPointerParams) error
 	UpdateImportJobProgress(ctx context.Context, arg UpdateImportJobProgressParams) error
 	UpdateMcpBundle(ctx context.Context, arg UpdateMcpBundleParams) (UpdateMcpBundleRow, error)

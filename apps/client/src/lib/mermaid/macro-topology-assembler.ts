@@ -4,10 +4,12 @@ export interface MacroTopologyNode {
   id: string;
   path: string;
   name: string;
+  subtitle?: string;
   role?: string;
   fileCount: number;
   loc: number;
   hotness: number;
+  structHash?: string;
   topExports?: string[];
   primaryLang?: string;
 }

@@ -9,6 +9,7 @@ type Config struct {
 	TranscriptionExecutor    string
 	ArchiveRoot              string
 	SemanticGraphDir         string
+	TreeMapCacheDir          string
 	DefaultBranch            string
 	ContentDualWrite         bool
 	ChunkerMaxTokens         int

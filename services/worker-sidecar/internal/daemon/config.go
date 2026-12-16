@@ -425,6 +425,7 @@ func (c Config) TranscriptionConfig() transcription.Config {
 		TranscriptionExecutor:    c.TranscriptionExecutor,
 		ArchiveRoot:              c.ArchiveRoot,
 		SemanticGraphDir:         c.SemanticGraphDir,
+		TreeMapCacheDir:          c.TreeMapCacheDir,
 		DefaultBranch:            c.DefaultBranch,
 		ContentDualWrite:         c.ContentDualWrite,
 		ChunkerMaxTokens:         c.ChunkerMaxTokens,

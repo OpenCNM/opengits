@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 )
 
@@ -16,10 +17,12 @@ type MacroTopologyNode struct {
 	ID          string   `json:"id"`
 	Path        string   `json:"path"`
 	Name        string   `json:"name"`
+	Subtitle    string   `json:"subtitle,omitempty"`
 	Role        string   `json:"role,omitempty"`
 	FileCount   int      `json:"fileCount"`
 	LOC         int      `json:"loc"`
 	Hotness     int      `json:"hotness"`
+	StructHash  string   `json:"structHash,omitempty"`
 	TopExports  []string `json:"topExports,omitempty"`
 	PrimaryLang string   `json:"primaryLang,omitempty"`
 }
@@ -58,6 +61,22 @@ func BuildMacroTopology(m *RepoMap, scope string, scale int, patterns cognitive.
 		buildSubsystemTopology(m, scope, topo, patterns)
 	} else {
 		buildMacroSystemTopology(m, topo, patterns)
+	}
+
+	// Attach canonical structHash ONLY to genuine directory nodes on unpruned/unscoped repository trees
+	// so synthetic layer nodes, common buckets, file nodes, or pruned views never create ghost atlas cards.
+	if m.Tree != nil && !m.IsScopedOrPruned && topo.Strategy == "directory" && len(topo.Nodes) > 0 {
+		hashes := m.DirStructHashes
+		if len(hashes) == 0 {
+			hashes = CollectDirStructHashes(m.Tree)
+			m.DirStructHashes = hashes
+		}
+		for i := range topo.Nodes {
+			normPath := atlas.NormalizeDirPath(topo.Nodes[i].Path)
+			if h, exists := hashes[normPath]; exists && h != "" {
+				topo.Nodes[i].StructHash = h
+			}
+		}
 	}
 
 	topo.RawMermaid = RenderDeterministicMermaidSkeleton(topo)

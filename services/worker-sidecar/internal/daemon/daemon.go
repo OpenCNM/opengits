@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/opengits/worker-sidecar/internal/archive"
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/cognitive/pipelineb"
 	"github.com/opengits/worker-sidecar/internal/concept"
@@ -196,6 +197,7 @@ func Run(args []string) error {
 		}
 	}
 	sharedGraphRepo := rsg.NewPgGraphStore(pool)
+	sharedAtlasStore := atlas.NewPgStore(pool)
 
 	var transcriptionRunner *transcription.TranscriptionRunner
 
@@ -259,6 +261,10 @@ func Run(args []string) error {
 				Store:         store,
 				FinalizeStore: store,
 				GraphRepo:     sharedGraphRepo,
+				AtlasStore:    sharedAtlasStore,
+				OnAtlasUpdated: func(owner, repo string) {
+					mcpServer.InvalidateAtlas(owner, repo)
+				},
 				ExtractFileSymbols: func(content, filePath string) []cognitive.SymbolEntry {
 					if sharedLangs == nil {
 						return nil
@@ -439,6 +445,7 @@ func Run(args []string) error {
 			},
 		)
 		treeH.CacheDir = cfg.TreeMapCacheDir
+		treeH.SetAtlasStore(sharedAtlasStore)
 		treeH.SetGitHubConfig(cfg.GitHubToken, cfg.GitHubAPIBase, cfg.UserAgent)
 		arcRoot := cfg.ArchiveConfig().ArchiveRoot
 		if arcRoot == "" {
@@ -450,6 +457,9 @@ func Run(args []string) error {
 		})
 		srv.SetTreeOutlineHandler(treeH)
 	}
+	srv.SetAtlasHandler(atlas.NewHandler(sharedAtlasStore, func(owner, repo string) {
+		mcpServer.InvalidateAtlas(owner, repo)
+	}))
 	revalidateWebClient := webInternal
 	srv.SetWebRevalidate(revalidateWebClient.RevalidateRepository)
 	httpServer := &http.Server{

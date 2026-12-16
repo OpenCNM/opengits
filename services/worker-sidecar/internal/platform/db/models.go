@@ -772,6 +772,25 @@ type PromptVersion struct {
 	CreatedAt    pgtype.Timestamp `db:"createdAt" json:"createdAt"`
 }
 
+type RepoAtlasNode struct {
+	ID             string           `db:"id" json:"id"`
+	Owner          string           `db:"owner" json:"owner"`
+	Repo           string           `db:"repo" json:"repo"`
+	DirPath        string           `db:"dirPath" json:"dirPath"`
+	ParentPath     string           `db:"parentPath" json:"parentPath"`
+	Responsibility string           `db:"responsibility" json:"responsibility"`
+	Capabilities   []string         `db:"capabilities" json:"capabilities"`
+	EntryFiles     []string         `db:"entryFiles" json:"entryFiles"`
+	SubGroups      []byte           `db:"subGroups" json:"subGroups"`
+	DirStructHash  string           `db:"dirStructHash" json:"dirStructHash"`
+	VerifiedSha    string           `db:"verifiedSha" json:"verifiedSha"`
+	Confidence     int32            `db:"confidence" json:"confidence"`
+	SourceEditions []string         `db:"sourceEditions" json:"sourceEditions"`
+	CreatedAt      pgtype.Timestamp `db:"createdAt" json:"createdAt"`
+	UpdatedAt      pgtype.Timestamp `db:"updatedAt" json:"updatedAt"`
+	PrevConfidence int32            `db:"prevConfidence" json:"prevConfidence"`
+}
+
 type RepoSemanticGraph struct {
 	ID          string           `db:"id" json:"id"`
 	Owner       string           `db:"owner" json:"owner"`

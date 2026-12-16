@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/opengits/worker-sidecar/internal/archive"
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/chunker"
 	"github.com/opengits/worker-sidecar/internal/cluster"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
@@ -125,6 +126,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/outline/prepare-signals", s.internal(cogH.HandlePrepareSignals))
 	if s.treeOutline != nil {
 		mux.HandleFunc("POST /v1/outline/tree", s.internal(s.treeOutline.HandleTreeOutline))
+	}
+	if s.atlasHandler != nil {
+		mux.HandleFunc("POST /v1/atlas/upsert", s.internal(s.atlasHandler.HandleUpsert))
+		mux.HandleFunc("POST /v1/atlas/curate", s.internal(s.atlasHandler.HandleCurate))
+		mux.HandleFunc("POST /v1/atlas/delete", s.internal(s.atlasHandler.HandleDelete))
 	}
 	mux.HandleFunc("POST /v1/doc/store-chunks", s.internal(docH.HandleStoreChunks))
 	mux.HandleFunc("POST /v1/cas/content/upsert", s.internal(docH.HandleUpsertContent))
@@ -293,6 +299,7 @@ type Server struct {
 	webRevalidate        func(ctx context.Context, repoId string) error
 	repoViews            McpCacheInvalidator
 	treeOutline          *pipelineb.Handler
+	atlasHandler         *atlas.Handler
 	topologyH            *webdoc.TopologyHandler
 	metricsExtras        func() map[string]any
 	patterns             *ingest.Patterns
@@ -524,6 +531,7 @@ func (s *Server) SetLlmStreamHandler(h *llmstream.Handler) {
 }
 
 func (s *Server) SetTreeOutlineHandler(h *pipelineb.Handler) { s.treeOutline = h }
+func (s *Server) SetAtlasHandler(h *atlas.Handler)           { s.atlasHandler = h }
 
 func (s *Server) SetTopologyHandler(h *webdoc.TopologyHandler) { s.topologyH = h }
 

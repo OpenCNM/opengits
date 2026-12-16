@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/doc"
@@ -30,6 +31,8 @@ type BodyDeps struct {
 	OnIndexRefresh     func(repoId string)
 	GoTransform        func(ctx context.Context, owner, repo, branch string, gitSha *string, path string) (string, error)
 	GraphRepo          cognitive.GraphArtifactRepo
+	AtlasStore         atlas.Store
+	OnAtlasUpdated     func(owner, repo string)
 	ExtractFileSymbols func(content, filePath string) []cognitive.SymbolEntry
 	FetchCommitIntents func(ctx context.Context, owner, repo, ref string, files []string) []chapter.CommitIntent
 }

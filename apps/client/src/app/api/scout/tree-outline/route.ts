@@ -202,6 +202,10 @@ export const POST = defineRoute({
                 body.repo,
                 userId,
                 resolveGenerativeLanguage(body.targetLanguage, TRANSLATION_LANGUAGES.DEFAULT_CODE),
+                {
+                  owner: body.owner,
+                  verifiedSha: resolvedSha,
+                },
               );
             } catch {
               ignoreBestEffort();
@@ -401,6 +405,10 @@ export const POST = defineRoute({
           body.repo,
           userId,
           resolveGenerativeLanguage(body.targetLanguage, TRANSLATION_LANGUAGES.DEFAULT_CODE),
+          {
+            owner: body.owner,
+            verifiedSha: resolvedSha,
+          },
         );
       } catch {
         ignoreBestEffort();

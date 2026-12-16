@@ -11,12 +11,48 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/platform/db"
 	"github.com/opengits/worker-sidecar/internal/rsg"
 )
 
 // ErrEditionNotFound indicates an explicitly requested edition does not exist for a repository.
 var ErrEditionNotFound = errors.New("requested edition not found")
+
+var atlasNodesCache = newTTLCache(60*time.Second, 512)
+
+func atlasCacheKey(owner, repo string) string {
+	o, r := atlas.NormalizeOwnerRepo(owner, repo)
+	if o == "" || r == "" {
+		return ""
+	}
+	return joinCacheKey("atlas", o, r)
+}
+
+func (s *pgxStore) ListRepoAtlasNodes(ctx context.Context, owner, repo string) ([]atlas.Node, error) {
+	o, r := atlas.NormalizeOwnerRepo(owner, repo)
+	if o == "" || r == "" {
+		return nil, nil
+	}
+	key := atlasCacheKey(o, r)
+	val, err := atlasNodesCache.getOrLoad(key, func() (any, error) {
+		loadCtx, cancel := detachedCacheCtx(ctx, 5*time.Second)
+		defer cancel()
+		rows, qErr := s.repoQueries().ListRepoAtlasNodes(loadCtx, db.ListRepoAtlasNodesParams{
+			Owner: o,
+			Repo:  r,
+		})
+		if qErr != nil {
+			return nil, qErr
+		}
+		return atlas.NodesFromDBRows(rows), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	nodes, _ := val.([]atlas.Node)
+	return nodes, nil
+}
 
 func toRepoRow(id, owner, repo, branch, edition string, semVerLabel pgtype.Text, mcpStatus string, category pgtype.Text, isPublic bool, navTree, repoProfile []byte, gitSha pgtype.Text, hasUpstreamUpdate bool, updatedAt pgtype.Timestamp) *RepoRow {
 	var sv *string

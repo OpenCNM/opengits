@@ -12,7 +12,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/platform/httpx"
 )
 
-const TreeMapCacheVersion = 5
+const TreeMapCacheVersion = 6
 
 // Source records how a cached map was built. Only complete-provenance maps are persisted or served as complete; a
 // sampled map is a per-request working copy that must be rebuilt from the archive whenever one is available.
