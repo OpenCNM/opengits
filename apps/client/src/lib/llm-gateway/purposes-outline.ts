@@ -73,9 +73,14 @@ const bookBriefFieldSchema = bookNarrativeBriefSchema
 
 // Both outline entry points (depth-1 map and depth-2 plan) share one lens-neutral compiler contract so every
 // non-faithful preset (standard/deep/cheatsheet/analogy) and custom prompt gets consistent opening/closing coherence.
-function bookBriefContractLines(presetLensHint: string): string[] {
+function bookBriefContractLines(presetLensHint: string, hasIntent: boolean): string[] {
   return [
     `全书视角导演剧本（bookBrief + chapterRole，CRITICAL）：当前有效视角为「${presetLensHint}」（若下方含用户自定义意图围栏则以二者融合为准）。在输出 JSON 顶层给出 bookBrief——由你依据当前有效视角与仓库物理事实编译：讲述者人设 architectPersona、全书核心主线 macroThesis、2~4 条本视角标尺 evaluationAxes、贯穿全书的 3~5 个核心概念/命题/能力支柱图谱 conceptPillars（每条含 name 短名、focus 本支柱聚焦的核心问题/工程张力/易错场景、takeaway 作者解法或推荐用法成立的核心原理/结论、chapterRefs 落点与呼应章号）、优先物理代码证据类型 evidencePreference、核心章 3~5 步展开节拍 chapterLensProtocol（严格匹配当前视角：例如深度剖析/自定义视角可走“问题张力 → 源码破局 → 原理与代价”，速查手册可走“使用场景 → 最小可运行示例 → API/参数速查表 → 集成排错”，类比桥接可走“熟悉概念锚点 → 本仓实现对照 → 行为差异边界”）、开篇指令 openingDirective 与收束指令 closingDirective；`,
+    ...(hasIntent
+      ? [
+          '视角统领大纲（因果顺序 CRITICAL：先立 bookBrief，再由其反向长出分卷、章节与标题）：严禁先按源码模块平铺一份通用目录再去硬贴修辞或旁白！当存在用户自定义视角时，分卷名（partTitle/moduleTitle）必须对应本视角下的设计维度或核心支柱；每一章的存在都必须服务于用户指定的视角与核心承载物（高度收敛优先于凑章数，严禁拉入用户未点名的旁支模块稀释主线）；章节标题 name 必须直接由该章的 thesisRole（本视角下要论证的取舍、张力或原则）与真实代码载体共同生成，让读者仅看目录就能一眼认出这是一部紧扣该视角的专题课；',
+        ]
+      : []),
     '首尾解耦与去同质化（依章数物理拓扑自适应，不设人工章数阈值）：规划为 1 章（如微内核 single_masterclass）时单章合体完成开篇、核心展开与收束；规划为 2 章（如 dual_kernel_app）时第 1 章承担 opening_thesis、第 2 章承担 closing_synthesis；规划为 >= 3 章时（不限预设与视角），首章（chapterRole="opening_thesis"）应作为本视角下的轻源码全局开篇章——仅绑定 1~2 个最具代表性的入口、总控、配置或公开契约文件，立出 macroThesis、conceptPillars 全景地图与按需研读/查阅坐标（既避免塞入大量重型实现文件挤扁全景，也严禁无源码支撑的空洞背景水章，须同时遵守前言体积等比律与微内核约束）；中间章（core_dissection）沿真实模块或使用任务边界深剖并认领 1~2 个支柱；末章（closing_synthesis）按 conceptPillars 纵向汇总全书已验证源码/用法回执、权衡边界或排错清单，避免同时硬塞一个未讲完的重型子系统。首末章标题必须由你结合本视角与仓库真实意象自主起名，严禁机械命名为《引言》《导读》《概览》《结语》《总结》！',
   ];
 }
@@ -102,7 +107,9 @@ function buildOutlineMapExample(isFaithful: boolean, isCheatsheet: boolean, hasI
   return (
     '{' +
     bookBriefExampleObject +
-    '"chapters":[{"name":"第 1 章: 章节标题","summary":"核心教学意图","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"所属分卷","phase":"入门","chapterRole":"opening_thesis","thesisRole":"立出全书主线、支柱图谱与研读坐标"}]}'
+    (hasIntent
+      ? '"chapters":[{"name":"第 1 章: 本视角核心命题与真实代码载体","summary":"围绕该视角命题展开的具体教学意图","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"本视角下的核心设计维度","phase":"入门","chapterRole":"opening_thesis","thesisRole":"立出全书主线、支柱图谱与研读坐标"}]}'
+      : '"chapters":[{"name":"第 1 章: 章节标题","summary":"核心教学意图","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"所属分卷","phase":"入门","chapterRole":"opening_thesis","thesisRole":"立出全书主线、支柱图谱与研读坐标"}]}')
   );
 }
 
@@ -230,12 +237,14 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
           '微内核范式下 single_masterclass 单章大师课不设分卷（省略 partTitle），dual_kernel_app 至多 2 卷（内核原理 + 应用实战）！',
         ...(hasIntent
           ? [
-              '专题聚焦放行（thematic）: 若用户围栏意图聚焦特定子域或模块，排除无关子系统的同时必须将释放的章节配额重新投入目标域的垂直机制拆解——除非用户明确要求极简速通或仓库为微内核，否则不得简单删成 2~3 章残缺骨架，应重新规划为完整清晰的递进大纲；',
+              '专题聚焦与视角收敛（thematic）: 若用户围栏意图聚焦特定子域、机制或评判视角，排除无关子系统的同时将章节聚焦在目标主题的深度拆解上——既不简单删成 2~3 章残缺骨架，也不为凑章数强行拉入用户未点名的旁支模块稀释主线；',
             ]
           : []),
-        ...(isFaithful ? [] : bookBriefContractLines(presetLensHint)),
+        ...(isFaithful ? [] : bookBriefContractLines(presetLensHint, hasIntent)),
         '2. 通俗易懂与直击机制（认知单元 ≠ 物理文件，杜绝学术八股）：\n' +
-          '  - 【严禁内部维度词汇】严禁直接使用“门面契约”、“领域模型”、“核心执行引擎”、“特化算法”、“规范约束”等架构分类套话作为章节标题！严禁把上方地图的内部指标词带入章节标题（subsystem/topology/layer/hot 等内部拓扑与热度术语，读者不可见）；分卷 partTitle 必须采用工程师业务语境命名（如“智能路由与门面调度”、“偏好数据集与输入预处理”），且严禁携带 Part 1/维度 1/第 N 卷 等序数前缀（系统按首现次序自动编号）；章节标题必须采用工程师日常交流的直观语言，直击具体业务角色与工作机制（如“智能路由分流”、“网络寻址与缓冲区”、“实例状态控制”）；\n' +
+          (hasIntent
+            ? '  - 【由视角命题驱动分卷与标题】分卷 partTitle 必须体现本视角下的核心维度/支柱（严禁携带 Part 1/维度 1/第 N 卷 等序数前缀）；章节标题必须直接点出本章在当前视角下论证的具体设计取舍、张力或原则及其真实代码载体，让读者仅看目录即能感知视角主线；严禁使用“门面契约/领域模型/核心执行引擎”等抽象分类套话，严禁出现 subsystem/topology/layer/hot 等内部指标词；\n'
+            : '  - 【严禁内部维度词汇】严禁直接使用“门面契约”、“领域模型”、“核心执行引擎”、“特化算法”、“规范约束”等架构分类套话作为章节标题！严禁把上方地图的内部指标词带入章节标题（subsystem/topology/layer/hot 等内部拓扑与热度术语，读者不可见）；分卷 partTitle 必须采用工程师业务语境命名（如“智能路由与门面调度”、“偏好数据集与输入预处理”），且严禁携带 Part 1/维度 1/第 N 卷 等序数前缀（系统按首现次序自动编号）；章节标题必须采用工程师日常交流的直观语言，直击具体业务角色与工作机制（如“智能路由分流”、“网络寻址与缓冲区”、“实例状态控制”）；\n') +
           '  - 【严禁末尾括号堆砌符号】严禁在章节名称末尾使用括号罗列符号清单（反例：`第 1 章: 门面契约与域名匹配体系 (Domain、NewDomain 与 matcherset)` ✗，`第 4 章: 核心执行引擎: 命令框架 (Command、errors)` ✗）；\n' +
           '  - 【符号自然融入技术陈述】提取到的核心代码符号必须作为主语或宾语自然融入技术陈述，阐明具体机制（正例：`第 1 章: 智能路由分流：基于 matcherset 的域名匹配机制` ✓，`第 2 章: 高效网络寻址：Address、Port 与 multi_buffer 内存管理` ✓）；若核心文件为脚本或工具（如 train.py, utils.py），必须提炼其业务职责与设计模式（如「训练流程主循环与评估调度」、「分布式通信与辅助工具集」）；严禁直接在章节名称中拼接物理文件名，严禁出现任何代码文件扩展名后缀（如 .py, .ts, .js, .go, .rs, .java, .cpp 等）；',
         '3. 认知粒度守恒与三大物理定律（CRITICAL & MANDATORY）：\n' +
@@ -277,10 +286,10 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
         `必须且仅能使用 ${targetLanguage} 输出全部文字（语言契约）`,
         '直接输出纯 JSON 对象（格式死锁）：无思考过程、无解释、无 markdown 围栏',
         'files 中的路径必须逐字来自上述子系统多尺度地图：虚构路径一票否决，RealPaths 求交装甲会静默剔除任何幻觉路径',
-        '章节名称必须是通俗易懂的技术机制或业务角色，严禁出现“门面契约/领域模型”等抽象套话，严禁出现 subsystem/topology/layer/hot 等内部拓扑与热度指标词，严禁末尾带括号罗列符号清单 (A、B 与 C)，严禁出现 .py/.ts/.go 等代码文件扩展名',
+        '章节名称必须紧扣本视角命题与真实代码载体，严禁出现“门面契约/领域模型”等抽象套话，严禁出现 subsystem/topology/layer/hot 等内部拓扑与热度指标词，严禁末尾带括号罗列符号清单 (A、B 与 C)，严禁出现 .py/.ts/.go 等代码文件扩展名',
         '若沙盒意图含时间预算（如「一天看完」「浓缩为 N 课时」），以该预算压制章节数（极速通关最低可至 1 核心章）',
         '若沙盒意图指定侧重目录，优先将其置于前序核心章节',
-        '专题聚焦重构：若围栏意图聚焦特定主题，排除无关子系统的同时把章节配额重新投入目标域的机制拆解；除非用户明确要求极简速通或仓库属于微内核，否则不得简单删减成 2~3 章残缺大纲',
+        '专题聚焦重构：若围栏意图聚焦特定主题，排除无关子系统并以视角收敛为先——围绕指定核心承载物自然成章，既不简单删成 2~3 章残缺大纲，也不为凑章数拉入未点名的旁支模块',
         ...(isCheatsheet
           ? ['速查手册模式（cheatsheet）：章节必须按安装上手、CLI/配置参考、核心公开 API、examples 实战配方与常见问题等使用者任务组织，优先采用 README、清单文件、examples 与公开门面文件，严禁强行堆砌内部源码实现章']
           : []),
@@ -475,14 +484,14 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
               '注意：thematic_slice 仅控制作用域边界（允许过滤无关目录），绝不意味着要把完整课程压缩成 2~3 章小碎片！严禁凭猜测判定，判定唯一依据是用户围栏意图的语义；',
             ]
           : []),
-        ...(isFaithful ? [] : bookBriefContractLines(presetLensHint)),
+        ...(isFaithful ? [] : bookBriefContractLines(presetLensHint, hasIntent)),
         ...(archetypeFocus ? [`学习者画像叙事侧重(必须贯穿章节规划与叙事): ${archetypeFocus}。`] : []),
         '',
         '要求:',
         ...(hasIntent
           ? [
-              '1. 认知模块划分随意图分流: full_repo 时全书划分为 2~4 个认知模块（moduleTitle），格式统一为“模块 N: [模块主题]”（例如“模块 1: 架构全景与环境准备”）;thematic_slice（目标域独立重构）时围绕用户保留与深化的目标域重新划分 2~4 个递进式认知模块（按启动链路/入口结构→核心机制/状态抽象→编排/协议→子场景实战递进；仅当目标域本身是单一微组件时允许 1 个模块），严禁包含用户明确移除的模块，也严禁在目标域之外编造无关全仓凑数章;',
-              `2. 体量守恒与深化重排（CRITICAL）: full_repo 时${chapterGuidance},最多 ${maxChapters} 章,从上手到进阶到实战,循序渐进;thematic_slice 时除非用户明确选定紧凑篇幅或要求“浓缩为 N 章/一天速通”，否则严禁在旧大纲基础上只删减剩余 2~3 章！必须将排除无关模块后释放的章节配额重新投入到用户保留与深化的核心主题中（${chapterGuidance}，常规重构通常规划 5~9 章，含深入剖析/源码解析/多示例拆解时规划 7~12 章，最多 ${maxChapters} 章，受目标作用域内真实文件与机制密度约束），按启动链路、底层设计、任务编排、工具调用、消息流转与典型子应用分别独立成章;`,
+              '1. 认知模块划分随意图分流: full_repo 时全书划分为 2~4 个认知模块（moduleTitle），格式统一为“模块 N: [模块主题]”（例如“模块 1: 架构全景与环境准备”）;thematic_slice（目标域独立重构）时必须以 bookBrief 的核心支柱与用户视角的组织维度划分 2~4 个高内聚认知模块（而非照搬通用模块清单；仅当目标域本身是单一微组件时允许 1 个模块），严禁包含用户明确移除的模块，也严禁在目标域之外编造无关全仓凑数章;',
+              `2. 体量守恒与深化重排（CRITICAL）: full_repo 时${chapterGuidance},最多 ${maxChapters} 章,从上手到进阶到实战,循序渐进;thematic_slice 时严禁在旧大纲基础上简单删成 2~3 章残缺骨架，同时严格遵循「视角收敛优先于凑章数」——围绕用户明确指定的视角支柱与核心承载物规划紧凑闭环（常规围绕指定承载物自然形成 5~7 章即可，含多子域深度剖析时按真实机制密度扩展至最多 ${maxChapters} 章），绝不为了填满默认章数而强行拉入用户未点名的旁支模块稀释主线;`,
             ]
           : [
               '1. 全书必须划分为 2~4 个认知模块（moduleTitle），格式统一为“模块 N: [模块主题]”（例如“模块 1: 架构全景与环境准备”）；',
@@ -497,7 +506,9 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
           : [
               '5. 每章 targetPaths 从骨架图的缩进子分区行中挑选 1-4 个路径,且必须原样复制骨架行中的路径标识——严禁添加仓库根名前缀(反例: xray-core/transport ✗ 应为 transport)、严禁绝对路径、严禁凭记忆改写;可用 README 等根文件;禁止使用仓库根名,禁止编造;',
             ]),
-        '6. name 与 summary 必须通俗易懂，直击核心工程机制与教学意图：用目标语言阐明该模块解决什么问题、如何工作；严禁使用“门面契约”、“领域模型”、“核心执行引擎”等抽象分类套话；严禁在章节名称末尾使用括号机械堆砌符号（反例：“第 2 章: 传输协议 (TCP、UDP)” ✗，正例：“第 2 章: 网络传输层实现：TCP 与 UDP 协议栈封装” ✓）；严禁把骨架行中的原始目录名/文件名直接充当标题（反例：“第 2 章: transport” ✗）；章节名称严禁包含任何代码文件扩展名后缀（如 .py, .ts, .go, .rs 等）；name 严控在 35 字以内（英文 <= 60 chars）；summary 严控在 60 字以内（英文 <= 100 chars，仅陈述教学意图与模块核心职责，严禁长篇展开或写小作文）；',
+        hasIntent
+          ? '6. name 与 summary 必须由 bookBrief 与本章 thesisRole 直接派生：章节名称直陈本章在当前视角下论证的具体设计命题、取舍张力或核心结论及其真实代码载体（让读者仅看目录就能一眼感知自定义视角），严禁退化为脱离视角的通用模块清单，严禁使用“门面契约/领域模型/核心执行引擎”等抽象分类套话，严禁末尾带括号机械堆砌符号，严禁把原始目录名/文件名或代码扩展名（.py/.ts/.go/.rs 等）充当标题；name 严控在 35 字以内（英文 <= 60 chars）；summary 严控在 60 字以内（英文 <= 100 chars，一句话点明本视角下的论证意图）；'
+          : '6. name 与 summary 必须通俗易懂，直击核心工程机制与教学意图：用目标语言阐明该模块解决什么问题、如何工作；严禁使用“门面契约”、“领域模型”、“核心执行引擎”等抽象分类套话；严禁在章节名称末尾使用括号机械堆砌符号（反例：“第 2 章: 传输协议 (TCP、UDP)” ✗，正例：“第 2 章: 网络传输层实现：TCP 与 UDP 协议栈封装” ✓）；严禁把骨架行中的原始目录名/文件名直接充当标题（反例：“第 2 章: transport” ✗）；章节名称严禁包含任何代码文件扩展名后缀（如 .py, .ts, .go, .rs 等）；name 严控在 35 字以内（英文 <= 60 chars）；summary 严控在 60 字以内（英文 <= 100 chars，仅陈述教学意图与模块核心职责，严禁长篇展开或写小作文）；',
         '7. 各章 targetPaths 必须以不同分区为主——仅第 1 章允许指向仓库根/README,其余章禁止全部指向同一分区;hot 高的分区优先安排核心章;',
         '8. 每章标注 phase(入门/进阶/实战);骨架未覆盖的分区不必强塞章节;',
         ...(blueprintSection
@@ -520,12 +531,12 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
       if (hasIntent) {
         lines.push('输出范例（full_repo 全仓模式，严禁输出 focusFiles 字段）:');
         lines.push(fullRepoExample);
-        lines.push('输出范例（thematic_slice 目标域独立重构模式，排除无关模块后沿核心机制拆深为多模块完整大纲）:');
+        lines.push('输出范例（thematic_slice 目标域独立重构模式，由 bookBrief 核心支柱反向派生分卷、收敛章节与命题式标题）:');
         const thematicExample = isFaithful
           ? '{"curriculumMode":"matrix","intentMode":"thematic_slice","chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false}]}'
           : '{"curriculumMode":"matrix","intentMode":"thematic_slice",' +
             briefPrefix +
-            '"chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false,"chapterRole":"opening_thesis","thesisRole":"确立视角与全书支柱导览"},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"拆解状态机主干"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"剖析工具协议边界"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false,"chapterRole":"closing_synthesis","thesisRole":"按核心支柱纵向收束全书"}]}';
+            '"chapters":[{"moduleTitle":"模块 1: 视角维度一（由核心支柱派生）","name":"第 1 章: 立论坐标：从最小入口读懂核心设计取舍","summary":"用代表性入口文件立出全书主线、支柱图谱与研读坐标","targetPaths":["apps/cli"],"phase":"入门","drillDown":false,"chapterRole":"opening_thesis","thesisRole":"确立视角主线与核心支柱坐标"},{"moduleTitle":"模块 1: 视角维度一（由核心支柱派生）","name":"第 2 章: 命题一落地：状态边界如何在主循环中收敛","summary":"对比常见冗余写法，拆解主循环的最小状态抽象与取舍","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"论证支柱一在主循环中的源码实现与代价"},{"moduleTitle":"模块 2: 视角维度二（由核心支柱派生）","name":"第 3 章: 命题二落地：用回调契约隔离工具扩展边界","summary":"剖析注册协议如何在零继承前提下保持扩展安全边界","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"论证支柱二的接口隔离与边界权衡"},{"moduleTitle":"模块 2: 视角维度二（由核心支柱派生）","name":"第 4 章: 纵向收束：跨模块回执与可迁移设计原则","summary":"按核心支柱汇总全书源码回执、代价账本与适用边界","targetPaths":["apps/examples"],"phase":"实战","drillDown":false,"chapterRole":"closing_synthesis","thesisRole":"按核心支柱纵向收束全书回执与权衡边界"}]}';
         lines.push(thematicExample);
       } else {
         lines.push(fullRepoExample);
@@ -561,10 +572,10 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
         `必须且仅能使用 ${targetLanguage} 输出全部文字（语言契约）`,
         '直接输出纯 JSON 对象（格式死锁）：无思考过程、无解释、无 markdown 围栏',
         'targetPaths 必须逐字来自骨架图：虚构路径一票否决，RealPaths 求交装甲会静默剔除任何幻觉路径',
-        '章节名称必须是通俗易懂的工程机制或模块职责，严禁使用“门面契约/领域模型”等抽象架构分类词，严禁末尾带括号罗列符号清单，严禁出现 .py/.ts/.go 等代码文件扩展名',
+        '章节名称必须紧扣本视角命题与真实代码载体，严禁使用“门面契约/领域模型”等抽象架构分类词，严禁末尾带括号罗列符号清单，严禁出现 .py/.ts/.go 等代码文件扩展名',
         '若沙盒意图含时间预算（如「一天看完」「浓缩为 N 课时」），以该预算压制章节数（极速通关最低可至 3 核心章）',
         '若沙盒意图指定侧重目录，优先将其置于前序核心章节',
-        '专题聚焦重构（thematic_slice）必须排除与用户主题无关的目录，同时将释放出的章节配额投入目标主题的垂直拆解——除非用户明确要求极简速通，否则严禁简单删成 2~3 章残缺大纲，必须重新生成结构完整的新大纲',
+        '专题聚焦重构（thematic_slice）必须排除与用户主题无关的目录，并以视角收敛为先：围绕用户指定的核心承载物自然成章，既不简单删成 2~3 章残缺骨架，也不为凑章数强行拉入未点名的旁支模块',
         'focusFiles 必须逐字来自骨架图中的符号索引与文件清单：虚构路径一票否决，RealPaths 求交装甲会静默剔除任何幻觉路径',
         ...(isCheatsheet
           ? ['速查手册模式（cheatsheet）：规划重点为安装上手、核心公开 API/CLI、配置表与常见用法示例（Outside-In），避免纯内部底层源码章']

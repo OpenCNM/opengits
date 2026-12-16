@@ -92,6 +92,7 @@ const KNOWN_EXTRA_IDENTIFIERS = new Set([
   'docPath', // outline.sql: OutlineNode 与 Document 连接投影别名
   'jobClaimedAt', // outline.sql: tj."claimedAt" AS "jobClaimedAt" 投影别名
   'jobCreatedAt', // outline.sql: tj."createdAt" AS "jobCreatedAt" 投影别名
+  'jobUpdatedAt', // outline.sql: tj."updatedAt" AS "jobUpdatedAt" 投影别名
   'docStatus', // outline.sql: OutlineNode 与 Document 连接投影别名
   'jobStatus', // outline.sql: Document 与 TranscriptionJob 连接投影别名
 ]);

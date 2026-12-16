@@ -376,10 +376,14 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(faithful).not.toContain('全书视角导演剧本');
     expect(faithful).not.toContain('"bookBrief"');
 
-    // 视角中立：两个入口都不再预设架构师人设 / 公理宣言 / 决策矩阵
+    // 视角中立：两个入口都不再预设架构师人设 / 公理宣言 / 决策矩阵，且自定义视角由 bookBrief 反向统领大纲结构与收敛度
     const planPrompt = await op.compile({ skeleton: 'root/\n  core/', customPrompt: '安全审计视角' });
     expect(planPrompt).toContain('全书视角导演剧本（bookBrief + chapterRole，CRITICAL）');
     expect(planPrompt).toContain('"bookBrief":{');
+    expect(planPrompt).toContain('视角统领大纲');
+    expect(planPrompt).toContain('视角收敛优先于凑章数');
+    expect(withAngle).toContain('视角统领大纲');
+    expect(plainStandard).not.toContain('视角统领大纲');
     for (const text of [withAngle, planPrompt, plainStandard, cheatsheet]) {
       expect(text).not.toContain('架构师人设');
       expect(text).not.toContain('宏观理念宣言');
