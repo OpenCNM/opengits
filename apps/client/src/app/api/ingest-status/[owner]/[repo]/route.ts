@@ -72,8 +72,8 @@ export const GET = defineRoute<{ owner: string; repo: string }>({
     const sidecarRes = await callSidecar<IngestStatusSidecarResponse>(
       '/v1/repos/ingest-status',
       {
-        owner,
-        repo,
+        owner: resolved?.repository?.owner ?? owner,
+        repo: resolved?.repository?.repo ?? repo,
         branch,
         edition: effectiveEdition,
         userId: userId || null,
@@ -118,9 +118,16 @@ export const GET = defineRoute<{ owner: string; repo: string }>({
     const titleMap = new Map<string, string>();
     const orderedPaths: string[] = [];
 
+    const { getActiveOutline, allChaptersInTeachingOrder } = await import('@/lib/outline-reader');
+    const activeOutline = await getActiveOutline(repository.id).catch((err) => {
+      console.warn('[ingest-status] Failed to read active outline:', err);
+      return null;
+    });
+
     const navTree = await resolveEffectiveNavTree(repository.id, {
       owner: repository.owner,
       repo: repository.repo,
+      outline: activeOutline,
       fallbackNavTree: repository.navTree,
     });
 
@@ -146,10 +153,27 @@ export const GET = defineRoute<{ owner: string; repo: string }>({
         }
       }
     };
-    try {
-      traverseNavTree(navTree as any[]);
-    } catch (e) {
-      console.error('Error parsing navTree in status route', e);
+
+    // Derive queue order from the full active outline (all statuses), because navTree intentionally filters to PROCESSED-only.
+    if (activeOutline) {
+      const seenOutlinePaths = new Set<string>();
+      for (const ch of allChaptersInTeachingOrder(activeOutline)) {
+        for (const node of ch.nodes || []) {
+          if (!node.docPath || seenOutlinePaths.has(node.docPath)) continue;
+          seenOutlinePaths.add(node.docPath);
+          orderedPaths.push(node.docPath);
+          const title = node.title || ch.title;
+          if (title) titleMap.set(node.docPath, title);
+        }
+      }
+    }
+
+    if (orderedPaths.length === 0) {
+      try {
+        traverseNavTree(navTree as any[]);
+      } catch (e) {
+        console.error('Error parsing navTree in status route', e);
+      }
     }
 
     const { getEffectiveRuntimeConcurrency } = await import('@/lib/gateway/policy');

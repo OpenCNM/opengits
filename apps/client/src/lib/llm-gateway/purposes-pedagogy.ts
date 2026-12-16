@@ -10,6 +10,7 @@ import {
   normalizeCurriculumBlueprint,
   renderLessonPlan,
   isCheatsheetStyle,
+  isFaithfulStyle,
   TEACHING_BRIEF_HEADER,
   STALE_REWRITE_CONTRACT_GUARD,
   CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE,
@@ -159,12 +160,13 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
         ? `[PRIMARY CUSTOM ANGLE CONTRACT — 第一叙事视角]\n用户自定义聚焦意图："${intent}"\n- 本章的 pedagogicalArc、核心心智模型、Mermaid 图表策略与 narrativeGuidelines 必须以该自定义视角为**第一主轴**（而非套用常规机制科普模板再在结尾贴口号）；\n- 每一个教学台阶都必须明确规划对应的真实源码证据（具体结构体/函数/命名/边界取舍）与可验证结论，若用户要求对比或提炼设计原则，必须指定结合本章真实源码的非玩具级工程对照。\n`
         : '';
       const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
+      const isFaithful = isFaithfulStyle(variables.stylePreset);
       const stylePresetSection = isCheatsheet ? `\n${CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE}\n` : '';
       const slotMenuText = String(variables.slotMenuSection ?? '').trim();
       const executionSpineText = typeof variables.executionSpineSection === 'string' ? variables.executionSpineSection.trim() : '';
       const intentBriefText = typeof variables.intentBriefSection === 'string' ? variables.intentBriefSection.trim() : '';
-      // A cheatsheet is a reference manual: the book-level narrative contract governs the teaching arc only.
-      const bookBriefText = !isCheatsheet && typeof variables.bookBriefSection === 'string'
+      // Every non-faithful preset (including cheatsheet) inherits the unified bookBrief compiled for its active lens.
+      const bookBriefText = !isFaithful && typeof variables.bookBriefSection === 'string'
         ? variables.bookBriefSection.trim()
         : '';
       const compiled = await PromptRegistry.getCompiledPrompt('chapter_pedagogy_compiler', {
@@ -380,18 +382,20 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
         : '';
 
       const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
+      const isFaithful = isFaithfulStyle(variables.stylePreset);
       const promptKey = isCheatsheet ? 'cheatsheet_chapter_author' : 'pedagogy_rewrite';
       const hasCustomPrompt = typeof variables.customPrompt === 'string' && variables.customPrompt.trim().length > 0;
-      // A cheatsheet is a reference manual: neither the narrative contract nor the contrast lens applies to it.
-      const bookBriefText = !isCheatsheet && typeof variables.bookBriefSection === 'string'
+      // Unified bookBrief applies to all non-faithful presets (including cheatsheet); counterfactual contrast & deep-dive
+      // essay enforcement still stay off for cheatsheet to preserve its Outside-In concise reference tone.
+      const bookBriefText = !isFaithful && typeof variables.bookBriefSection === 'string'
         ? variables.bookBriefSection.trim()
         : '';
       const contractReference = bookBriefText ? ' and [BOOK-LEVEL NARRATIVE CONTRACT] above' : '';
       const customAngleEnforcement = hasCustomPrompt && !isCheatsheet
-        ? '\n- PRIMARY LENS ENFORCEMENT: Treat the user custom angle' + contractReference + ' as the chapter\'s governing analytical lens throughout every major section (NOT a decorative intro/outro tag). Anchor every thesis, verdict, or contrast in concrete quoted source code from this chapter (`[CONTRACT]` type/struct/header definitions and `[SPINE]` execution functions). When contrasting a common implementation against this codebase\'s choice, you MAY include one short illustrative snippet, labeled as illustrative on its first comment line (e.g. `// 常见写法（示意）`) and carrying NO `[File N]` handle, immediately adjacent to the real `[File N#symbol]` source slot so readers see concrete differences instead of abstract slogans.'
+        ? '\n- PRIMARY LENS ENFORCEMENT: Treat the user custom angle' + contractReference + ' as the chapter\'s governing analytical lens throughout every major section (NOT a decorative intro/outro tag). Structure each major design discussion like a master teacher: stage the real engineering tension / why a naive approach breaks -> dissect the author\'s concrete source mechanism -> explain WHY it works at first principles -> close with its cost and when NOT to copy it. Anchor every thesis, verdict, or contrast in concrete quoted source code from this chapter (`[CONTRACT]` type/struct/header definitions and `[SPINE]` execution functions). When contrasting a common implementation against this codebase\'s choice, you MAY include one short illustrative snippet, labeled as illustrative on its first comment line (e.g. `// 常见写法（示意）`) and carrying NO `[File N]` handle, immediately adjacent to the real `[File N#symbol]` source slot so readers see concrete differences instead of abstract slogans.'
         : '';
       const dualSidedTradeoffDirective = !isCheatsheet
-        ? '\n- DUAL-SIDED TRADE-OFF LEDGER: For each core design choice in the current codebase, state BOTH the concrete physical gain it wins AND the real engineering cost, invariant burden, or applicability boundary where you should NOT copy this pattern—grounded strictly in present source code and author notes (avoid one-sided praise).' +
+        ? '\n- DUAL-SIDED TRADE-OFF LEDGER & LANGUAGE FACT DISCIPLINE: For each core design choice in the current codebase, state BOTH the concrete physical gain it wins AND the real engineering cost, invariant burden, or applicability boundary where you should NOT copy this pattern—grounded strictly in present source code and author notes (avoid one-sided praise). Never overstate language-level guarantees (e.g. in C, a bare `typedef` alias does NOT trigger a hard nominal compiler error on implicit narrowing; verify exact bit masks, return conventions, and macro expansions against the quoted source). Weave counterfactual failure consequences naturally into fluent prose—NEVER print raw prompt meta-labels like `【反事实推演】` in the lesson text.' +
           '\n- EXPLORABLE INTERACTIVE WIDGETS (OPTIONAL, MAX 1-2 PER CHAPTER): When a concrete mechanism genuinely benefits from hands-on interactive inspection, you MAY embed a strict valid JSON fenced block using one of these 3 exact fence languages (NEVER hand-write JSX for them; omit if plain prose/Mermaid is clearer):' +
           '\n  1) ```memory-layout``` for struct/packet/bit-field layouts & comparisons: {"title":"...","unit":"B"|"bit","variants":[{"label":"...","fields":[{"name":"...","type":"...","size":1,"kind":"meta"|"tag"|"payload"|"padding"|"pointer","pointer":"optional","note":"..."}]}],"sourceRef":{"file":"verified/path","symbol":"..."}}' +
           '\n  2) ```state-stepper``` for 2-6 step state-machine/rehash/scheduler transitions: {"title":"...","frames":[{"label":"...","summary":"...","highlight":"optional","states":[{"name":"...","value":"...","status":"idle"|"active"|"mutated"|"done"|"warn"}],"sourceRef":{"file":"verified/path","symbol":"..."}}]}' +

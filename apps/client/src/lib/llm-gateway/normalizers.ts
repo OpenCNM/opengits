@@ -295,7 +295,7 @@ export function normalizeOutlinePlan(raw: unknown): unknown {
     return ch;
   });
 
-  const normalizedBookBrief = normalizeBookBrief(obj.bookBrief);
+  const normalizedBookBrief = normalizeBookBrief(obj.bookBrief, healedChapters.length);
 
   let mode = String(obj.curriculumMode ?? '').toLowerCase().trim();
   if (mode !== 'single' && mode !== 'matrix') {
@@ -352,11 +352,15 @@ const VALID_EVIDENCE_PREFERENCES = new Set([
   'balanced',
 ]);
 
-export function normalizeBookBrief(raw: unknown): Record<string, unknown> | undefined {
+export function normalizeBookBrief(raw: unknown, maxChapter?: number): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return undefined;
   }
   const src = raw as Record<string, unknown>;
+  const chapterUpperBound =
+    typeof maxChapter === 'number' && Number.isInteger(maxChapter) && maxChapter >= 1
+      ? Math.min(maxChapter, 20)
+      : 20;
   const clamp = (val: unknown, max: number): string => {
     if (typeof val !== 'string') return '';
     const t = val.trim();
@@ -380,6 +384,38 @@ export function normalizeBookBrief(raw: unknown): Record<string, unknown> | unde
   const prefRaw = typeof src.evidencePreference === 'string' ? src.evidencePreference.trim().toLowerCase() : '';
   const evidencePreference = VALID_EVIDENCE_PREFERENCES.has(prefRaw) ? prefRaw : 'balanced';
 
+  const normalizePillars = (val: unknown): Array<Record<string, unknown>> | undefined => {
+    if (!Array.isArray(val)) return undefined;
+    const out: Array<Record<string, unknown>> = [];
+    for (const item of val) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const name = clamp(rec.name, 40);
+      // Accept legacy tension/whyItWorks keys so persisted or older-model briefs normalize cleanly.
+      const focus = clamp(rec.focus, 120) || clamp(rec.tension, 120);
+      const takeaway = clamp(rec.takeaway, 140) || clamp(rec.whyItWorks, 140);
+      if (!name || !focus || !takeaway) continue;
+      const refs = Array.isArray(rec.chapterRefs)
+        ? Array.from(
+            new Set(
+              rec.chapterRefs
+                .map((n) => (typeof n === 'number' ? Math.trunc(n) : Number.parseInt(String(n), 10)))
+                .filter((n) => Number.isInteger(n) && n >= 1 && n <= chapterUpperBound)
+            )
+          ).slice(0, 6)
+        : [];
+      out.push({
+        name,
+        focus,
+        takeaway,
+        ...(refs.length > 0 ? { chapterRefs: refs } : {}),
+      });
+      if (out.length >= 5) break;
+    }
+    return out.length >= 2 ? out : undefined;
+  };
+  const conceptPillars = normalizePillars(src.conceptPillars);
+
   if (
     !architectPersona ||
     !macroThesis ||
@@ -395,6 +431,7 @@ export function normalizeBookBrief(raw: unknown): Record<string, unknown> | unde
     architectPersona,
     macroThesis,
     evaluationAxes,
+    ...(conceptPillars ? { conceptPillars } : {}),
     evidencePreference,
     chapterLensProtocol,
     openingDirective,
@@ -497,7 +534,7 @@ export function normalizeOutlineMap(raw: unknown): unknown {
     return ch;
   });
 
-  const normalizedBookBrief = normalizeBookBrief(obj.bookBrief);
+  const normalizedBookBrief = normalizeBookBrief(obj.bookBrief, healedChapters.length);
   const { bookBrief: _rawBookBrief, ...restObj } = obj;
 
   return {

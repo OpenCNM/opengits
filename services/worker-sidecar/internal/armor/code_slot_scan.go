@@ -134,6 +134,13 @@ func scanFencedBlockResidual(block string, blockIndex int) (ResidualSlot, bool) 
 			Snippet:    truncateResidualSnippet(firstLine),
 		}, true
 	}
+	if isProgrammingFenceLang(fenceLineLang(firstLine)) && !hasRealCodeBody(body) {
+		return ResidualSlot{
+			BlockIndex: blockIndex,
+			Kind:       ResidualKindEmptyBlock,
+			Snippet:    truncateResidualSnippet(firstLine),
+		}, true
+	}
 	return ResidualSlot{}, false
 }
 
@@ -368,7 +375,7 @@ func EnumerateFencedBlocks(mdxContent string) []FencedBlockView {
 			FirstLine:      firstLine,
 			Lang:           fenceLineLang(firstLine),
 			Body:           body,
-			BodyDroppable:  blockBodyDroppable(body),
+			BodyDroppable:  blockBodyDroppable(firstLine, body),
 			PrecedingProse: parts[i-1],
 		})
 	}
@@ -451,9 +458,12 @@ func fenceLineLang(firstLine string) string {
 	return strings.TrimSpace(rest[:langEnd])
 }
 
-func blockBodyDroppable(body string) bool {
+func blockBodyDroppable(firstLine, body string) bool {
 	content := strings.TrimSpace(stripClosingFenceLine(body))
 	if content == "" {
+		return true
+	}
+	if isProgrammingFenceLang(fenceLineLang(firstLine)) && !hasRealCodeBody(body) {
 		return true
 	}
 	for _, ln := range strings.Split(content, "\n") {
@@ -470,6 +480,20 @@ func blockBodyDroppable(body string) bool {
 		return false
 	}
 	return true
+}
+
+var nonProgrammingFenceLangs = map[string]bool{
+	"": true, "mermaid": true, "memory-layout": true, "state-stepper": true, "tradeoff-matrix": true,
+	"plantuml": true, "puml": true, "d2": true, "dot": true, "graphviz": true, "erd": true,
+	"text": true, "txt": true, "plain": true, "plaintext": true,
+	"markdown": true, "md": true, "mdx": true,
+	"bash": true, "sh": true, "zsh": true, "shell": true, "console": true, "terminal": true,
+	"json": true, "jsonc": true, "yaml": true, "yml": true, "toml": true, "ini": true, "env": true,
+	"diff": true, "csv": true, "xml": true, "http": true,
+}
+
+func isProgrammingFenceLang(lang string) bool {
+	return !nonProgrammingFenceLangs[strings.ToLower(strings.TrimSpace(lang))]
 }
 
 var diagramFenceLangs = map[string]bool{

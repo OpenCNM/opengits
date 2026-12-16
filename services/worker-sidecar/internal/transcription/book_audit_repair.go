@@ -121,6 +121,10 @@ func repairBookAuditDefects(ctx context.Context, cfg Config, deps BodyDeps, stor
 	if prep.Doc.RepoProfile != nil {
 		snapshots = chapter.ParseModuleSnapshots(prep.Doc.RepoProfile["codeClusters"])
 	}
+	digestByPath := make(map[string]bookAuditChapterDigest, len(digests))
+	for _, dg := range digests {
+		digestByPath[dg.Path] = dg
+	}
 	docByID := make(map[string]BookAuditDoc, len(docs))
 	filesByPath := map[string][]string{}
 	for _, d := range docs {
@@ -151,7 +155,17 @@ func repairBookAuditDefects(ctx context.Context, cfg Config, deps BodyDeps, stor
 			switch defect.IssueType {
 			case bookDefectIntroMismatch:
 				patched, err = repairChapterIntro(ctx, deps.Llm, prep, working, defect, uid)
-			case bookDefectThinCode, bookDefectPeripheralOnly:
+			case bookDefectThinCode:
+				patched, err = enrichChapterCode(ctx, cfg, deps, prep, working, defect, uid)
+			case bookDefectPeripheralOnly:
+				// Only run code enrichment when the chapter actually lacks anchored source evidence;
+				// chapters flagged solely for prose symbol density should not get redundant tail sections.
+				if dg, hasDigest := digestByPath[defect.ChapterPath]; hasDigest &&
+					dg.MainAnchored >= 2 &&
+					dg.MainCodeBlocks > 0 &&
+					float64(dg.MainAnchored)/float64(dg.MainCodeBlocks) >= bookAuditAnchoredRatioFloor {
+					continue
+				}
 				patched, err = enrichChapterCode(ctx, cfg, deps, prep, working, defect, uid)
 			}
 			if err != nil {
@@ -355,6 +369,8 @@ func enrichChapterCode(ctx context.Context, cfg Config, deps BodyDeps, prep *Pre
 		return "", fmt.Errorf("enrich leadIn contains fences or headings")
 	}
 
+	existingSymbols := extractExistingAnchoredSymbols(doc.Content)
+
 	type acceptedSlot struct {
 		fenceHeader string
 		explanation string
@@ -366,6 +382,13 @@ func enrichChapterCode(ctx context.Context, cfg Config, deps BodyDeps, prep *Pre
 		aspect, err := validateSlotAnchor(slot.FileIndex, anchor, slot.Aspect, refs, index)
 		if err != nil {
 			return "", fmt.Errorf("slot rejected: %w", err)
+		}
+		// Never inject a hollow `:contract` function stub or re-anchor a symbol already present in the chapter.
+		if aspect == "contract" && !strings.HasPrefix(anchor, "L") {
+			aspect = "core"
+		}
+		if existingSymbols[anchor] {
+			continue
 		}
 		key := fmt.Sprintf("%d#%s", slot.FileIndex, anchor)
 		if seen[key] {
@@ -388,6 +411,9 @@ func enrichChapterCode(ctx context.Context, cfg Config, deps BodyDeps, prep *Pre
 			break
 		}
 	}
+	if len(accepted) == 0 {
+		return "", fmt.Errorf("all proposed enrich slots already anchored in chapter")
+	}
 
 	var sb strings.Builder
 	sb.WriteString("## " + title + "\n\n")
@@ -405,6 +431,19 @@ func enrichChapterCode(ctx context.Context, cfg Config, deps BodyDeps, prep *Pre
 
 func detectFenceLangForPath(path string) string {
 	return armor.DetectSourceLanguage(path)
+}
+
+func extractExistingAnchoredSymbols(content string) map[string]bool {
+	out := make(map[string]bool)
+	for _, b := range armor.EnumerateFencedBlocks(content) {
+		if !armor.IsResolvedFenceHeader(b.FirstLine) {
+			continue
+		}
+		if m := resolvedFenceSymbolRe.FindStringSubmatch(strings.TrimSpace(b.FirstLine)); len(m) >= 3 && m[2] != "" {
+			out[m[2]] = true
+		}
+	}
+	return out
 }
 
 func sectionTitlesOf(content string) string {

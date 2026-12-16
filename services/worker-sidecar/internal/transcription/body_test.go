@@ -1950,6 +1950,64 @@ func TestExtractBookBriefFromProfile(t *testing.T) {
 	}
 }
 
+func TestFormatBookBriefSectionForChapter_ConceptPillars(t *testing.T) {
+	brief := &cognitive.BookNarrativeBrief{
+		ArchitectPersona: "老派系统工程师",
+		MacroThesis:      "以不变量围栏驯服复杂度",
+		EvaluationAxes:   []string{"接口最小面", "前置条件锁死"},
+		ConceptPillars: []cognitive.BookConceptPillar{
+			// First pillar exercises canonical Focus/Takeaway fields; second exercises legacy Tension/WhyItWorks fallback + out-of-range Ch9 pruning.
+			{Name: "内外双层门禁", Focus: "错误码与断言混用", Takeaway: "内部违规调试期即爆、外部误用永久拦停", ChapterRefs: []int{1, 3}},
+			{Name: "单一出口收敛", Tension: "多处释放导致悬挂指针", WhyItWorks: "僵尸态把关闭路径收敛到唯一出口", ChapterRefs: []int{1, 4, 7, 9}},
+		},
+		ChapterLensProtocol: []string{"困境反例", "源码拆解", "原理与代价"},
+		OpeningDirective:    "先画全景图再入源码",
+		ClosingDirective:    "按命题收束全书",
+	}
+	tests := []struct {
+		name       string
+		role       string
+		order      int
+		want       []string
+		wantAbsent []string
+	}{
+		{
+			name:       "opening_thesis presents full panoramic map and prunes out-of-range chapter refs",
+			role:       cognitive.ChapterRoleOpeningThesis,
+			order:      1,
+			want:       []string{"Book-Wide Concept Pillars Map", "内外双层门禁", "Focus: 错误码与断言混用 | Takeaway: 内部违规调试期即爆", "单一出口收敛", "Focus: 多处释放导致悬挂指针 | Takeaway: 僵尸态把关闭路径收敛到唯一出口", "Ch1, Ch3", "Ch1, Ch4, Ch7"},
+			wantAbsent: []string{"[PRIMARY IN THIS CHAPTER]", "Ch9"},
+		},
+		{
+			name: "core_dissection marks owned pillar as PRIMARY and others as BOOK CONTEXT",
+			role: cognitive.ChapterRoleCoreDissection,
+			order: 3,
+			want: []string{
+				"内外双层门禁 [PRIMARY IN THIS CHAPTER] (Ch1, Ch3)",
+				"单一出口收敛 [BOOK CONTEXT] (Ch1, Ch4, Ch7)",
+			},
+		},
+		{
+			name:       "closing_synthesis organizes longitudinally by pillars",
+			role:       cognitive.ChapterRoleClosingSynthesis,
+			order:      7,
+			want:       []string{"Book-Wide Concept Pillars Synthesis", "内外双层门禁", "单一出口收敛"},
+			wantAbsent: []string{"[BOOK CONTEXT]"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := formatBookBriefSectionForChapter(brief, tt.role, "职责", tt.order, 7)
+			for _, w := range tt.want {
+				assert.Contains(t, got, w)
+			}
+			for _, a := range tt.wantAbsent {
+				assert.NotContains(t, got, a)
+			}
+		})
+	}
+}
+
 func TestUnanchoredContrastGrounding(t *testing.T) {
 	// An unanchored illustrative anti-pattern code fence alongside a real verified code fence passes grounding gate cleanly.
 	docWithContrast := "## 对比\n\n```c\n// 常见冗余写法（示意）\nstruct NaiveStr { size_t len; size_t cap; char *buf; };\n```\n\n```c // src/sds.h (L1-L1)\ntypedef char *sds;\n```\n"

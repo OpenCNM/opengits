@@ -481,6 +481,68 @@ var armorKnownTypeParamRe = regexp.MustCompile(`^<(?:T|K|V|P|R|E|Props|State|Con
 // Rewritten from JS lookbehind /(?<!\/)>/ via callback check for RE2 compatibility.
 var armorVoidTagRe = regexp.MustCompile(`(?i)<(br|hr|img)([^>]*?)>`)
 
+// transformOutsideInlineCode applies fn only to prose outside CommonMark inline backtick spans
+// so comparison operators (`db->nDb<=2`) and generics (`Map<K, V>`) inside inline code stay literal.
+func transformOutsideInlineCode(prose string, fn func(string) string) string {
+	if !strings.ContainsRune(prose, '`') {
+		return fn(prose)
+	}
+	var out strings.Builder
+	out.Grow(len(prose))
+	n := len(prose)
+	segStart := 0
+	i := 0
+	for i < n {
+		if prose[i] != '`' {
+			i++
+			continue
+		}
+		tickStart := i
+		for i < n && prose[i] == '`' {
+			i++
+		}
+		tickLen := i - tickStart
+		closeIdx := findMatchingBacktickClose(prose, i, tickLen)
+		if closeIdx < 0 {
+			// Unmatched backtick run stays part of normal prose.
+			continue
+		}
+		if tickStart > segStart {
+			out.WriteString(fn(prose[segStart:tickStart]))
+		}
+		end := closeIdx + tickLen
+		out.WriteString(prose[tickStart:end])
+		i = end
+		segStart = end
+	}
+	if segStart < n {
+		out.WriteString(fn(prose[segStart:]))
+	}
+	return out.String()
+}
+
+func findMatchingBacktickClose(s string, from int, tickLen int) int {
+	n := len(s)
+	i := from
+	for i < n {
+		if s[i] == '\n' && i+1 < n && s[i+1] == '\n' {
+			return -1
+		}
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		runStart := i
+		for i < n && s[i] == '`' {
+			i++
+		}
+		if i-runStart == tickLen {
+			return runStart
+		}
+	}
+	return -1
+}
+
 func SanitizeMdxForCompilation(mdxContent string) string {
 	if mdxContent == "" {
 		return ""
@@ -488,6 +550,29 @@ func SanitizeMdxForCompilation(mdxContent string) string {
 
 	stripped := armorClosedManifestRe.ReplaceAllString(mdxContent, "")
 	stripped = armorStripUnclosedManifests(stripped)
+
+	sanitizeProseSegment := func(seg string) string {
+		if seg == "" {
+			return seg
+		}
+		seg = armorLtEscapeRe.ReplaceAllString(seg, "&lt;$1")
+
+		seg = replaceAllSubmatch(armorGenericRe, seg, func(g []string) string {
+			m := g[0]
+			if armorJsxLikeRe.MatchString(m) && !armorKnownTypeParamRe.MatchString(m) {
+				return m
+			}
+			return strings.ReplaceAll(strings.ReplaceAll(m, "<", "&lt;"), ">", "&gt;")
+		})
+
+		seg = replaceAllSubmatch(armorVoidTagRe, seg, func(g []string) string {
+			if strings.HasSuffix(g[2], "/") {
+				return g[0]
+			}
+			return "<" + g[1] + g[2] + " />"
+		})
+		return seg
+	}
 
 	parts := armorSplitByFence(stripped)
 	for i := 0; i < len(parts); i += 2 {
@@ -497,24 +582,7 @@ func SanitizeMdxForCompilation(mdxContent string) string {
 		}
 
 		prose = mdpat.LlmSlotMetaLeakLineRe.ReplaceAllString(prose, "")
-		prose = armorLtEscapeRe.ReplaceAllString(prose, "&lt;$1")
-
-		prose = replaceAllSubmatch(armorGenericRe, prose, func(g []string) string {
-			m := g[0]
-			if armorJsxLikeRe.MatchString(m) && !armorKnownTypeParamRe.MatchString(m) {
-				return m
-			}
-			return strings.ReplaceAll(strings.ReplaceAll(m, "<", "&lt;"), ">", "&gt;")
-		})
-
-		prose = replaceAllSubmatch(armorVoidTagRe, prose, func(g []string) string {
-			if strings.HasSuffix(g[2], "/") {
-				return g[0]
-			}
-			return "<" + g[1] + g[2] + " />"
-		})
-
-		parts[i] = prose
+		parts[i] = transformOutsideInlineCode(prose, sanitizeProseSegment)
 	}
 
 	return strings.Join(parts, "")

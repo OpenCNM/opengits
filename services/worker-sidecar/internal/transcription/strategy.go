@@ -71,6 +71,7 @@ func (jitTranslateStrategy) Execute(ctx context.Context, env TranscriptionExecut
 		return BodyDone, content, nil
 	}
 
+	env.Reporter.Report(ctx, "正在请求模型生成译文...", 20, true)
 	llmCtx := env.Reporter.WrapContext(ctx, 20, 85, "文档翻译")
 	uid := env.RequestedBy
 	res, err := withLlmRetry(ctx, func() (LlmTextResult, error) {
@@ -154,6 +155,7 @@ func (s aiEnhanceStrategy) Execute(ctx context.Context, env TranscriptionExecuti
 		finalContent = fc
 		degradedToTranslate = degTrans
 	} else {
+		env.Reporter.Report(ctx, "正在请求模型生成转录正文...", 20, true)
 		singleCtx := env.Reporter.WrapContext(ctx, 20, 85, "文档转录")
 		llmRes, outcome, err := transcribeSingle(singleCtx, deps, prep, uid, needLang, transformed, env.GatewayVars)
 		if err != nil {
@@ -601,9 +603,11 @@ func (c *TranscriptionCoordinator) acquireLockAndHeartbeat(ctx context.Context, 
 	hbStop := make(chan struct{})
 	var hbWG sync.WaitGroup
 	hbWG.Add(1)
+	// Tick well under the frontend 90s stall threshold so long pre-first-chunk LLM waits keep the lease fresh.
+	const documentLeaseHeartbeatInterval = 25 * time.Second
 	go func() {
 		defer hbWG.Done()
-		t := time.NewTicker(60 * time.Second)
+		t := time.NewTicker(documentLeaseHeartbeatInterval)
 		defer t.Stop()
 		for {
 			select {

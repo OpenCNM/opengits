@@ -43,6 +43,18 @@ func TestSanitizeExplorableWidgetBlocks(t *testing.T) {
 			wantContains:   []string{"正文"},
 			wantNotContain: []string{"memory-layout"},
 		},
+		{
+			name: "mislabeled json fence matching strict tradeoff-matrix schema is promoted and grounded",
+			input: "总结。\n\n```json\n{\"title\":\"sds 权衡账本\",\"rows\":[{\"decision\":\"头部内嵌长度\",\"gain\":\"O(1) 长度\",\"cost\":\"须经 API 读写\",\"sourceRef\":{\"file\":\"sds.h\",\"symbol\":\"sdslen\"}},{\"decision\":\"多级头部\",\"gain\":\"省字节\",\"cost\":\"升级需迁移\"}]}\n```\n",
+			wantContains:   []string{"```tradeoff-matrix", `"file": "src/sds.h"`, `"decision": "头部内嵌长度"`},
+			wantNotContain: []string{"```json"},
+		},
+		{
+			name: "ordinary json config fence is preserved verbatim",
+			input: "配置。\n\n```json\n{\"name\":\"demo\",\"version\":\"1.0.0\",\"scripts\":{\"dev\":\"next dev\"}}\n```\n",
+			wantContains:   []string{"```json", `"name":"demo"`},
+			wantNotContain: []string{"tradeoff-matrix", "memory-layout", "state-stepper"},
+		},
 	}
 
 	for _, tt := range tests {

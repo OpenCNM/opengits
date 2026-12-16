@@ -960,7 +960,7 @@ html.font-size-large {
 
 #nd-page .docs-page-title {
   font-size: clamp(1.35rem, 2.8cqi, calc(var(--reader-prose-font-size, 1rem) * 1.65));
-  line-height: 1.25;
+  line-height: 1.32;
   overflow-wrap: anywhere;
 }
 

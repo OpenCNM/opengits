@@ -1534,3 +1534,77 @@ func TestExtractProseCodeCitations(t *testing.T) {
 		})
 	}
 }
+
+func TestCommentOnlyCodeStubsRouteToResidualRepair(t *testing.T) {
+	files := []ArmorFileRef{{Path: "src/sds.h"}, {Path: "src/object.c"}}
+
+	t.Run("unresolved body handle comment emits not_found_sentinel and triggers residual scan", func(t *testing.T) {
+		input := "说明。\n\n```c\n// [File 1#sdshdrLayout]\n```\n"
+		hydrated := HydrateCodeSlotsAndSnap(input, files, func(_ int, _, _ string, _, _ int) (string, int, int, bool) {
+			return "", 0, 0, false
+		})
+		assert.Contains(t, hydrated, "// [Source code for sdshdrLayout not found in archive]")
+		residuals := ScanResidualCodeSlots(hydrated)
+		require.Len(t, residuals, 1)
+		assert.Equal(t, ResidualKindNotFoundSent, residuals[0].Kind)
+	})
+
+	t.Run("bare line-range resolving only to C block comment emits not_found_sentinel", func(t *testing.T) {
+		input := "断言说明。\n\n```c // [File 2#L28-L29]\n```\n"
+		hydrated := HydrateCodeSlotsAndSnap(input, files, func(_ int, _, _ string, _, _ int) (string, int, int, bool) {
+			return "/* Map a metadata ID (bit index) to its compacted slot number */\n", 28, 29, true
+		})
+		assert.Contains(t, hydrated, "// [Source code for L28-L29 not found in archive]")
+		residuals := ScanResidualCodeSlots(hydrated)
+		require.Len(t, residuals, 1)
+		assert.Equal(t, ResidualKindNotFoundSent, residuals[0].Kind)
+	})
+
+	t.Run("comment-only programming fence is flagged empty and droppable, while C directives and markdown pass", func(t *testing.T) {
+		tests := []struct {
+			name          string
+			mdx           string
+			wantResidual  bool
+			wantDroppable bool
+		}{
+			{
+				name:          "single-line C path comment stub",
+				mdx:           "```c\n// `src/sds.h#sdshdrLayout`\n```\n",
+				wantResidual:  true,
+				wantDroppable: true,
+			},
+			{
+				name:          "multi-line C block comment only",
+				mdx:           "```c\n/* only a comment\n * no code */\n```\n",
+				wantResidual:  true,
+				wantDroppable: true,
+			},
+			{
+				name:          "C preprocessor directive is real code",
+				mdx:           "```c\n#define SDS_TYPE_5 0\n```\n",
+				wantResidual:  false,
+				wantDroppable: false,
+			},
+			{
+				name:          "markdown heading starting with # is not a comment stub",
+				mdx:           "```markdown\n# Redis Architecture\n```\n",
+				wantResidual:  false,
+				wantDroppable: false,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				residuals := ScanResidualCodeSlots(tc.mdx)
+				if tc.wantResidual {
+					require.Len(t, residuals, 1)
+					assert.Equal(t, ResidualKindEmptyBlock, residuals[0].Kind)
+				} else {
+					assert.Empty(t, residuals)
+				}
+				views := EnumerateFencedBlocks(tc.mdx)
+				require.Len(t, views, 1)
+				assert.Equal(t, tc.wantDroppable, views[0].BodyDroppable)
+			})
+		}
+	})
+}

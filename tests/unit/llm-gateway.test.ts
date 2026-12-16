@@ -311,6 +311,10 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
       architectPersona: '安全审计讲述者',
       macroThesis: '以信任边界为线索通读',
       evaluationAxes: ['攻击面', '校验点'],
+      conceptPillars: [
+        { name: '入口校验门禁', focus: '外部输入未经校验直达内核', takeaway: '入口统一收口阻断越权路径', chapterRefs: [1, 2] },
+        { name: '权限降级边界', focus: '高权限上下文泄露到子任务', takeaway: '显式凭证隔离降低爆炸半径', chapterRefs: [1, 3] },
+      ],
       evidencePreference: 'trust_boundaries',
       chapterLensProtocol: ['入口', '校验', '落点'],
       openingDirective: '先画信任边界',
@@ -327,6 +331,25 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     };
     expect(om.schema!.safeParse({ bookBrief: brief, chapters: [chapter] }).success).toBe(true);
 
+    // 存量 tension/whyItWorks 字段向后兼容归一化为 focus/takeaway，且 chapterRefs 按实际章数闭合裁切（防第 N+1 章悬空引用）
+    const legacyNormalized = om.normalizeOutput!({
+      bookBrief: {
+        ...brief,
+        conceptPillars: [
+          { name: '旧字段命题一', tension: '旧张力', whyItWorks: '旧原理', chapterRefs: [1, 2, 6] },
+          { name: '旧字段命题二', tension: '旧边界', whyItWorks: '旧收益', chapterRefs: [1, 3] },
+        ],
+      },
+      chapters: [chapter, { ...chapter, name: '第 2 章: 收尾' }],
+    }) as Record<string, any>;
+    expect(om.schema!.safeParse(legacyNormalized).success).toBe(true);
+    expect(legacyNormalized.bookBrief.conceptPillars[0]).toEqual({
+      name: '旧字段命题一',
+      focus: '旧张力',
+      takeaway: '旧原理',
+      chapterRefs: [1, 2],
+    });
+
     // 畸形 brief 与自由文本角色由 normalizer 剥离，不拖垮大纲主链路
     const normalized = om.normalizeOutput!({
       bookBrief: { architectPersona: '缺字段' },
@@ -337,20 +360,27 @@ describe('LLM 网关（M1 purpose 注册表 + M2 text 形态）', () => {
     expect(normalized.chapters[0].chapterRole).toBeUndefined();
     expect(normalized.chapters[0].thesisRole).toHaveLength(100);
 
-    // 契约只注入自定义视角；cheatsheet 与空意图 prompt 保持原样
+    // 统一编译契约：除 faithful（忠实原文）外，所有预设（含默认 standard、cheatsheet、analogy）与自定义视角均注入 bookBrief
     const withAngle = await om.compile({ map: 'a.go', customPrompt: '安全审计视角' });
     expect(withAngle).toContain('全书视角导演剧本（bookBrief + chapterRole，CRITICAL）');
     expect(withAngle).toContain('"bookBrief":{');
-    const cheatsheet = await om.compile({ map: 'a.go', customPrompt: '安全审计视角', stylePreset: 'cheatsheet' });
-    expect(cheatsheet).not.toContain('全书视角导演剧本');
-    const plain = await om.compile({ map: 'a.go' });
-    expect(plain).not.toContain('bookBrief');
+    const cheatsheet = await om.compile({ map: 'a.go', stylePreset: 'cheatsheet' });
+    expect(cheatsheet).toContain('全书视角导演剧本（bookBrief + chapterRole，CRITICAL）');
+    expect(cheatsheet).toContain('"evidencePreference":"public_apis"');
+    const plainStandard = await om.compile({ map: 'a.go' });
+    expect(plainStandard).toContain('全书视角导演剧本（bookBrief + chapterRole，CRITICAL）');
+    expect(plainStandard).toContain('"bookBrief":{');
+    const analogy = await om.compile({ map: 'a.go', stylePreset: 'analogy' });
+    expect(analogy).toContain('类比桥接（analogy）');
+    const faithful = await om.compile({ map: 'a.go', stylePreset: 'faithful' });
+    expect(faithful).not.toContain('全书视角导演剧本');
+    expect(faithful).not.toContain('"bookBrief"');
 
     // 视角中立：两个入口都不再预设架构师人设 / 公理宣言 / 决策矩阵
     const planPrompt = await op.compile({ skeleton: 'root/\n  core/', customPrompt: '安全审计视角' });
     expect(planPrompt).toContain('全书视角导演剧本（bookBrief + chapterRole，CRITICAL）');
     expect(planPrompt).toContain('"bookBrief":{');
-    for (const text of [withAngle, planPrompt]) {
+    for (const text of [withAngle, planPrompt, plainStandard, cheatsheet]) {
       expect(text).not.toContain('架构师人设');
       expect(text).not.toContain('宏观理念宣言');
       expect(text).not.toContain('跨模块决策矩阵');
@@ -2458,7 +2488,7 @@ describe('自定义视角写课契约：bookBrief 段位置、cheatsheet 排除�
     expect(prompt).not.toContain('design verdict');
   });
 
-  it('cheatsheet 视角：既不注入 bookBrief 契约，也不注入反例指引', async () => {
+  it('cheatsheet 接收统一 bookBrief 但保持 Outside-In 表达边界，faithful 排除 bookBrief', async () => {
     const prompt = String(
       await lookupLlmPurpose('code_chapter_lesson')!.compile({
         ...lessonVars,
@@ -2467,8 +2497,18 @@ describe('自定义视角写课契约：bookBrief 段位置、cheatsheet 排除�
         bookBriefSection,
       }),
     );
+    expect(prompt).toContain('BOOK-LEVEL NARRATIVE CONTRACT');
     expect(prompt).not.toContain('PRIMARY LENS ENFORCEMENT');
-    expect(prompt).not.toContain('BOOK-LEVEL NARRATIVE CONTRACT');
+    expect(prompt).not.toContain('DEEP-DIVE BLOCK CONTRACT');
+
+    const faithfulPrompt = String(
+      await lookupLlmPurpose('code_chapter_lesson')!.compile({
+        ...lessonVars,
+        stylePreset: 'faithful',
+        bookBriefSection,
+      }),
+    );
+    expect(faithfulPrompt).not.toContain('BOOK-LEVEL NARRATIVE CONTRACT');
 
     const planCheatsheet = String(
       await lookupLlmPurpose('outline_plan_v1')!.compile({
@@ -2479,7 +2519,18 @@ describe('自定义视角写课契约：bookBrief 段位置、cheatsheet 排除�
         skipMetaCompiler: true,
       }),
     );
-    expect(planCheatsheet).not.toContain('"bookBrief"');
+    expect(planCheatsheet).toContain('"bookBrief"');
+    expect(planCheatsheet).toContain('"evidencePreference":"public_apis"');
+
+    const planFaithful = String(
+      await lookupLlmPurpose('outline_plan_v1')!.compile({
+        skeleton: 'root/',
+        targetLanguage: 'zh-CN',
+        stylePreset: 'faithful',
+        skipMetaCompiler: true,
+      }),
+    );
+    expect(planFaithful).not.toContain('"bookBrief"');
 
     const planThematic = String(
       await lookupLlmPurpose('outline_plan_v1')!.compile({

@@ -664,7 +664,7 @@ func isDefensiveEarlyReturnBlock(blockLines []string) bool {
 		return false
 	}
 	first := strings.TrimSpace(blockLines[0])
-	if !strings.HasPrefix(first, "if ") {
+	if !strings.HasPrefix(first, "if ") && !strings.HasPrefix(first, "if(") {
 		return false
 	}
 	joined := strings.Join(blockLines, "\n")
@@ -674,7 +674,36 @@ func isDefensiveEarlyReturnBlock(blockLines []string) bool {
 		strings.Contains(joined, "return fmt.Errorf(") ||
 		strings.Contains(joined, "return errors.") ||
 		strings.Contains(joined, "throw ") ||
-		strings.Contains(joined, "return false")
+		strings.Contains(joined, "return false") ||
+		strings.Contains(joined, "return NULL") ||
+		strings.Contains(joined, "return -1") ||
+		strings.Contains(joined, "SQLITE_MISUSE") ||
+		strings.Contains(joined, "SQLITE_BUSY") ||
+		strings.Contains(joined, "SQLITE_NOMEM") ||
+		strings.Contains(joined, "SQLITE_CORRUPT") ||
+		strings.Contains(joined, "SQLITE_ERROR")
+}
+
+func isInvariantAssertBlock(blockLines []string) bool {
+	if len(blockLines) == 0 || len(blockLines) > 6 {
+		return false
+	}
+	for _, ln := range blockLines {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "assert(") ||
+			strings.HasPrefix(t, "assert (") ||
+			strings.HasPrefix(t, "debug_assert!(") ||
+			strings.HasPrefix(t, "debug_assert_eq!(") ||
+			strings.HasPrefix(t, "static_assert(") ||
+			strings.HasPrefix(t, "ALWAYS(") ||
+			strings.HasPrefix(t, "NEVER(") ||
+			strings.HasPrefix(t, "testcase(") ||
+			strings.HasPrefix(t, "DCHECK(") ||
+			strings.HasPrefix(t, "CHECK(") {
+			return true
+		}
+	}
+	return false
 }
 
 func compactSignatureLines(lines []string, headerEnd, actualStart int) []string {
@@ -731,6 +760,7 @@ func projectLargeBraceFunction(lines []string, lang string, actualStart, maxLine
 	sigFolded := len(compactSig) < headerEnd+1
 
 	hasSignal := sigFolded
+	assertFlags := make([]bool, len(blocks))
 	for i := range blocks {
 		b := &blocks[i]
 		bLines := lines[b.startIdx : b.endIdx+1]
@@ -738,9 +768,10 @@ func projectLargeBraceFunction(lines []string, lang string, actualStart, maxLine
 		if !b.isControl {
 			b.isControl = isCoreControlFlowLine(strings.TrimSpace(lines[b.codeIdx]))
 		}
-		// Failure-mode guards are causal invariants, never penalized as boilerplate.
+		// Failure-mode guards and explicit invariant assertions are causal landmarks, never penalized as boilerplate.
 		b.isErrorGuard = isDefensiveEarlyReturnBlock(lines[b.codeIdx : b.endIdx+1])
-		if b.focusHits > 0 || (b.isControl && b.startIdx > headerEnd+10) {
+		assertFlags[i] = isInvariantAssertBlock(lines[b.codeIdx : b.endIdx+1])
+		if b.focusHits > 0 || assertFlags[i] || (b.isControl && b.startIdx > headerEnd+10) {
 			hasSignal = true
 		}
 	}
@@ -759,6 +790,9 @@ func projectLargeBraceFunction(lines []string, lang string, actualStart, maxLine
 		sc := b.focusHits * 10
 		if b.isControl {
 			sc += 6
+		}
+		if assertFlags[i] {
+			sc += 5
 		}
 		if b.isErrorGuard {
 			sc += 4

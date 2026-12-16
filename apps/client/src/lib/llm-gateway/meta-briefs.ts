@@ -133,6 +133,10 @@ export function isCheatsheetStyle(raw: unknown): boolean {
   return typeof raw === 'string' && raw.trim().toLowerCase() === 'cheatsheet';
 }
 
+export function isFaithfulStyle(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'faithful';
+}
+
 export const SLOT_MENU_HEADER = '[PRE-VALIDATED SLOT MENU — every id below is a real, already-verified code slot]';
 const LESSON_PLAN_SLOTS_PER_STEP = 6;
 const LESSON_PLAN_MAX_STEPS = 5;

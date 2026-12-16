@@ -109,22 +109,35 @@ func (q *Queries) GetDocumentContentForReading(ctx context.Context, arg GetDocum
 }
 
 const getDocumentStatusWithJob = `-- name: GetDocumentStatusWithJob :one
-SELECT d."status", d."errorMessage", j."options"
+SELECT
+    d."status",
+    d."errorMessage",
+    j."options",
+    j."status" AS "jobStatus",
+    (j."updatedAt" AT TIME ZONE current_setting('TIMEZONE'))::timestamptz AS "jobUpdatedAt"
 FROM "Document" d
 LEFT JOIN "TranscriptionJob" j ON j."documentId" = d."id"
 WHERE d."id" = $1
 `
 
 type GetDocumentStatusWithJobRow struct {
-	Status       DocumentStatus `db:"status" json:"status"`
-	ErrorMessage pgtype.Text    `db:"errorMessage" json:"errorMessage"`
-	Options      []byte         `db:"options" json:"options"`
+	Status       DocumentStatus     `db:"status" json:"status"`
+	ErrorMessage pgtype.Text        `db:"errorMessage" json:"errorMessage"`
+	Options      []byte             `db:"options" json:"options"`
+	JobStatus    pgtype.Text        `db:"jobStatus" json:"jobStatus"`
+	JobUpdatedAt pgtype.Timestamptz `db:"jobUpdatedAt" json:"jobUpdatedAt"`
 }
 
 func (q *Queries) GetDocumentStatusWithJob(ctx context.Context, id string) (GetDocumentStatusWithJobRow, error) {
 	row := q.db.QueryRow(ctx, getDocumentStatusWithJob, id)
 	var i GetDocumentStatusWithJobRow
-	err := row.Scan(&i.Status, &i.ErrorMessage, &i.Options)
+	err := row.Scan(
+		&i.Status,
+		&i.ErrorMessage,
+		&i.Options,
+		&i.JobStatus,
+		&i.JobUpdatedAt,
+	)
 	return i, err
 }
 

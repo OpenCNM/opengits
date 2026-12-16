@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -342,6 +343,12 @@ func (s *PgxStore) GetDocumentStatus(ctx context.Context, docID string) (*Docume
 				"step":     step,
 			}
 		}
+		progressInfo = mergeRunningHeartbeatIntoProgress(
+			progressInfo,
+			row.JobStatus.String,
+			row.JobUpdatedAt.Time,
+			row.JobStatus.Valid && row.JobUpdatedAt.Valid,
+		)
 	default:
 		progress = 5
 		step = "排队等待编纂..."
@@ -355,6 +362,22 @@ func (s *PgxStore) GetDocumentStatus(ctx context.Context, docID string) (*Docume
 		Step:         step,
 		ProgressInfo: progressInfo,
 	}, nil
+}
+
+// Project the worker's RUNNING lease heartbeat into progressInfo.updatedAt so long pre-first-chunk LLM waits
+// stay fresh for frontend stall detection while still failing closed when a worker dies or stops heartbeating.
+func mergeRunningHeartbeatIntoProgress(progressInfo map[string]any, jobStatus string, jobUpdatedAt time.Time, valid bool) map[string]any {
+	if progressInfo == nil || !valid || jobStatus != "RUNNING" || jobUpdatedAt.IsZero() {
+		return progressInfo
+	}
+	hb := jobUpdatedAt.UTC()
+	if raw, ok := progressInfo["updatedAt"].(string); ok && strings.TrimSpace(raw) != "" {
+		if existing, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw)); err == nil && !hb.After(existing) {
+			return progressInfo
+		}
+	}
+	progressInfo["updatedAt"] = hb.Format(time.RFC3339)
+	return progressInfo
 }
 
 func (s *PgxStore) GetIngestStatus(ctx context.Context, owner, repo, branch string, edition *string, userID *string) (*IngestStatusResult, error) {

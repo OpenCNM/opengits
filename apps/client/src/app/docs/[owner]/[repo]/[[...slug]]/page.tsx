@@ -29,8 +29,6 @@ import { CodeDrawer } from '@/components/docs/CodeDrawer';
 import { ExecutionSpineStepper } from '@/components/docs/ExecutionSpineStepper';
 import { extractChapterSpineSteps } from '@/lib/docs/chapter-spine';
 import { ChapterShareButton } from '@/components/docs/ChapterShareButton';
-import { GenerationLevelBadge } from '@/components/docs/GenerationLevelBadge';
-import { DeepDiveToggle } from '@/components/mdx/DocNavActions';
 import { ChapterDegradedNotice } from '@/components/docs/ChapterDegradedNotice';
 import { GuestShelfJoinCallout } from '@/components/docs/GuestShelfJoinCallout';
 import { isNativeWebDocMirror, isWebDocRepository } from '@/lib/repository-origin';
@@ -290,6 +288,7 @@ export default async function Page({
       <DocsPage>
         <DocsBody>
           <UninitializedChapter
+            key={doc.id}
             docId={doc.id}
             docPath={doc.path}
             docTitle={doc.title || null}
@@ -305,7 +304,7 @@ export default async function Page({
 
   const rawMdx = doc.content || '';
   const spineSteps = !isApiDoc ? extractChapterSpineSteps(rawMdx) : [];
-  const { MdxContent, safeToc, frontmatter, compileFailed, deepDiveCount } = await compileDocMdx(rawMdx, relativePath, doc.title);
+  const { MdxContent, safeToc, frontmatter, compileFailed } = await compileDocMdx(rawMdx, relativePath, doc.title);
 
   let prevNext: { prev: { title: string; url: string } | null; next: { title: string, url: string } | null } = { prev: null, next: null };
   let activeOutline: OutlineView | null = null;
@@ -383,31 +382,19 @@ export default async function Page({
         )}
 
         {(frontmatter?.title || doc.title) && (
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
-              <DocsTitle className="docs-page-title no-underline text-theme-foreground mb-0">
-                {frontmatter?.title || doc.title}
-              </DocsTitle>
-              <GenerationLevelBadge level={doc.generationLevel} />
-            </div>
-            {(deepDiveCount > 0 || Boolean(doc.repository?.isPublic)) && (
-              <div className="shrink-0 flex items-center gap-2">
-                {deepDiveCount > 0 && (
-                  <DeepDiveToggle
-                    key={doc.id}
-                    count={deepDiveCount}
-                    docKey={`${doc.id}:${activeVersion?.id ?? ''}`}
-                  />
-                )}
-                {Boolean(doc.repository?.isPublic) && (
-                  <ChapterShareButton
-                    title={frontmatter?.title || doc.title}
-                    isPublic={true}
-                  />
-                )}
-              </div>
+          <header className="docs-page-title mb-5 text-balance">
+            <DocsTitle className="docs-page-title inline text-[1em] font-semibold tracking-tight no-underline text-theme-foreground mb-0 align-baseline">
+              {frontmatter?.title || doc.title}
+            </DocsTitle>
+            {Boolean(doc.repository?.isPublic) && (
+              <ChapterShareButton
+                title={frontmatter?.title || doc.title}
+                isPublic={true}
+                variant="inline"
+                className="ml-2.5 align-middle -translate-y-[0.04em]"
+              />
             )}
-          </div>
+          </header>
         )}
 
         {!isApiDoc && (

@@ -43,7 +43,12 @@ INSERT INTO "HelpfulVote" ("id", "repositoryId", "userId", "createdAt") VALUES (
 UPDATE "Repository" SET "helpfulCount" = "helpfulCount" + 1 WHERE "id" = $1 RETURNING "helpfulCount";
 
 -- name: GetDocumentStatusWithJob :one
-SELECT d."status", d."errorMessage", j."options"
+SELECT
+    d."status",
+    d."errorMessage",
+    j."options",
+    j."status" AS "jobStatus",
+    (j."updatedAt" AT TIME ZONE current_setting('TIMEZONE'))::timestamptz AS "jobUpdatedAt"
 FROM "Document" d
 LEFT JOIN "TranscriptionJob" j ON j."documentId" = d."id"
 WHERE d."id" = $1;

@@ -5,17 +5,38 @@ import {
   curriculumBlueprintSchema,
   formatCurriculumBlueprint,
   isCheatsheetStyle,
+  isFaithfulStyle,
   type CurriculumBlueprint,
 } from './meta-briefs';
 
+export const bookConceptPillarSchema = z.object({
+  name: z.string().min(1).max(40).describe('本视角下的核心概念、命题或能力支柱短名（<= 20 字）'),
+  focus: z.string().min(1).max(120).describe('本支柱聚焦的核心问题、工程张力、常见误区或典型使用场景'),
+  takeaway: z.string().min(1).max(140).describe('作者解法或推荐用法为何成立的底层原理、核心结论与关键边界'),
+  chapterRefs: z
+    .array(z.number().int().min(1).max(20))
+    .min(1)
+    .max(6)
+    .optional()
+    .describe('该支柱在哪些章号中重点展开或跨章呼应'),
+});
+
+export type BookConceptPillar = z.infer<typeof bookConceptPillarSchema>;
+
 export const bookNarrativeBriefSchema = z.object({
-  architectPersona: z.string().min(1).max(80).describe('契合本视角的讲述者人设（由视角决定，不预设为架构师）'),
-  macroThesis: z.string().min(1).max(240).describe('全书核心总论点：在当前视角下为什么这套代码值得读'),
+  architectPersona: z.string().min(1).max(80).describe('契合本视角的讲述者人设（由有效视角决定，不预设固定身份）'),
+  macroThesis: z.string().min(1).max(240).describe('全书核心主线：在当前有效视角下这套代码最值得掌握的价值或脉络'),
   evaluationAxes: z
     .array(z.string().min(1).max(60))
     .min(2)
     .max(4)
-    .describe('本视角专属的 2~4 条评判标尺'),
+    .describe('本视角专属的 2~4 条评判或组织标尺'),
+  conceptPillars: z
+    .array(bookConceptPillarSchema)
+    .min(2)
+    .max(5)
+    .optional()
+    .describe('本视角下贯穿全书的 3~5 个核心概念/命题/能力支柱图谱（首章立全景、专题章认领深剖、终章纵向收束）'),
   evidencePreference: z
     .enum(['data_contracts', 'execution_flows', 'trust_boundaries', 'public_apis', 'concurrency', 'balanced'])
     .describe('本视角优先倚重的物理代码证据类型'),
@@ -23,9 +44,9 @@ export const bookNarrativeBriefSchema = z.object({
     .array(z.string().min(1).max(120))
     .min(3)
     .max(5)
-    .describe('本视角下核心专题章的 3~5 步专属解剖节拍'),
-  openingDirective: z.string().min(1).max(220).describe('开篇章如何立论并给出研读路线（形式由视角决定）'),
-  closingDirective: z.string().min(1).max(220).describe('终章如何收束全书（形式由视角决定）'),
+    .describe('本视角下核心专题章的 3~5 步展开节拍（须匹配当前预设讲法与自定义视角）'),
+  openingDirective: z.string().min(1).max(220).describe('开篇章如何定调、亮出支柱图谱并给出研读或查阅坐标（形式由视角决定）'),
+  closingDirective: z.string().min(1).max(220).describe('终章如何按概念/能力支柱纵向收束全书回执（形式由视角决定）'),
 });
 
 export type BookNarrativeBrief = z.infer<typeof bookNarrativeBriefSchema>;
@@ -38,33 +59,52 @@ const OUTLINE_MAX_TOKENS = 4096;
 const chapterRoleSchema = z
   .enum(['opening_thesis', 'core_dissection', 'closing_synthesis'])
   .optional()
-  .describe('本章在全书叙事弧中的角色：opening_thesis=开篇立论与导览; core_dissection=专题深剖; closing_synthesis=终章收束');
+  .describe('本章在全书叙事弧中的角色：opening_thesis=开篇定调与导览; core_dissection=核心专题展开; closing_synthesis=终章纵向收束');
 
 const thesisRoleSchema = z
   .string()
   .max(100)
   .optional()
-  .describe('可选：本章在全书总论点中承担的论证职责（<= 60 字）');
+  .describe('可选：本章在全书主线中承担的具体职责（<= 60 字）');
 
 const bookBriefFieldSchema = bookNarrativeBriefSchema
   .optional()
-  .describe('可选（存在用户自定义视角时输出）：全书视角导演剧本，统一约束开篇立论、每章解剖节拍、优先证据类型与终章收束');
+  .describe('全书视角导演剧本（非忠实原文模式均应输出）：统一约束开篇定调、每章展开节拍、优先证据类型与终章纵向收束');
 
-// Both outline entry points (depth-1 map and depth-2 plan) must carry the same contract, otherwise repos below the
-// depth-2 size threshold never receive a bookBrief at all.
-function bookBriefContractLines(): string[] {
+// Both outline entry points (depth-1 map and depth-2 plan) share one lens-neutral compiler contract so every
+// non-faithful preset (standard/deep/cheatsheet/analogy) and custom prompt gets consistent opening/closing coherence.
+function bookBriefContractLines(presetLensHint: string): string[] {
   return [
-    '全书视角导演剧本（bookBrief + chapterRole，CRITICAL）：存在用户自定义视角意图时，在输出 JSON 顶层给出 bookBrief——由你依据该自定义视角编译：讲述者人设 architectPersona、全书总论点 macroThesis、2~4 条评判标尺 evaluationAxes、优先物理代码证据类型 evidencePreference、专题章 3~5 步解剖节拍 chapterLensProtocol、开篇指令 openingDirective 与收束指令 closingDirective（形式一律由视角决定，不预设为公理宣言或决策矩阵）；并为每章标注 chapterRole（首章 opening_thesis：立论与导览；中间专题章 core_dissection：覆盖用户点名的核心主题并给出 thesisRole；末章 closing_synthesis：收束全书）。bookBrief 只约束叙事角色与证据取向，章数与教学范式仍以上方要求与架构蓝图为准，不得据此增减章数；',
+    `全书视角导演剧本（bookBrief + chapterRole，CRITICAL）：当前有效视角为「${presetLensHint}」（若下方含用户自定义意图围栏则以二者融合为准）。在输出 JSON 顶层给出 bookBrief——由你依据当前有效视角与仓库物理事实编译：讲述者人设 architectPersona、全书核心主线 macroThesis、2~4 条本视角标尺 evaluationAxes、贯穿全书的 3~5 个核心概念/命题/能力支柱图谱 conceptPillars（每条含 name 短名、focus 本支柱聚焦的核心问题/工程张力/易错场景、takeaway 作者解法或推荐用法成立的核心原理/结论、chapterRefs 落点与呼应章号）、优先物理代码证据类型 evidencePreference、核心章 3~5 步展开节拍 chapterLensProtocol（严格匹配当前视角：例如深度剖析/自定义视角可走“问题张力 → 源码破局 → 原理与代价”，速查手册可走“使用场景 → 最小可运行示例 → API/参数速查表 → 集成排错”，类比桥接可走“熟悉概念锚点 → 本仓实现对照 → 行为差异边界”）、开篇指令 openingDirective 与收束指令 closingDirective；`,
+    '首尾解耦与去同质化（依章数物理拓扑自适应，不设人工章数阈值）：规划为 1 章（如微内核 single_masterclass）时单章合体完成开篇、核心展开与收束；规划为 2 章（如 dual_kernel_app）时第 1 章承担 opening_thesis、第 2 章承担 closing_synthesis；规划为 >= 3 章时（不限预设与视角），首章（chapterRole="opening_thesis"）应作为本视角下的轻源码全局开篇章——仅绑定 1~2 个最具代表性的入口、总控、配置或公开契约文件，立出 macroThesis、conceptPillars 全景地图与按需研读/查阅坐标（既避免塞入大量重型实现文件挤扁全景，也严禁无源码支撑的空洞背景水章，须同时遵守前言体积等比律与微内核约束）；中间章（core_dissection）沿真实模块或使用任务边界深剖并认领 1~2 个支柱；末章（closing_synthesis）按 conceptPillars 纵向汇总全书已验证源码/用法回执、权衡边界或排错清单，避免同时硬塞一个未讲完的重型子系统。首末章标题必须由你结合本视角与仓库真实意象自主起名，严禁机械命名为《引言》《导读》《概览》《结语》《总结》！',
   ];
 }
 
 const bookBriefExampleObject =
-  '"bookBrief":{"architectPersona":"契合视角的讲述者","macroThesis":"本视角下的全书总论点","evaluationAxes":["标尺一","标尺二"],"evidencePreference":"balanced","chapterLensProtocol":["节拍一","节拍二","节拍三"],"openingDirective":"开篇如何立论与导览","closingDirective":"终章如何收束"},';
+  '"bookBrief":{"architectPersona":"契合当前视角的讲述者","macroThesis":"当前视角下的全书核心主线","evaluationAxes":["标尺一","标尺二"],"conceptPillars":[{"name":"核心支柱一","focus":"该支柱聚焦的核心问题或工程张力","takeaway":"作者解法成立的底层原理与核心收益","chapterRefs":[1,3]},{"name":"核心支柱二","focus":"该支柱聚焦的边界退化或常见误区","takeaway":"为何能收敛复杂度及适用边界","chapterRefs":[1,4,5]}],"evidencePreference":"balanced","chapterLensProtocol":["点出核心问题与常见误区","精读代表源码拆解关键机制","阐明成立原理与关键结论","给出代价与适用边界"],"openingDirective":"用代表性入口源码立出全书主线、支柱全景图与研读坐标","closingDirective":"按核心支柱纵向汇总全书源码回执与权衡边界"},';
 
-const bookBriefExample =
-  '{' +
-  bookBriefExampleObject +
-  '"chapters":[{"name":"第 1 章: 章节标题","summary":"核心教学意图","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"所属分卷","phase":"进阶","chapterRole":"opening_thesis","thesisRole":"本章承担的论证职责"}]}';
+const cheatsheetBookBriefExampleObject =
+  '"bookBrief":{"architectPersona":"务实的技术参考手册作者","macroThesis":"面向集成者的核心能力地图与高频用法主线","evaluationAxes":["上手耗时","配置与参数清晰度"],"conceptPillars":[{"name":"最小可运行接入","focus":"首次安装配置最易踩坑的环境与初始化边界","takeaway":"开箱即用的最小配置模板与核心入口调用","chapterRefs":[1,2]},{"name":"高频任务与排错","focus":"生产集成时的参数组合与常见错误码","takeaway":"首选公开 API/CLI 组合与定位清单","chapterRefs":[1,3,4]}],"evidencePreference":"public_apis","chapterLensProtocol":["明确适用场景与前置条件","给出最小可运行示例","列出公开 API/CLI/配置速查表","点出高频坑点与排错方法"],"openingDirective":"给出 5 分钟最小可运行入口、全书能力速查地图与按需跳转坐标","closingDirective":"按核心能力支柱纵向汇总端到端集成配方与排错速查表"},';
+
+function buildOutlineMapExample(isFaithful: boolean, isCheatsheet: boolean, hasIntent: boolean): string {
+  if (isFaithful) {
+    return hasIntent
+      ? '{"chapters":[{"name":"第 1 章: 会话建立与令牌刷新的状态流转","summary":"剖析会话状态迁移与刷新边界","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"会话状态机与令牌生命周期","phase":"进阶"}]}'
+      : '{"chapters":[{"name":"第 1 章: 智能路由分流：基于 matcherset 的域名匹配机制","summary":"剖析域名解析与路由匹配算法设计","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"智能路由与门面调度","phase":"入门"}]}';
+  }
+  if (isCheatsheet) {
+    return (
+      '{' +
+      cheatsheetBookBriefExampleObject +
+      '"chapters":[{"name":"第 1 章: 5 分钟最小接入与核心能力地图","summary":"最小可运行示例与全书速查坐标","files":["README.md","模型中的公开入口或配置清单"],"partTitle":"快速上手与能力总览","phase":"入门","chapterRole":"opening_thesis","thesisRole":"给出最小接入路径与全书能力速查地图"}]}'
+    );
+  }
+  return (
+    '{' +
+    bookBriefExampleObject +
+    '"chapters":[{"name":"第 1 章: 章节标题","summary":"核心教学意图","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"所属分卷","phase":"入门","chapterRole":"opening_thesis","thesisRole":"立出全书主线、支柱图谱与研读坐标"}]}'
+  );
+}
 
 export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
   // Zod enforces shape only; Go sidecar validates real file paths against the repo tree.
@@ -131,6 +171,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
     },
     compile: async (variables) => {
       const { assembleSandwichDirective, sanitizePromptText } = await import('@/lib/prompt-safety');
+      const { resolveTranscriptionPreset } = await import('@/lib/transcription-presets');
       const map = String(variables.map ?? '');
       const targetLanguage = String(variables.targetLanguage ?? '') || 'zh-CN';
       const customPrompt = String(variables.customPrompt ?? '').trim();
@@ -140,6 +181,11 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
         : '';
       const depth = normalizeTeachingDepth(variables.teachingDepth);
       const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
+      const isFaithful = isFaithfulStyle(variables.stylePreset);
+      const activePreset = resolveTranscriptionPreset(
+        typeof variables.stylePreset === 'string' ? variables.stylePreset : null,
+      );
+      const presetLensHint = `${activePreset.name}（${activePreset.id}）：${activePreset.description}`;
       const blueprintSection =
         typeof variables.curriculumBlueprintSection === 'string' && variables.curriculumBlueprintSection.trim()
           ? variables.curriculumBlueprintSection.trim()
@@ -185,10 +231,9 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
         ...(hasIntent
           ? [
               '专题聚焦放行（thematic）: 若用户围栏意图聚焦特定子域或模块，排除无关子系统的同时必须将释放的章节配额重新投入目标域的垂直机制拆解——除非用户明确要求极简速通或仓库为微内核，否则不得简单删成 2~3 章残缺骨架，应重新规划为完整清晰的递进大纲；',
-              // Cheatsheet follows its own Outside-In book contract; a narrative arc on top would contradict its task-based chapters.
-              ...(isCheatsheet ? [] : bookBriefContractLines()),
             ]
           : []),
+        ...(isFaithful ? [] : bookBriefContractLines(presetLensHint)),
         '2. 通俗易懂与直击机制（认知单元 ≠ 物理文件，杜绝学术八股）：\n' +
           '  - 【严禁内部维度词汇】严禁直接使用“门面契约”、“领域模型”、“核心执行引擎”、“特化算法”、“规范约束”等架构分类套话作为章节标题！严禁把上方地图的内部指标词带入章节标题（subsystem/topology/layer/hot 等内部拓扑与热度术语，读者不可见）；分卷 partTitle 必须采用工程师业务语境命名（如“智能路由与门面调度”、“偏好数据集与输入预处理”），且严禁携带 Part 1/维度 1/第 N 卷 等序数前缀（系统按首现次序自动编号）；章节标题必须采用工程师日常交流的直观语言，直击具体业务角色与工作机制（如“智能路由分流”、“网络寻址与缓冲区”、“实例状态控制”）；\n' +
           '  - 【严禁末尾括号堆砌符号】严禁在章节名称末尾使用括号罗列符号清单（反例：`第 1 章: 门面契约与域名匹配体系 (Domain、NewDomain 与 matcherset)` ✗，`第 4 章: 核心执行引擎: 命令框架 (Command、errors)` ✗）；\n' +
@@ -208,14 +253,7 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
             ]
           : [`7. 全部文字使用 ${targetLanguage}；直接输出 JSON，无任何思考过程或多余说明，结构如下：`]),
       ];
-      // Only inject thematic example when customPrompt is non-empty; empty-intent output remains byte-identical.
-      lines.push(
-        hasIntent && !isCheatsheet
-          ? bookBriefExample
-          : hasIntent
-            ? '{"chapters":[{"name":"第 1 章: 会话建立与令牌刷新的状态流转","summary":"剖析会话状态迁移与刷新边界","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"会话状态机与令牌生命周期","phase":"进阶"}]}'
-            : '{"chapters":[{"name":"第 1 章: 智能路由分流：基于 matcherset 的域名匹配机制","summary":"剖析域名解析与路由匹配算法设计","files":["模型中的真实代表文件或 path#anchor"],"partTitle":"智能路由与门面调度","phase":"入门"}]}',
-      );
+      lines.push(buildOutlineMapExample(isFaithful, isCheatsheet, hasIntent));
       if (blueprintSection) {
         lines.push('');
         lines.push(blueprintSection);
@@ -365,11 +403,17 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
     },
     compile: async (variables) => {
       const { assembleSandwichDirective, sanitizePromptText } = await import('@/lib/prompt-safety');
+      const { resolveTranscriptionPreset } = await import('@/lib/transcription-presets');
       const skeleton = String(variables.skeleton ?? '');
       const targetLanguage = String(variables.targetLanguage ?? '') || 'zh-CN';
       const pacing = String(variables.pacing ?? '').trim();
       const depth = normalizeTeachingDepth(variables.teachingDepth);
       const isCheatsheet = isCheatsheetStyle(variables.stylePreset);
+      const isFaithful = isFaithfulStyle(variables.stylePreset);
+      const activePreset = resolveTranscriptionPreset(
+        typeof variables.stylePreset === 'string' ? variables.stylePreset : null,
+      );
+      const presetLensHint = `${activePreset.name}（${activePreset.id}）：${activePreset.description}`;
       const customPrompt = String(variables.customPrompt ?? '').trim();
       const hasIntent = customPrompt.length > 0;
       const previousOutline = hasIntent
@@ -429,9 +473,9 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
               '- 意图聚焦某个特定领域/子系统/机制，或明确要求排除无关模块/章节 → intentMode = "thematic_slice"（目标域独立重构）；',
               '- 意图为全仓通读、系统全景或未表达作用域聚焦 → intentMode = "full_repo"（全仓视角微调）；',
               '注意：thematic_slice 仅控制作用域边界（允许过滤无关目录），绝不意味着要把完整课程压缩成 2~3 章小碎片！严禁凭猜测判定，判定唯一依据是用户围栏意图的语义；',
-              ...(isCheatsheet ? [] : bookBriefContractLines()),
             ]
           : []),
+        ...(isFaithful ? [] : bookBriefContractLines(presetLensHint)),
         ...(archetypeFocus ? [`学习者画像叙事侧重(必须贯穿章节规划与叙事): ${archetypeFocus}。`] : []),
         '',
         '要求:',
@@ -463,18 +507,25 @@ export const OUTLINE_PURPOSES: Record<string, LlmGatewayPurpose> = {
             ]
           : [`9. 全部文字使用 ${targetLanguage};直接输出 JSON,无任何思考过程或多余说明,结构如下:`]),
       ];
-      // Dual examples prevent anchoring bias when user intent is present; empty-intent path keeps single example.
-      const fullRepoExample =
-        '{"curriculumMode":"matrix","chapters":[{"moduleTitle":"模块 1: 架构全景与环境准备","name":"第 1 章: 仓库全景与认知地图","summary":"系统全貌与环境准备","targetPaths":["README.md"],"phase":"入门","drillDown":false},{"moduleTitle":"模块 1: 架构全景与环境准备","name":"第 2 章: 核心源码分层与运行入口","summary":"核心分层架构","targetPaths":["src"],"phase":"入门","drillDown":false},{"moduleTitle":"模块 2: 核心引擎与扩展系统","name":"第 3 章: 引擎核心剖析","summary":"核心算法与状态调度","targetPaths":["packages/core"],"phase":"进阶","drillDown":false}],"needRollup":["仅当需补充子树骨架时输出(≤3 个路径,按优先级排序,超出仅前 3 个被采纳),否则省略"]}';
+      const briefPrefix = isFaithful
+        ? ''
+        : isCheatsheet
+          ? cheatsheetBookBriefExampleObject
+          : bookBriefExampleObject;
+      const fullRepoExample = isFaithful
+        ? '{"curriculumMode":"matrix","chapters":[{"moduleTitle":"模块 1: 架构全景与环境准备","name":"第 1 章: 仓库全景与认知地图","summary":"系统全貌与环境准备","targetPaths":["README.md"],"phase":"入门","drillDown":false},{"moduleTitle":"模块 1: 架构全景与环境准备","name":"第 2 章: 核心源码分层与运行入口","summary":"核心分层架构","targetPaths":["src"],"phase":"入门","drillDown":false},{"moduleTitle":"模块 2: 核心引擎与扩展系统","name":"第 3 章: 引擎核心剖析","summary":"核心算法与状态调度","targetPaths":["packages/core"],"phase":"进阶","drillDown":false}],"needRollup":["仅当需补充子树骨架时输出(≤3 个路径,按优先级排序,超出仅前 3 个被采纳),否则省略"]}'
+        : '{"curriculumMode":"matrix",' +
+          briefPrefix +
+          '"chapters":[{"moduleTitle":"模块 1: 全局主线与快速切入","name":"第 1 章: 仓库能力地图与最小入口","summary":"立出全书主线、支柱图谱与研读坐标","targetPaths":["README.md"],"phase":"入门","drillDown":false,"chapterRole":"opening_thesis","thesisRole":"确立视角与全书支柱坐标"},{"moduleTitle":"模块 1: 核心机制与主干路径","name":"第 2 章: 核心模块与运行主干","summary":"沿主干拆解核心支柱","targetPaths":["src"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"展开核心模块与关键机制"},{"moduleTitle":"模块 2: 综合收束与实战边界","name":"第 3 章: 跨模块回执与权衡边界","summary":"按核心支柱纵向收束全书","targetPaths":["packages/core"],"phase":"实战","drillDown":false,"chapterRole":"closing_synthesis","thesisRole":"纵向收束全书证据与适用边界"}],"needRollup":["仅当需补充子树骨架时输出(≤3 个路径,按优先级排序,超出仅前 3 个被采纳),否则省略"]}';
       if (hasIntent) {
         lines.push('输出范例（full_repo 全仓模式，严禁输出 focusFiles 字段）:');
         lines.push(fullRepoExample);
         lines.push('输出范例（thematic_slice 目标域独立重构模式，排除无关模块后沿核心机制拆深为多模块完整大纲）:');
-        const thematicExample = isCheatsheet
+        const thematicExample = isFaithful
           ? '{"curriculumMode":"matrix","intentMode":"thematic_slice","chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false}]}'
           : '{"curriculumMode":"matrix","intentMode":"thematic_slice",' +
-            bookBriefExampleObject +
-            '"chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false,"chapterRole":"opening_thesis","thesisRole":"确立视角与全书导览"},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"拆解状态机主干"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"剖析工具协议边界"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false,"chapterRole":"closing_synthesis","thesisRole":"收束全书并综合权衡"}]}';
+            briefPrefix +
+            '"chapters":[{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 1 章: CLI 命令解析与运行时上下文初始化","summary":"剖析命令行入口参数解析与 Agent 实例化链路","targetPaths":["apps/cli"],"phase":"入门","drillDown":false,"chapterRole":"opening_thesis","thesisRole":"确立视角与全书支柱导览"},{"moduleTitle":"模块 1: CLI 入口与 Agent 启动链路","name":"第 2 章: Agent 核心抽象与消息流转状态机","summary":"拆解对话循环、上下文窗口与消息调度机制","focusFiles":["apps/examples/cli-agent/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"拆解状态机主干"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 3 章: 工具注册协议与执行回调闭环","summary":"深入工具定义、权限校验与执行结果回填链路","focusFiles":["apps/examples/code-review/src/index.ts"],"phase":"进阶","drillDown":false,"chapterRole":"core_dissection","thesisRole":"剖析工具协议边界"},{"moduleTitle":"模块 2: 多智能体编排与工具调用实战","name":"第 4 章: 多智能体任务编排与协作路由","summary":"剖析多 Agent 角色分工与子任务派发机制","targetPaths":["apps/examples"],"phase":"实战","drillDown":false,"chapterRole":"closing_synthesis","thesisRole":"按核心支柱纵向收束全书"}]}';
         lines.push(thematicExample);
       } else {
         lines.push(fullRepoExample);

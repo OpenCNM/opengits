@@ -231,14 +231,14 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 			stylePreset = strings.TrimSpace(ep)
 		}
 	}
-	isCheatsheet := strings.EqualFold(stylePreset, "cheatsheet")
+	isFaithful := strings.EqualFold(stylePreset, "faithful")
 
 	var bookBrief *cognitive.BookNarrativeBrief
 	chapterRole := ""
 	thesisRole := ""
 	evidencePreference := ""
 	bookBriefSection := ""
-	if !isCheatsheet {
+	if !isFaithful {
 		bookBrief = extractBookBriefFromProfile(prep.Doc.RepoProfile)
 		if snapshot != nil {
 			chapterRole = cognitive.NormalizeChapterRole(snapshot.ChapterRole)
@@ -252,7 +252,7 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		if len(allSnapshots) == 0 {
 			effectiveTotalChapters = 0
 		}
-		bookBriefSection = formatBookBriefSection(bookBrief, chapterRole, thesisRole, effectiveTotalChapters)
+		bookBriefSection = formatBookBriefSectionForChapter(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters)
 	}
 
 	vars := map[string]any{
@@ -293,6 +293,7 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		uid = prep.Doc.OwnerUserID
 	}
 
+	reporter.Report(ctx, "正在规划教学结构并请求模型生成...", 20, true)
 	llmCtx := reporter.WrapContext(ctx, 20, 85, "代码章节")
 	llmRes, err := withLlmRetry(ctx, func() (LlmTextResult, error) {
 		return deps.Llm.Complete(llmCtx, "code_chapter_lesson", vars, uid)
@@ -433,6 +434,10 @@ func extractBookBriefFromProfile(profile map[string]any) *cognitive.BookNarrativ
 // The brief's directives are authored by the outline model for the user's angle; this projection only routes each
 // directive to the chapter whose LLM-assigned role it belongs to, so no angle-specific arc is ever imposed here.
 func formatBookBriefSection(brief *cognitive.BookNarrativeBrief, chapterRole, thesisRole string, totalChapters int) string {
+	return formatBookBriefSectionForChapter(brief, chapterRole, thesisRole, 0, totalChapters)
+}
+
+func formatBookBriefSectionForChapter(brief *cognitive.BookNarrativeBrief, chapterRole, thesisRole string, chapterOrder, totalChapters int) string {
 	role := cognitive.NormalizeChapterRole(chapterRole)
 	thesisRole = cognitive.ClipThesisRole(thesisRole)
 	if brief == nil && role == "" && thesisRole == "" {
@@ -480,5 +485,58 @@ func formatBookBriefSection(brief *cognitive.BookNarrativeBrief, chapterRole, th
 	if (role != cognitive.ChapterRoleOpeningThesis || single) && len(brief.ChapterLensProtocol) > 0 {
 		fmt.Fprintf(&sb, "- Mandatory Chapter Dissection Protocol: %s\n", strings.Join(brief.ChapterLensProtocol, " -> "))
 	}
+	if len(brief.ConceptPillars) > 0 {
+		writeConceptPillarsGuidance(&sb, brief.ConceptPillars, opening, closing, chapterOrder, totalChapters)
+	}
 	return strings.TrimSpace(sb.String())
+}
+
+func writeConceptPillarsGuidance(sb *strings.Builder, pillars []cognitive.BookConceptPillar, opening, closing bool, chapterOrder, totalChapters int) {
+	switch {
+	case opening && !closing:
+		sb.WriteString("- Book-Wide Concept Pillars Map (MANDATORY: present this full panoramic map upfront before diving into details so readers see the whole structure and reading coordinates first):\n")
+	case closing:
+		sb.WriteString("- Book-Wide Concept Pillars Synthesis (MANDATORY: organize the final synthesis longitudinally by these pillars, mapping each pillar to verified file#symbol or usage receipts across chapters, core takeaways, and boundaries/caveats):\n")
+	default:
+		sb.WriteString("- Book-Wide Concept Pillars (cover the pillars owned by this chapter thoroughly following the chapter protocol above, and echo related pillars concisely):\n")
+	}
+	for _, p := range pillars {
+		if strings.TrimSpace(p.Name) == "" {
+			continue
+		}
+		owned := false
+		var refStrs []string
+		for _, ch := range p.ChapterRefs {
+			if ch > 0 && (totalChapters <= 0 || ch <= totalChapters) {
+				refStrs = append(refStrs, fmt.Sprintf("Ch%d", ch))
+				if chapterOrder > 0 && ch == chapterOrder {
+					owned = true
+				}
+			}
+		}
+		tag := ""
+		if !opening && !closing && chapterOrder > 0 {
+			if owned {
+				tag = " [PRIMARY IN THIS CHAPTER]"
+			} else {
+				tag = " [BOOK CONTEXT]"
+			}
+		}
+		refSuffix := ""
+		if len(refStrs) > 0 {
+			refSuffix = fmt.Sprintf(" (%s)", strings.Join(refStrs, ", "))
+		}
+		focus := p.EffectiveFocus()
+		takeaway := p.EffectiveTakeaway()
+		switch {
+		case focus != "" && takeaway != "":
+			fmt.Fprintf(sb, "  * %s%s%s — Focus: %s | Takeaway: %s\n", p.Name, tag, refSuffix, focus, takeaway)
+		case focus != "":
+			fmt.Fprintf(sb, "  * %s%s%s — Focus: %s\n", p.Name, tag, refSuffix, focus)
+		case takeaway != "":
+			fmt.Fprintf(sb, "  * %s%s%s — Takeaway: %s\n", p.Name, tag, refSuffix, takeaway)
+		default:
+			fmt.Fprintf(sb, "  * %s%s%s\n", p.Name, tag, refSuffix)
+		}
+	}
 }

@@ -428,7 +428,11 @@ func collectChapterGroundingMaterials(
 		&cog,
 		chapter.SkeletonOptions{MaxCallSteps: 6, IncludeExternal: true, AllowedFiles: filePaths},
 	)
-	if chapterOrder == 1 && prep.Doc.RepoProfile != nil {
+	// Only inject the unfiltered repo-wide macroTopology diagram in full-repo mode; thematic slices explicitly
+	// prune unrelated subsystems (e.g. modules/tools/cli) so Chapter 1 keeps its file-scoped AST call skeleton.
+	intentMode, _ := prep.Doc.RepoProfile["intentMode"].(string)
+	isThematicSlice := strings.EqualFold(strings.TrimSpace(intentMode), "thematic_slice")
+	if chapterOrder == 1 && prep.Doc.RepoProfile != nil && !isThematicSlice {
 		if macroDiag, ok := prep.Doc.RepoProfile["macroTopologyMermaid"].(string); ok && strings.TrimSpace(macroDiag) != "" {
 			architectureSkeleton = strings.TrimSpace(macroDiag)
 		} else if rawTopo, ok := prep.Doc.RepoProfile["macroTopology"].(map[string]any); ok {

@@ -30,9 +30,13 @@ export function evaluateChapterTranscriptionHealth(input: ChapterHealthInput): C
     return { isHealthyQueued: false, isStalled: false };
   }
 
+  // Deferred jobs (e.g. closing-chapter barrier or rate-limit requeue) keep Document.status=PROCESSING while TranscriptionJob.status=QUEUED.
+  if (jobStatus === 'QUEUED') {
+    return { isHealthyQueued: true, isStalled: false };
+  }
+
   if (docStatus !== 'PROCESSING') {
     const isHealthyQueued =
-      jobStatus === 'QUEUED' ||
       jobStatus === 'RUNNING' ||
       hasActiveRepoSibling;
 

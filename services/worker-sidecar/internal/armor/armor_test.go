@@ -176,6 +176,16 @@ func TestSanitizeMdxForCompilationEngine(t *testing.T) {
 			in:   "正文 <T>\n\n```ts\nconst x: Map<K, V> = new Map();\n```\n\n后续 <br/>",
 			want: "正文 &lt;T&gt;\n\n```ts\nconst x: Map<K, V> = new Map();\n```\n\n后续 <br/>",
 		},
+		{
+			name: "行内反引号代码中的比较符与泛型原样保留不转义，外侧正文照常转义",
+			in:   "断言 `db->nDb<=2` 与 `assert(pWal->readLock<0)` 以及 ``Map<K, V>``，但外侧 a < b 与 x<=1 照常转义",
+			want: "断言 `db->nDb<=2` 与 `assert(pWal->readLock<0)` 以及 ``Map<K, V>``，但外侧 a &lt; b 与 x&lt;=1 照常转义",
+		},
+		{
+			name: "未闭合单个反引号不吞掉后续正文转义",
+			in:   "孤立 ` 后面 x<=1 仍转义",
+			want: "孤立 ` 后面 x&lt;=1 仍转义",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

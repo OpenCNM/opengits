@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/opengits/worker-sidecar/internal/platform/authscope"
@@ -914,6 +915,69 @@ func TestHandleDocumentStatus(t *testing.T) {
 				assert.Equal(t, tc.mockResult.ErrorMessage, resp.ErrorMessage)
 				assert.Equal(t, tc.mockResult.Step, resp.Step)
 			}
+		})
+	}
+}
+
+func TestMergeRunningHeartbeatIntoProgress(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	t1 := t0.Add(45 * time.Second)
+	tOlder := t0.Add(-15 * time.Second)
+
+	tests := []struct {
+		name         string
+		initial      map[string]any
+		jobStatus    string
+		jobUpdatedAt time.Time
+		valid        bool
+		wantUpdated  string
+	}{
+		{
+			name:         "RUNNING lease heartbeat advances stale progressInfo.updatedAt",
+			initial:      map[string]any{"progress": 20, "step": "waiting", "updatedAt": t0.Format(time.RFC3339)},
+			jobStatus:    "RUNNING",
+			jobUpdatedAt: t1,
+			valid:        true,
+			wantUpdated:  t1.Format(time.RFC3339),
+		},
+		{
+			name:         "RUNNING lease heartbeat preserves newer progressInfo.updatedAt",
+			initial:      map[string]any{"progress": 50, "step": "streaming", "updatedAt": t0.Format(time.RFC3339)},
+			jobStatus:    "RUNNING",
+			jobUpdatedAt: tOlder,
+			valid:        true,
+			wantUpdated:  t0.Format(time.RFC3339),
+		},
+		{
+			name:         "RUNNING lease heartbeat populates missing updatedAt on fallback map",
+			initial:      map[string]any{"progress": 50, "step": "正在转录中…"},
+			jobStatus:    "RUNNING",
+			jobUpdatedAt: t1,
+			valid:        true,
+			wantUpdated:  t1.Format(time.RFC3339),
+		},
+		{
+			name:         "non-RUNNING job never advances progressInfo.updatedAt (fail-closed)",
+			initial:      map[string]any{"progress": 20, "step": "stale", "updatedAt": t0.Format(time.RFC3339)},
+			jobStatus:    "FAILED",
+			jobUpdatedAt: t1,
+			valid:        true,
+			wantUpdated:  t0.Format(time.RFC3339),
+		},
+		{
+			name:         "invalid timestamp leaves progressInfo untouched",
+			initial:      map[string]any{"progress": 20, "step": "stale", "updatedAt": t0.Format(time.RFC3339)},
+			jobStatus:    "RUNNING",
+			jobUpdatedAt: t1,
+			valid:        false,
+			wantUpdated:  t0.Format(time.RFC3339),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mergeRunningHeartbeatIntoProgress(tc.initial, tc.jobStatus, tc.jobUpdatedAt, tc.valid)
+			assert.Equal(t, tc.wantUpdated, got["updatedAt"])
 		})
 	}
 }

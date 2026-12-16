@@ -1,14 +1,22 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
-import { Share2, Check } from 'lucide-react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { Share, Check } from 'lucide-react';
 import * as m from '@/paraglide/messages';
+import { cn } from '@/lib/utils';
 import { toastManager } from '@/components/ui/toast';
+import {
+  Tooltip,
+  TooltipPopup,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 
 export interface ChapterShareButtonProps {
   title?: string | null;
   className?: string;
   isPublic?: boolean;
+  variant?: 'default' | 'inline';
 }
 
 export function detectActiveHeadingAnchor(root?: Document | HTMLElement): string | null {
@@ -45,8 +53,20 @@ export function detectActiveHeadingAnchor(root?: Document | HTMLElement): string
   return activeHeading?.id || null;
 }
 
-export function ChapterShareButton({ title, className = '', isPublic = true }: ChapterShareButtonProps) {
+export function ChapterShareButton({
+  title,
+  className = '',
+  isPublic = true,
+  variant = 'default',
+}: ChapterShareButtonProps) {
   const [copied, setCopied] = useState(false);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   const handleShare = useCallback(async () => {
     if (typeof window === 'undefined') return;
@@ -72,8 +92,8 @@ export function ChapterShareButton({ title, className = '', isPublic = true }: C
           url: targetUrl,
         });
         return;
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') return;
       }
     }
 
@@ -99,7 +119,8 @@ export function ChapterShareButton({ title, className = '', isPublic = true }: C
         description: m.doc_share_copied_desc(),
       });
 
-      setTimeout(() => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = setTimeout(() => {
         setCopied(false);
       }, 2000);
     } catch {
@@ -114,19 +135,66 @@ export function ChapterShareButton({ title, className = '', isPublic = true }: C
     return null;
   }
 
+  const isInline = variant === 'inline';
+  const label = copied ? m.common_copied() : m.doc_share_button();
+  const tooltipText = copied ? m.doc_share_copied_title() : m.doc_share_tooltip();
+
   return (
-    <button
-      type="button"
-      onClick={handleShare}
-      title={m.doc_share_tooltip()}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-muted hover:text-theme-foreground bg-theme-surface/60 hover:bg-theme-surface border border-theme-border/60 hover:border-theme-border rounded-lg transition-all duration-150 cursor-pointer shrink-0 select-none ${className}`}
-    >
-      {copied ? (
-        <Check className="w-3.5 h-3.5 text-theme-primary transition-transform scale-110" />
-      ) : (
-        <Share2 className="w-3.5 h-3.5 text-theme-muted" />
-      )}
-      <span>{copied ? m.common_copied() : m.doc_share_button()}</span>
-    </button>
+    <TooltipProvider delay={300}>
+      <Tooltip>
+        <TooltipTrigger
+          type="button"
+          onClick={handleShare}
+          aria-label={tooltipText}
+          className={cn(
+            'group inline-flex items-center justify-center font-sans text-xs font-medium tracking-[0.01em] leading-none whitespace-nowrap shrink-0 select-none cursor-pointer',
+            'transition-[background-color,color,box-shadow,border-color,transform] duration-200 ease-out active:scale-[0.97]',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-theme-bg',
+            isInline
+              ? cn(
+                  'h-7 px-2.5 gap-1.5 rounded-full ring-1 ring-inset',
+                  copied
+                    ? 'bg-theme-primary/10 text-theme-foreground ring-theme-primary/35'
+                    : 'bg-theme-foreground/[0.04] text-theme-muted ring-theme-border/80 hover:bg-theme-foreground/[0.08] hover:text-theme-foreground hover:ring-theme-foreground/20'
+                )
+              : cn(
+                  'h-8 px-2.5 gap-1.5 rounded-lg border',
+                  copied
+                    ? 'bg-theme-primary/10 text-theme-foreground border-theme-primary/35'
+                    : 'bg-theme-surface/60 text-theme-muted border-theme-border/60 hover:bg-theme-surface hover:text-theme-foreground hover:border-theme-border'
+                ),
+            className
+          )}
+        >
+          <span
+            className="relative inline-flex size-3.5 shrink-0 items-center justify-center"
+            aria-hidden="true"
+          >
+            <Share
+              className={cn(
+                'size-3.5 stroke-[1.85] transition-all duration-200 ease-out',
+                copied
+                  ? 'scale-50 opacity-0'
+                  : 'scale-100 opacity-100 group-hover:-translate-y-[0.5px]'
+              )}
+            />
+            <Check
+              className={cn(
+                'absolute size-3.5 stroke-[2.25] text-theme-primary transition-all duration-200 ease-out',
+                copied ? 'scale-100 opacity-100' : 'scale-50 opacity-0'
+              )}
+            />
+          </span>
+          <span className="[text-box:trim-both_cap_alphabetic]">{label}</span>
+        </TooltipTrigger>
+        <TooltipPopup
+          side="top"
+          sideOffset={6}
+          className="bg-theme-surface text-theme-foreground border-theme-border font-sans text-xs px-2.5 py-1 rounded-lg shadow-sm"
+        >
+          {tooltipText}
+        </TooltipPopup>
+      </Tooltip>
+    </TooltipProvider>
   );
 }

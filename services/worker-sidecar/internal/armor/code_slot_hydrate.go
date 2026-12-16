@@ -1,7 +1,7 @@
 package armor
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/opengits/worker-sidecar/internal/mdpat"
@@ -23,7 +23,7 @@ func HydrateCodeSlotsAndSnapWithOptions(mdxContent string, files []ArmorFileRef,
 
 	parts := armorSplitByFence(mdxContent)
 	hydratedBareDocFiles := make(map[int]bool)
-	hydratedSpans := make(map[string]bool)
+	var hydratedSpans []hydratedSpanRecord
 	for i := 1; i < len(parts); i += 2 {
 		codeBlock := parts[i]
 		if codeBlock == "" {
@@ -96,14 +96,20 @@ func HydrateCodeSlotsAndSnapWithOptions(mdxContent string, files []ArmorFileRef,
 			sourceCode, actualStart, actualEnd, found = resolver(header.FileIndex, relPath, header.Symbol, header.StartLine, header.EndLine)
 		}
 
-		if !found || strings.TrimSpace(sourceCode) == "" {
-			trimmedBody := strings.TrimSpace(bodyWithClose)
-			if trimmedBody == "```" || trimmedBody == "~~~" || hasCodeSlotMarkerLine(bodyWithClose) {
+		if !found || strings.TrimSpace(sourceCode) == "" ||
+			(!isDocTarget && header.Symbol == "" && header.StartLine > 0 && !hasRealCodeBody(sourceCode)) {
+			// Emit not_found_sentinel for empty, marker, or comment-only slots (including bare line-range
+			// hits that land purely on comments) so slot_repair heals them onto real symbols or drops them.
+			if !hasRealCodeBody(bodyWithClose) || (!isDocTarget && header.Symbol == "" && header.StartLine > 0 && found && !hasRealCodeBody(sourceCode)) {
 				closingFence := "```"
 				if strings.HasPrefix(firstLine, "~~~") {
 					closingFence = "~~~"
 				}
-				parts[i] = firstLine + "\n// [Source code for " + header.Symbol + " not found in archive]\n" + closingFence
+				missingTarget := header.Symbol
+				if missingTarget == "" && header.StartLine > 0 {
+					missingTarget = formatLineRangeTarget(header.StartLine, header.EndLine)
+				}
+				parts[i] = firstLine + "\n// [Source code for " + missingTarget + " not found in archive]\n" + closingFence
 			}
 			continue
 		}
@@ -114,17 +120,23 @@ func HydrateCodeSlotsAndSnapWithOptions(mdxContent string, files []ArmorFileRef,
 		}
 
 		if opts.DeduplicateSpans && actualStart > 0 && actualEnd >= actualStart {
-			spanKey := fmt.Sprintf("%s:%d-%d:%s", relPath, actualStart, actualEnd, header.Aspect)
-			if hydratedSpans[spanKey] {
+			if isRedundantHydratedSpan(hydratedSpans, relPath, actualStart, actualEnd, header.Aspect) {
 				dropFencePartAndCollapseNewlines(parts, i)
 				continue
 			}
-			hydratedSpans[spanKey] = true
+			hydratedSpans = append(hydratedSpans, hydratedSpanRecord{
+				relPath: relPath,
+				start:   actualStart,
+				end:     actualEnd,
+				aspect:  header.Aspect,
+			})
 		}
 
+		slotFocus := mergeAdjacentProseFocusSymbols(opts.FocusSymbols, parts, i)
+
 		var slicedCode string
-		if len(opts.FocusSymbols) > 0 || opts.DeduplicateSpans || opts.ASTOutline != nil {
-			slicedCode = SliceCodeSemanticProjectionWithAST(sourceCode, header.Symbol, lang, header.Aspect, actualStart, actualEnd, maxLines, opts.FocusSymbols, opts.ASTOutline, opts.SyntaxValid)
+		if len(slotFocus) > 0 || opts.DeduplicateSpans || opts.ASTOutline != nil {
+			slicedCode = SliceCodeSemanticProjectionWithAST(sourceCode, header.Symbol, lang, header.Aspect, actualStart, actualEnd, maxLines, slotFocus, opts.ASTOutline, opts.SyntaxValid)
 		} else {
 			slicedCode = SliceCodeByAspect(sourceCode, header.Symbol, lang, header.Aspect, actualStart, actualEnd, maxLines)
 		}
@@ -166,17 +178,86 @@ func isDocOrTextLang(rawLang string) bool {
 	}
 }
 
+func formatLineRangeTarget(startLine, endLine int) string {
+	if endLine > startLine {
+		return "L" + strconv.Itoa(startLine) + "-L" + strconv.Itoa(endLine)
+	}
+	return "L" + strconv.Itoa(startLine)
+}
+
+var cPreprocessorDirectives = []string{
+	"#include", "#define", "#undef", "#if", "#ifdef", "#ifndef",
+	"#elif", "#else", "#endif", "#pragma", "#error", "#warning", "#line",
+}
+
+func isCPreprocessorLine(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, "#") {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, kw := range cPreprocessorDirectives {
+		if strings.HasPrefix(lower, kw) {
+			if len(lower) == len(kw) || lower[len(kw)] == ' ' || lower[len(kw)] == '\t' || lower[len(kw)] == '(' || lower[len(kw)] == '<' || lower[len(kw)] == '"' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasRealCodeBody scans code fence bodies while tracking /* ... */ and <!-- ... --> block comments so
+// comment-only stubs (e.g. `// \`src/sds.h#sdshdrLayout\`` or doc-comment-only line slices) are distinguished
+// from real declarations/statements without misclassifying C preprocessor directives (#include/#define).
 func hasRealCodeBody(bodyWithClose string) bool {
 	body := stripClosingFenceLine(bodyWithClose)
+	inBlockComment := false
+	inHTMLComment := false
 	for _, ln := range strings.Split(body, "\n") {
-		trimmed := strings.TrimSpace(ln)
-		if trimmed == "" {
-			continue
+		s := strings.TrimSpace(ln)
+		for s != "" {
+			if inBlockComment {
+				end := strings.Index(s, "*/")
+				if end < 0 {
+					s = ""
+					break
+				}
+				inBlockComment = false
+				s = strings.TrimSpace(s[end+2:])
+				continue
+			}
+			if inHTMLComment {
+				end := strings.Index(s, "-->")
+				if end < 0 {
+					s = ""
+					break
+				}
+				inHTMLComment = false
+				s = strings.TrimSpace(s[end+3:])
+				continue
+			}
+			if strings.HasPrefix(s, "/*") {
+				inBlockComment = true
+				s = strings.TrimSpace(s[2:])
+				continue
+			}
+			if strings.HasPrefix(s, "<!--") {
+				inHTMLComment = true
+				s = strings.TrimSpace(s[4:])
+				continue
+			}
+			if hasCodeSlotMarkerLine(s) {
+				s = ""
+				break
+			}
+			if isCPreprocessorLine(s) {
+				return true
+			}
+			if isBodyCommentLine(s) {
+				s = ""
+				break
+			}
+			return true
 		}
-		if hasCodeSlotMarkerLine(trimmed) || isBodyCommentLine(trimmed) {
-			continue
-		}
-		return true
 	}
 	return false
 }
@@ -338,4 +419,138 @@ func isLineRefToken(tok string) bool {
 	}
 	_, _, ok := parseLineRange(tok[1 : len(tok)-1])
 	return ok
+}
+
+type hydratedSpanRecord struct {
+	relPath string
+	start   int
+	end     int
+	aspect  CodeAspect
+}
+
+func aspectRichness(a CodeAspect) int {
+	switch a {
+	case AspectContract:
+		return 1
+	case AspectFull:
+		return 3
+	default:
+		return 2
+	}
+}
+
+// isRedundantHydratedSpan deduplicates exact repeats, same-symbol downgrades (e.g. :core followed
+// by a hollow :contract stub), and >=70% overlapping spans while still allowing :contract -> :core zoom-in.
+func isRedundantHydratedSpan(seen []hydratedSpanRecord, relPath string, start, end int, aspect CodeAspect) bool {
+	curRich := aspectRichness(aspect)
+	curLen := end - start + 1
+	if curLen <= 0 {
+		return false
+	}
+	for _, prev := range seen {
+		if prev.relPath != relPath {
+			continue
+		}
+		if aspectRichness(prev.aspect) < curRich {
+			continue
+		}
+		ovStart := prev.start
+		if start > ovStart {
+			ovStart = start
+		}
+		ovEnd := prev.end
+		if end < ovEnd {
+			ovEnd = end
+		}
+		overlap := ovEnd - ovStart + 1
+		if overlap <= 0 {
+			continue
+		}
+		prevLen := prev.end - prev.start + 1
+		smaller := curLen
+		if prevLen < smaller {
+			smaller = prevLen
+		}
+		if overlap*10 >= smaller*7 {
+			return true
+		}
+	}
+	return false
+}
+
+var proseStopKeywords = map[string]bool{
+	"int": true, "void": true, "const": true, "return": true, "true": true, "false": true,
+	"null": true, "nil": true, "string": true, "bool": true, "var": true, "let": true,
+	"for": true, "while": true, "else": true, "struct": true, "typedef": true, "static": true,
+	"unsigned": true, "char": true, "double": true, "float": true, "auto": true, "pub": true,
+	"func": true, "def": true, "class": true, "type": true, "enum": true, "import": true,
+	"export": true, "async": true, "await": true, "try": true, "catch": true, "new": true,
+}
+
+// mergeAdjacentProseFocusSymbols extracts backticked identifiers from the prose immediately before
+// and after a code fence so semantic folding pins the exact symbols/macros the lesson dissects.
+func mergeAdjacentProseFocusSymbols(base map[string]bool, parts []string, fenceIdx int) map[string]bool {
+	var proseIdents []string
+	if fenceIdx-1 >= 0 {
+		prev := parts[fenceIdx-1]
+		if len(prev) > 1200 {
+			prev = prev[len(prev)-1200:]
+		}
+		proseIdents = appendInlineCodeIdentifiers(proseIdents, prev)
+	}
+	if fenceIdx+1 < len(parts) {
+		next := parts[fenceIdx+1]
+		if len(next) > 1600 {
+			next = next[:1600]
+		}
+		proseIdents = appendInlineCodeIdentifiers(proseIdents, next)
+	}
+	if len(proseIdents) == 0 {
+		return base
+	}
+	merged := make(map[string]bool, len(base)+len(proseIdents))
+	for k, v := range base {
+		if v {
+			merged[k] = true
+		}
+	}
+	for _, id := range proseIdents {
+		merged[id] = true
+	}
+	return merged
+}
+
+func appendInlineCodeIdentifiers(dst []string, prose string) []string {
+	n := len(prose)
+	i := 0
+	for i < n {
+		if prose[i] != '`' {
+			i++
+			continue
+		}
+		tickStart := i
+		for i < n && prose[i] == '`' {
+			i++
+		}
+		tickLen := i - tickStart
+		closeIdx := findMatchingBacktickClose(prose, i, tickLen)
+		if closeIdx < 0 {
+			continue
+		}
+		inner := prose[i:closeIdx]
+		for _, tok := range splitIdentTokens(inner) {
+			if len(tok) < 3 {
+				continue
+			}
+			if tok[0] >= '0' && tok[0] <= '9' {
+				continue
+			}
+			if proseStopKeywords[tok] {
+				continue
+			}
+			dst = append(dst, tok)
+		}
+		i = closeIdx + tickLen
+	}
+	return dst
 }

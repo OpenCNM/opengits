@@ -380,21 +380,22 @@ export default function UninitializedChapter({
     };
   }, [isPaused, isReady, docId, effectiveStartedAt]);
 
+  const autoPrioritizedDocRef = useRef<string | null>(null);
   useEffect(() => {
     if (
-      !isPaused &&
-      !isReady &&
-      doc?.status !== 'PROCESSING' &&
-      doc?.transcriptionJob?.status !== 'RUNNING' &&
-      doc?.status !== 'PROCESSED'
+      autoPrioritizedDocRef.current === docId ||
+      isPaused ||
+      isReady ||
+      effectiveStatus === 'PROCESSING' ||
+      effectiveStatus === 'PROCESSED' ||
+      doc?.transcriptionJob?.status === 'RUNNING'
     ) {
-      void prioritize(docId).then((accepted) => {
-        if (!accepted) {
-          setLoadError((prev) => prev ?? m.toast_action_failed());
-        }
-      });
+      return;
     }
-  }, [docId, prioritize, isPaused, isReady, doc?.status, doc?.transcriptionJob?.status]);
+    autoPrioritizedDocRef.current = docId;
+    // Best-effort queue hint on chapter view; never replace live progress with an error/retry screen if rejected.
+    void prioritize(docId);
+  }, [docId, prioritize, isPaused, isReady, effectiveStatus, doc?.transcriptionJob?.status]);
 
   useEffect(() => {
     if (doc?.status === 'PROCESSED') {
@@ -671,17 +672,19 @@ export default function UninitializedChapter({
             )}
           </div>
 
-          <div className="mt-4 flex items-center justify-center">
-            <button
-              type="button"
-              disabled={restartBusy}
-              onClick={handleForceRestart}
-              className="text-xs text-theme-muted hover:text-theme-foreground transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50 py-1 px-2"
-            >
-              <RefreshCw size={12} className={restartBusy ? 'animate-spin' : ''} />
-              <span>{m.uninitialized_chapter_force_restart()}</span>
-            </button>
-          </div>
+          {isPaused && (
+            <div className="mt-4 flex items-center justify-center">
+              <button
+                type="button"
+                disabled={restartBusy}
+                onClick={handleForceRestart}
+                className="text-xs text-theme-muted hover:text-theme-foreground transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50 py-1 px-2"
+              >
+                <RefreshCw size={12} className={restartBusy ? 'animate-spin' : ''} />
+                <span>{m.uninitialized_chapter_force_restart()}</span>
+              </button>
+            </div>
+          )}
 
         </div>
       )}

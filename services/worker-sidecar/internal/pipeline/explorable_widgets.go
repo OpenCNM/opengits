@@ -268,12 +268,49 @@ func validateAndCanonicalizeWidget(lang, raw string, exact, uniqueBase map[strin
 	return "", false
 }
 
+// inferAndPromoteJSONWidget checks whether a ```json / ```jsonc fence carries an exact, unknown-field-free
+// explorable widget payload (tradeoff-matrix, state-stepper, or memory-layout) so models that mislabel the
+// fence as json still converge to the interactive widget while normal JSON configs stay untouched.
+func inferAndPromoteJSONWidget(raw string, exact, uniqueBase map[string]string) (string, string, bool) {
+	cleaned := stripTrailingJSONCommas(strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF")))
+	if !strings.HasPrefix(cleaned, "{") {
+		return "", "", false
+	}
+	checkStrict := func(dst any) bool {
+		dec := json.NewDecoder(strings.NewReader(cleaned))
+		dec.DisallowUnknownFields()
+		return dec.Decode(dst) == nil
+	}
+
+	var tm tradeoffMatrixSpec
+	if checkStrict(&tm) {
+		if canonical, ok := validateAndCanonicalizeWidget("tradeoff-matrix", cleaned, exact, uniqueBase); ok {
+			return "tradeoff-matrix", canonical, true
+		}
+	}
+	var ss stateStepperSpec
+	if checkStrict(&ss) {
+		if canonical, ok := validateAndCanonicalizeWidget("state-stepper", cleaned, exact, uniqueBase); ok {
+			return "state-stepper", canonical, true
+		}
+	}
+	var ml memoryLayoutSpec
+	if checkStrict(&ml) {
+		if canonical, ok := validateAndCanonicalizeWidget("memory-layout", cleaned, exact, uniqueBase); ok {
+			return "memory-layout", canonical, true
+		}
+	}
+	return "", "", false
+}
+
 // SanitizeExplorableWidgetBlocks validates and grounds ```memory-layout / ```state-stepper / ```tradeoff-matrix
-// fences deterministically, canonicalizing valid JSON and dropping malformed blocks so broken JSON never reaches readers.
+// fences deterministically (and promotes mislabeled ```json fences matching a strict widget schema),
+// canonicalizing valid JSON and dropping malformed widget blocks so broken JSON never reaches readers.
 func SanitizeExplorableWidgetBlocks(content string, refs []armor.ArmorFileRef) string {
 	if !strings.Contains(content, "```memory-layout") &&
 		!strings.Contains(content, "```state-stepper") &&
-		!strings.Contains(content, "```tradeoff-matrix") {
+		!strings.Contains(content, "```tradeoff-matrix") &&
+		!strings.Contains(content, "```json") {
 		return content
 	}
 
@@ -291,7 +328,9 @@ func SanitizeExplorableWidgetBlocks(content string, refs []armor.ArmorFileRef) s
 				langToken = rest[:sp]
 			}
 			lang := strings.ToLower(strings.TrimSpace(langToken))
-			if isExplorableWidgetFenceLang(lang) {
+			isExplicitWidget := isExplorableWidgetFenceLang(lang)
+			isJSONFence := lang == "json" || lang == "jsonc"
+			if isExplicitWidget || isJSONFence {
 				var bodyLines []string
 				j := i + 1
 				closed := false
@@ -304,19 +343,31 @@ func SanitizeExplorableWidgetBlocks(content string, refs []armor.ArmorFileRef) s
 					j++
 				}
 				rawBody := strings.Join(bodyLines, "\n")
+				if isExplicitWidget {
+					if closed {
+						if canonical, ok := validateAndCanonicalizeWidget(lang, rawBody, exact, uniqueBase); ok {
+							out = append(out, "```"+lang)
+							out = append(out, strings.Split(canonical, "\n")...)
+							out = append(out, "```")
+						} else {
+							log.Printf("[explorable-widget-gate] dropped malformed %s block", lang)
+						}
+						i = j + 1
+						continue
+					}
+					log.Printf("[explorable-widget-gate] dropped unclosed %s block", lang)
+					break
+				}
 				if closed {
-					if canonical, ok := validateAndCanonicalizeWidget(lang, rawBody, exact, uniqueBase); ok {
-						out = append(out, "```"+lang)
+					if promotedLang, canonical, ok := inferAndPromoteJSONWidget(rawBody, exact, uniqueBase); ok {
+						log.Printf("[explorable-widget-gate] promoted mislabeled %s fence to %s", lang, promotedLang)
+						out = append(out, "```"+promotedLang)
 						out = append(out, strings.Split(canonical, "\n")...)
 						out = append(out, "```")
-					} else {
-						log.Printf("[explorable-widget-gate] dropped malformed %s block", lang)
+						i = j + 1
+						continue
 					}
-					i = j + 1
-					continue
 				}
-				log.Printf("[explorable-widget-gate] dropped unclosed %s block", lang)
-				break
 			}
 		}
 		out = append(out, lines[i])

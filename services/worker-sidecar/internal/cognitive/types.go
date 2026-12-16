@@ -275,16 +275,42 @@ type OutlineSignalOptions struct {
 	SymbolExtractor SymbolExtractor
 }
 
+// BookConceptPillar captures one lens-neutral conceptual, design, or capability pillar compiled by the
+// outline model so chapters can open with a panoramic map, cover owned pillars, and synthesize longitudinally.
+type BookConceptPillar struct {
+	Name        string `json:"name"`
+	Focus       string `json:"focus,omitempty"`
+	Takeaway    string `json:"takeaway,omitempty"`
+	Tension     string `json:"tension,omitempty"`    // legacy fallback for persisted repoProfile briefs
+	WhyItWorks  string `json:"whyItWorks,omitempty"` // legacy fallback for persisted repoProfile briefs
+	ChapterRefs []int  `json:"chapterRefs,omitempty"`
+}
+
+func (p BookConceptPillar) EffectiveFocus() string {
+	if s := strings.TrimSpace(p.Focus); s != "" {
+		return s
+	}
+	return strings.TrimSpace(p.Tension)
+}
+
+func (p BookConceptPillar) EffectiveTakeaway() string {
+	if s := strings.TrimSpace(p.Takeaway); s != "" {
+		return s
+	}
+	return strings.TrimSpace(p.WhyItWorks)
+}
+
 // BookNarrativeBrief is an angle-agnostic, book-level director's script compiled during outline planning
 // and propagated into every chapter's pedagogy compiler and authoring prompt.
 type BookNarrativeBrief struct {
-	ArchitectPersona    string   `json:"architectPersona,omitempty"`
-	MacroThesis         string   `json:"macroThesis,omitempty"`
-	EvaluationAxes      []string `json:"evaluationAxes,omitempty"`
-	EvidencePreference  string   `json:"evidencePreference,omitempty"`
-	ChapterLensProtocol []string `json:"chapterLensProtocol,omitempty"`
-	OpeningDirective    string   `json:"openingDirective,omitempty"`
-	ClosingDirective    string   `json:"closingDirective,omitempty"`
+	ArchitectPersona    string              `json:"architectPersona,omitempty"`
+	MacroThesis         string              `json:"macroThesis,omitempty"`
+	EvaluationAxes      []string            `json:"evaluationAxes,omitempty"`
+	ConceptPillars      []BookConceptPillar `json:"conceptPillars,omitempty"`
+	EvidencePreference  string              `json:"evidencePreference,omitempty"`
+	ChapterLensProtocol []string            `json:"chapterLensProtocol,omitempty"`
+	OpeningDirective    string              `json:"openingDirective,omitempty"`
+	ClosingDirective    string              `json:"closingDirective,omitempty"`
 }
 
 // Chapter narrative roles form a closed enum shared with the outline gateway schema.

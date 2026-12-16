@@ -282,3 +282,79 @@ func TestBlocksFromASTOutline_DisjointLinePartitionInvariant(t *testing.T) {
 	assert.Equal(t, 7, blocks[3].startIdx)
 	assert.Equal(t, 8, blocks[3].endIdx)
 }
+
+func TestHydrate_ProseAnchoredPinningAndCrossAspectDedup(t *testing.T) {
+	t.Run("pins C assert and MISUSE guards cited in adjacent prose", func(t *testing.T) {
+		var bodyLines []string
+		bodyLines = append(bodyLines, "int sqlite3CreateFunc(sqlite3 *db, const char *zFunctionName, int nArg) {")
+		bodyLines = append(bodyLines, "    assert( sqlite3_mutex_held(db->mutex) );")
+		bodyLines = append(bodyLines, "    assert( SQLITE_FUNC_CONSTANT==SQLITE_DETERMINISTIC );")
+		bodyLines = append(bodyLines, "    if( zFunctionName==0 ) return SQLITE_MISUSE_BKPT;")
+		for i := 0; i < 45; i++ {
+			bodyLines = append(bodyLines, "    int pad_var = 0;")
+		}
+		bodyLines = append(bodyLines, "    return SQLITE_OK;")
+		bodyLines = append(bodyLines, "}")
+		fullSrc := strings.Join(bodyLines, "\n")
+
+		mdx := "## 断言纪律\n\n```c // [File 1#sqlite3CreateFunc:core]\n```\n\n" +
+			"入口处 `assert( sqlite3_mutex_held(db->mutex) )` 与 `SQLITE_MISUSE_BKPT` 构成了内外双层门禁，同时 `SQLITE_FUNC_CONSTANT` 锁死编译期位契约。\n"
+
+		files := []ArmorFileRef{{Path: "src/main.c"}}
+		resolver := func(_ int, _ string, _ string, _, _ int) (string, int, int, bool) {
+			return fullSrc, 1978, 1978 + len(bodyLines) - 1, true
+		}
+
+		out := HydrateCodeSlotsAndSnapWithOptions(mdx, files, resolver, HydrateOptions{
+			DeduplicateSpans: true,
+			MaxLines:         24,
+		})
+
+		assert.Contains(t, out, "sqlite3_mutex_held(db->mutex)")
+		assert.Contains(t, out, "SQLITE_FUNC_CONSTANT==SQLITE_DETERMINISTIC")
+		assert.Contains(t, out, "SQLITE_MISUSE_BKPT")
+	})
+
+	t.Run("deduplicates overlapping spans and core-to-contract downgrades while preserving contract-to-core zoom-in", func(t *testing.T) {
+		tests := []struct {
+			name          string
+			mdx           string
+			wantKeepCount int
+		}{
+			{
+				name:          "core followed by contract stub on same function drops stub",
+				mdx:           "## A\n\n```c // [File 1#sqlite3AtoF:core]\n```\n\n## B\n\n```c // [File 1#sqlite3AtoF:contract]\n```\n",
+				wantKeepCount: 1,
+			},
+			{
+				name:          "contract followed by core zoom-in keeps both",
+				mdx:           "## A\n\n```c // [File 1#sqlite3AtoF:contract]\n```\n\n## B\n\n```c // [File 1#sqlite3AtoF:core]\n```\n",
+				wantKeepCount: 2,
+			},
+			{
+				name:          "overlapping static ranges L23-L38 then L10-L40 drops duplicate",
+				mdx:           "## A\n\n```c // [File 2#L23-L38]\n```\n\n## B\n\n```c // [File 2#L10-L40]\n```\n",
+				wantKeepCount: 1,
+			},
+		}
+		files := []ArmorFileRef{{Path: "src/util.c"}, {Path: "src/sqliteInt.h"}}
+		resolver := func(idx int, _ string, sym string, s, e int) (string, int, int, bool) {
+			if idx == 1 && sym == "sqlite3AtoF" {
+				return "int sqlite3AtoF(const char *zIn, double *pResult) {\n    return 1;\n}", 880, 1001, true
+			}
+			if idx == 2 {
+				return "typedef unsigned int u32;\n#define SQLITE_OK 0", s, e, true
+			}
+			return "", 0, 0, false
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				out := HydrateCodeSlotsAndSnapWithOptions(tt.mdx, files, resolver, HydrateOptions{
+					DeduplicateSpans: true,
+				})
+				blocks := EnumerateFencedBlocks(out)
+				assert.Len(t, blocks, tt.wantKeepCount)
+			})
+		}
+	})
+}
