@@ -15,7 +15,11 @@ import { assert } from '@/lib/api/server/api-guards';
 import { isEmergencyReadOnly } from '@/lib/gateway/policy';
 import { bookNarrativeBriefSchema } from '@/lib/llm-gateway/purposes-outline';
 import { normalizeBookBrief } from '@/lib/llm-gateway/normalizers';
-import { isStylePackDisabledForPreset, resolveStylePackForLesson } from '@/lib/style-pack';
+import {
+  DEFAULT_OFFICIAL_STYLE_PACK_ID,
+  isStylePackDisabledForPreset,
+  resolveStylePackForLesson,
+} from '@/lib/style-pack';
 import { projectMacroTopologyFromAtlas } from '@/engine/macro-topology-enricher';
 
 export const dynamic = 'force-dynamic';
@@ -91,8 +95,17 @@ export const POST = defineRoute({
       console.warn('[ingest] Stripped invalid bookBrief payload on ingest');
     }
     const rawStylePackId = typeof stylePackId === 'string' ? stylePackId.trim() : '';
-    const validatedStylePack = rawStylePackId
-      ? resolveStylePackForLesson(rawStylePackId, transcriptionPreset)
+    const profileInputObj = asPlainObject(profile);
+    const isOfficialFreeQueueImport =
+      typeof profileInputObj?.officialFreeQueueId === 'string' &&
+      profileInputObj.officialFreeQueueId.trim() !== '';
+    const effectiveRawStylePackId =
+      rawStylePackId ||
+      (isOfficialFreeQueueImport && !isStylePackDisabledForPreset(transcriptionPreset)
+        ? DEFAULT_OFFICIAL_STYLE_PACK_ID
+        : '');
+    const validatedStylePack = effectiveRawStylePackId
+      ? resolveStylePackForLesson(effectiveRawStylePackId, transcriptionPreset)
       : null;
     if (rawStylePackId && !validatedStylePack && !isStylePackDisabledForPreset(transcriptionPreset)) {
       console.warn(`[ingest] Stripped unknown stylePackId "${rawStylePackId}" on ingest`);

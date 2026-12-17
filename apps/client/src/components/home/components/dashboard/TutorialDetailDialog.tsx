@@ -35,6 +35,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { resolveEditionChipDisplayLabel } from '@/lib/edition';
+import { isStylePackDisabledForPreset, lookupOfficialStylePack } from '@/lib/style-pack/presets';
 import { splitChapterHeading } from '@/lib/chapter-title';
 import { editionVisual } from '@/components/repo/EditionChips';
 import { RepoScoreRadarPanel } from '@/components/repo/RepoScoreRadar';
@@ -607,6 +608,26 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                   const { mainTitle: editionMainTitle, subtitle: editionSubtitle } = splitChapterHeading(resolvedEditionHeading);
 
                   const chipMetaParts: string[] = [];
+                  if (!isStylePackDisabledForPreset(chip.presetId) && chipProfileObj) {
+                    const snapObj =
+                      chipProfileObj.stylePackSnapshot &&
+                      typeof chipProfileObj.stylePackSnapshot === 'object' &&
+                      !Array.isArray(chipProfileObj.stylePackSnapshot)
+                        ? (chipProfileObj.stylePackSnapshot as Record<string, unknown>)
+                        : null;
+                    const snapName =
+                      typeof snapObj?.name === 'string' && snapObj.name.trim()
+                        ? snapObj.name.trim()
+                        : '';
+                    const packName =
+                      snapName ||
+                      (typeof chipProfileObj.stylePackId === 'string'
+                        ? lookupOfficialStylePack(chipProfileObj.stylePackId)?.name ?? ''
+                        : '');
+                    if (packName && !resolvedEditionHeading.includes(packName)) {
+                      chipMetaParts.push(packName);
+                    }
+                  }
                   if (Array.isArray(chip.transcriptionModels) && chip.transcriptionModels.length > 0) {
                     chipMetaParts.push(chip.transcriptionModels.slice(0, 2).join(', '));
                   }

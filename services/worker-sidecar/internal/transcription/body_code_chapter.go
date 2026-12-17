@@ -234,17 +234,7 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 	isFaithful := strings.EqualFold(stylePreset, "faithful")
 	isCheatsheet := strings.EqualFold(stylePreset, "cheatsheet")
 
-	stylePackSnapshot, stylePackID, allowedOpeningMoves := extractStylePackFromProfile(prep.Doc.RepoProfile, isFaithful || isCheatsheet)
-	if !isFaithful && !isCheatsheet && prep.Effective.StylePackId != nil && strings.TrimSpace(*prep.Effective.StylePackId) != "" {
-		overrideID := strings.TrimSpace(*prep.Effective.StylePackId)
-		if stylePackSnapshot != nil {
-			if snapID, ok := stylePackSnapshot["id"].(string); !ok || !strings.EqualFold(strings.TrimSpace(snapID), overrideID) {
-				stylePackSnapshot = nil
-				allowedOpeningMoves = nil
-			}
-		}
-		stylePackID = overrideID
-	}
+	stylePackSnapshot, stylePackID, allowedOpeningMoves := resolveEffectiveStylePack(prep, isFaithful || isCheatsheet)
 	hasStylePack := stylePackSnapshot != nil || stylePackID != ""
 
 	var bookBrief *cognitive.BookNarrativeBrief
@@ -390,6 +380,14 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		}
 		return BodyFailed, fmt.Sprintf("code-chapter grounding gate rejected %s: %v", prep.Doc.Path, gateErr), fmt.Errorf("code-chapter grounding: %w", gateErr)
 	}
+	effectiveStylePackLabel := stylePackID
+	if effectiveStylePackLabel == "" && stylePackSnapshot != nil {
+		if snapID, ok := stylePackSnapshot["id"].(string); ok {
+			effectiveStylePackLabel = strings.TrimSpace(snapID)
+		}
+	}
+	ledger.StylePackID = effectiveStylePackLabel
+	recordStyleSlopMetrics(effectiveStylePackLabel, ledger.StyleSlop)
 	log.Printf("%s", ledger.LogLine())
 
 	// Final fail-closed gate rejects unrepairable JSX/frontmatter so broken MDX never reaches readers.
@@ -447,6 +445,24 @@ func recoverTruncatedLessonCompletion(
 		return retryRes, nil
 	}
 	return first, nil
+}
+
+func resolveEffectiveStylePack(prep *PrepareResult, disabled bool) (snapshot map[string]any, packID string, allowedMoves []string) {
+	if prep == nil || disabled {
+		return nil, "", nil
+	}
+	snapshot, packID, allowedMoves = extractStylePackFromProfile(prep.Doc.RepoProfile, false)
+	if prep.Effective.StylePackId != nil && strings.TrimSpace(*prep.Effective.StylePackId) != "" {
+		overrideID := strings.TrimSpace(*prep.Effective.StylePackId)
+		if snapshot != nil {
+			if snapID, ok := snapshot["id"].(string); !ok || !strings.EqualFold(strings.TrimSpace(snapID), overrideID) {
+				snapshot = nil
+				allowedMoves = nil
+			}
+		}
+		packID = overrideID
+	}
+	return snapshot, packID, allowedMoves
 }
 
 func extractStylePackFromProfile(profile map[string]any, disabled bool) (snapshot map[string]any, packID string, allowedMoves []string) {

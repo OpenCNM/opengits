@@ -16,6 +16,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/mdpat"
 	"github.com/opengits/worker-sidecar/internal/pipeline"
 	"github.com/opengits/worker-sidecar/internal/platform/client"
+	"github.com/opengits/worker-sidecar/internal/platform/metrics"
 )
 
 type GroundingGateOutcome string
@@ -46,15 +47,47 @@ type GroundingLedger struct {
 	DeepDives     int
 	DenseParas    int
 	BriefState    string
+	StylePackID   string
 	StyleSlop     armor.StyleSlopMetrics
+}
+
+func normalizeStylePackMetricLabel(packID string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(packID))
+	if trimmed == "" {
+		return "none"
+	}
+	return trimmed
+}
+
+// recordStyleSlopMetrics aggregates read-only prose slop counters into the sidecar metrics snapshot
+// keyed by StylePack ID so per-pack regressions can be observed with zero DB write overhead.
+func recordStyleSlopMetrics(packID string, slop armor.StyleSlopMetrics) {
+	label := normalizeStylePackMetricLabel(packID)
+	metrics.IncLabel("transcription.style_slop.chapters", label)
+	if slop.ProseUnits > 0 {
+		metrics.Add("transcription.style_slop.prose_units{"+label+"}", uint64(slop.ProseUnits))
+	}
+	if slop.NegParallelismCount > 0 {
+		metrics.Add("transcription.style_slop.neg_parallelism{"+label+"}", uint64(slop.NegParallelismCount))
+	}
+	if slop.PreachyTailCount > 0 {
+		metrics.Add("transcription.style_slop.preachy_tails{"+label+"}", uint64(slop.PreachyTailCount))
+	}
+	if slop.FillerPhraseCount > 0 {
+		metrics.Add("transcription.style_slop.fillers{"+label+"}", uint64(slop.FillerPhraseCount))
+	}
+	if slop.MaxBoldLeadBulletRun > 3 {
+		metrics.IncLabel("transcription.style_slop.bold_run_gt3", label)
+	}
 }
 
 func (l GroundingLedger) LogLine() string {
 	return fmt.Sprintf(
-		"[grounding] doc=%s call=%s rewrite_call=%s outcome=%s anchors_in=%d grounded=%d disambiguated=%d snapped=%d invalid=%d retries=%d slots=%d main_anchored=%d deep_anchored=%d deep_blocks=%d deep_dives=%d dense_paras=%d brief_state=%s prose_units=%d slop_neg_par=%.2f slop_bold_run=%d slop_list_ratio=%.3f slop_preachy_tails=%d slop_fillers=%.2f slop_emdash=%.2f slop_para_sd=%.2f",
+		"[grounding] doc=%s call=%s rewrite_call=%s outcome=%s anchors_in=%d grounded=%d disambiguated=%d snapped=%d invalid=%d retries=%d slots=%d main_anchored=%d deep_anchored=%d deep_blocks=%d deep_dives=%d dense_paras=%d brief_state=%s style_pack=%s prose_units=%d slop_neg_par=%.2f slop_bold_run=%d slop_list_ratio=%.3f slop_preachy_tails=%d slop_fillers=%.2f slop_emdash=%.2f slop_para_sd=%.2f",
 		l.DocPath, l.CallID, l.RewriteCallID, l.Outcome,
 		l.AnchorsIn, l.Grounded, l.Disambiguated, l.Snapped, l.Invalid, l.Retries, l.Slots,
 		l.MainAnchored, l.DeepAnchored, l.DeepBlocks, l.DeepDives, l.DenseParas, l.BriefState,
+		normalizeStylePackMetricLabel(l.StylePackID),
 		l.StyleSlop.ProseUnits, l.StyleSlop.NegParallelismPerK, l.StyleSlop.MaxBoldLeadBulletRun,
 		l.StyleSlop.ListLineRatio, l.StyleSlop.PreachyTailCount, l.StyleSlop.FillerPhrasePerK,
 		l.StyleSlop.EmDashPerK, l.StyleSlop.ParaLenStdDevNorm,

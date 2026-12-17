@@ -17,6 +17,8 @@ export const LINEAGE_PROFILE_KEYS = [
   'preset',
   'transcriptionPreset',
   'editionPreset',
+  'stylePackId',
+  'stylePackSnapshot',
   'teachingDepth',
   'aiCondensation',
   'enableAiEnhance',

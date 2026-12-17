@@ -13,6 +13,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/pipeline"
+	"github.com/opengits/worker-sidecar/internal/platform/metrics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1157,4 +1158,86 @@ func TestVerifyGrounding_AmbiguousBasenameSymbolDisambiguation(t *testing.T) {
 		rep := verifyGrounding(res.FinalContent, dartIdx)
 		assert.False(t, groundingHasHallucination(rep), "unverified=%+v", rep.UnverifiedSnippets)
 	})
+}
+
+func TestBuildGatewayVars_StylePack(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	tests := []struct {
+		name        string
+		preset      string
+		effectiveID string
+		profile     map[string]any
+		wantPackID  string
+		wantHasSnap bool
+	}{
+		{
+			name:        "forwards frozen snapshot from repoProfile on standard preset",
+			preset:      "standard",
+			profile:     map[string]any{"stylePackId": "official:engineer-notes@v1", "stylePackSnapshot": map[string]any{"id": "official:engineer-notes@v1"}},
+			wantHasSnap: true,
+		},
+		{
+			name:        "effective stylePackId overrides mismatched snapshot",
+			preset:      "deep",
+			effectiveID: "official:veteran-brief@v1",
+			profile:     map[string]any{"stylePackId": "official:engineer-notes@v1", "stylePackSnapshot": map[string]any{"id": "official:engineer-notes@v1"}},
+			wantPackID:  "official:veteran-brief@v1",
+			wantHasSnap: false,
+		},
+		{
+			name:    "cheatsheet preset suppresses StylePack forwarding",
+			preset:  "cheatsheet",
+			profile: map[string]any{"stylePackId": "official:engineer-notes@v1", "stylePackSnapshot": map[string]any{"id": "official:engineer-notes@v1"}},
+		},
+		{
+			name:        "faithful preset suppresses StylePack forwarding",
+			preset:      "faithful",
+			effectiveID: "official:engineer-notes@v1",
+			profile:     map[string]any{"stylePackId": "official:engineer-notes@v1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prep := &PrepareResult{}
+			prep.Effective.TranscriptionPreset = strPtr(tt.preset)
+			if tt.effectiveID != "" {
+				prep.Effective.StylePackId = strPtr(tt.effectiveID)
+			}
+			prep.Doc.RepoProfile = tt.profile
+
+			vars := buildGatewayVars(prep)(map[string]any{"content": "# Hello"})
+			if tt.wantHasSnap {
+				assert.Contains(t, vars, "stylePack")
+				assert.NotContains(t, vars, "stylePackId")
+			} else if tt.wantPackID != "" {
+				assert.Equal(t, tt.wantPackID, vars["stylePackId"])
+				assert.NotContains(t, vars, "stylePack")
+			} else {
+				assert.NotContains(t, vars, "stylePack")
+				assert.NotContains(t, vars, "stylePackId")
+			}
+		})
+	}
+}
+
+func TestRecordStyleSlopMetrics(t *testing.T) {
+	label := "official:test-metrics-pack@v1"
+	beforeCh := metrics.Get("transcription.style_slop.chapters{" + label + "}")
+	beforeUnits := metrics.Get("transcription.style_slop.prose_units{" + label + "}")
+	beforeNeg := metrics.Get("transcription.style_slop.neg_parallelism{" + label + "}")
+	beforeBold := metrics.Get("transcription.style_slop.bold_run_gt3{" + label + "}")
+
+	recordStyleSlopMetrics("Official:Test-Metrics-Pack@v1", armor.StyleSlopMetrics{
+		ProseUnits:           420,
+		NegParallelismCount:  2,
+		PreachyTailCount:     1,
+		FillerPhraseCount:    1,
+		MaxBoldLeadBulletRun: 4,
+	})
+
+	assert.Equal(t, beforeCh+1, metrics.Get("transcription.style_slop.chapters{"+label+"}"))
+	assert.Equal(t, beforeUnits+420, metrics.Get("transcription.style_slop.prose_units{"+label+"}"))
+	assert.Equal(t, beforeNeg+2, metrics.Get("transcription.style_slop.neg_parallelism{"+label+"}"))
+	assert.Equal(t, beforeBold+1, metrics.Get("transcription.style_slop.bold_run_gt3{"+label+"}"))
 }

@@ -405,13 +405,15 @@ func TestApplyEnvelopeProfileExtras_BookBrief(t *testing.T) {
 func TestApplyEnvelopeProfileExtras_StylePack(t *testing.T) {
 	const snapJSON = `{"version":1,"id":"official:engineer-notes@v1","name":"工程师手记"}`
 	tests := []struct {
-		name         string
-		preset       string
-		stylePackID  string
-		styleSnap    string
-		seedProfile  map[string]any
-		wantID       string
-		wantHasSnap  bool
+		name             string
+		preset           string
+		edition          string
+		stylePackID      string
+		styleSnap        string
+		seedProfile      map[string]any
+		wantID           string
+		wantHasSnap      bool
+		wantEditionLabel string
 	}{
 		{
 			name:        "standard preset persists canonical stylePackId and frozen snapshot",
@@ -420,6 +422,26 @@ func TestApplyEnvelopeProfileExtras_StylePack(t *testing.T) {
 			styleSnap:   snapJSON,
 			wantID:      "official:engineer-notes@v1",
 			wantHasSnap: true,
+		},
+		{
+			name:             "standard new edition derives default editionLabel from StylePack name",
+			preset:           "standard",
+			edition:          "ed_abc123",
+			stylePackID:      "official:engineer-notes@v1",
+			styleSnap:        snapJSON,
+			wantID:           "official:engineer-notes@v1",
+			wantHasSnap:      true,
+			wantEditionLabel: "工程师手记",
+		},
+		{
+			name:             "deep new edition combines preset and StylePack name in default editionLabel",
+			preset:           "deep",
+			edition:          "ed_def456",
+			stylePackID:      "official:engineer-notes@v1",
+			styleSnap:        snapJSON,
+			wantID:           "official:engineer-notes@v1",
+			wantHasSnap:      true,
+			wantEditionLabel: "深度剖析 · 工程师手记",
 		},
 		{
 			name:        "cheatsheet preset strips stylePackId and stale snapshot",
@@ -449,7 +471,7 @@ func TestApplyEnvelopeProfileExtras_StylePack(t *testing.T) {
 				TranscriptionPreset: tt.preset,
 				StylePackId:         tt.stylePackID,
 				StylePackSnapshot:   json.RawMessage(tt.styleSnap),
-			}, "", "")
+			}, "", tt.edition)
 			if tt.wantID == "" {
 				assert.NotContains(t, m, "stylePackId")
 			} else {
@@ -459,6 +481,9 @@ func TestApplyEnvelopeProfileExtras_StylePack(t *testing.T) {
 				assert.Contains(t, m, "stylePackSnapshot")
 			} else {
 				assert.NotContains(t, m, "stylePackSnapshot")
+			}
+			if tt.wantEditionLabel != "" {
+				assert.Equal(t, tt.wantEditionLabel, m["editionLabel"])
 			}
 		})
 	}

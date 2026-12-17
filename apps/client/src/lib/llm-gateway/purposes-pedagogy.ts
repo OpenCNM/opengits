@@ -4,6 +4,7 @@ import { RelayTranscriptionSchema } from '@/lib/schemas/relay-contract';
 import { chapterMapSchema } from '@/engine/chapter-map';
 import {
   formatStylePackForCompiler,
+  formatStylePackForDocEnhance,
   formatStylePackForWriter,
   normalizeOpeningMove,
   resolveStylePackForLesson,
@@ -615,8 +616,17 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const stylePreset = typeof variables.stylePreset === 'string' ? variables.stylePreset : null;
       const customPrompt = typeof variables.customPrompt === 'string' ? variables.customPrompt.trim() : '';
       const directive = buildStyleDirective(stylePreset);
-      const styleInstruction = directive.trim()
-        ? `\nUSER TRANSCRIPTION STYLE (refine tone and presentation only; never violate the integrity and format rules above):\n${sanitizePromptText(directive.trim())}\n`
+      const activeStylePack = resolveStylePackForLesson(
+        variables.stylePack ?? variables.stylePackId,
+        stylePreset,
+      );
+      const stylePackBlock = activeStylePack ? formatStylePackForDocEnhance(activeStylePack) : '';
+      const combinedStyleParts = [
+        directive.trim() ? sanitizePromptText(directive.trim()) : '',
+        stylePackBlock,
+      ].filter(Boolean);
+      const styleInstruction = combinedStyleParts.length > 0
+        ? `\nUSER TRANSCRIPTION STYLE (refine tone and presentation only; never violate the integrity and format rules above):\n${combinedStyleParts.join('\n\n')}\n`
         : '';
       const customInstruction = customPrompt
         ? `\nUSER CUSTOM INSTRUCTION: ${sanitizePromptText(customPrompt)}\nYou MUST follow this instruction during enhancement and localization.`
@@ -749,12 +759,22 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     compile: async (variables) => {
       const { buildStyleDirective } = await import('@/lib/transcription-presets');
       const { sanitizePromptText } = await import('@/lib/prompt-safety');
+      const stylePreset = typeof variables.stylePreset === 'string' ? variables.stylePreset : null;
       const directive = buildStyleDirective(
-        typeof variables.stylePreset === 'string' ? variables.stylePreset : null,
+        stylePreset,
         typeof variables.customPrompt === 'string' ? variables.customPrompt : null,
       );
-      const styleInstruction = directive.trim()
-        ? `\nUSER TRANSCRIPTION STYLE (refine tone and presentation only; never violate the integrity and format rules above):\n${sanitizePromptText(directive.trim())}\n`
+      const activeStylePack = resolveStylePackForLesson(
+        variables.stylePack ?? variables.stylePackId,
+        stylePreset,
+      );
+      const stylePackBlock = activeStylePack ? formatStylePackForDocEnhance(activeStylePack) : '';
+      const combinedStyleParts = [
+        directive.trim() ? sanitizePromptText(directive.trim()) : '',
+        stylePackBlock,
+      ].filter(Boolean);
+      const styleInstruction = combinedStyleParts.length > 0
+        ? `\nUSER TRANSCRIPTION STYLE (refine tone and presentation only; never violate the integrity and format rules above):\n${combinedStyleParts.join('\n\n')}\n`
         : '';
       const compiled = await PromptRegistry.getCompiledPrompt('mdx_enhancer', {
         condensationMode: String(variables.condensationMode ?? 'balanced'),

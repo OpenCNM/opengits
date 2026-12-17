@@ -8,9 +8,13 @@ import {
 
 export const STYLE_PACK_COMPILER_HEADER = '[CRAFT STYLE GRAMMAR — PHASE 1 PLANNING]';
 export const STYLE_PACK_WRITER_HEADER = '[CRAFT STYLE CONTRACT — PHASE 2 PROSE]';
+export const STYLE_PACK_DOC_ENHANCE_HEADER = '[CRAFT STYLE VOICE — PROSE REFINEMENT ONLY]';
 
 const DEFAULT_MAX_CONTRASTIVE_ATOMS = 4;
 const DEFAULT_MAX_ATOMS_CHARS = 1200;
+const DOC_ENHANCE_MAX_CONTRASTIVE_ATOMS = 3;
+const DOC_ENHANCE_MAX_ATOMS_CHARS = 900;
+const DOC_ENHANCE_PREFERRED_MOVES = ['opening_hook', 'mechanism_proof', 'tradeoff_boundary'] as const;
 
 const OPENING_MOVE_LABELS: Record<OpeningMove, string> = {
   invariant_first: 'invariant_first（直接以关键不变量、单测断言或源码 NOTE/HACK 约束开篇，反推为何必须如此实现）',
@@ -155,5 +159,38 @@ export function formatStylePackForWriter(
     });
   }
 
+  return lines.join('\n');
+}
+
+// Lightweight prose-only projection for existing Markdown enhancement (doc_transcribe_enhance_localize / doc_enhance):
+// omits opening-move reordering and chapter visual budgets so original document structure and code blocks stay intact.
+export function formatStylePackForDocEnhance(pack: StylePackIR): string {
+  const atoms = selectContrastiveAtoms(pack, DOC_ENHANCE_PREFERRED_MOVES, {
+    maxAtoms: DOC_ENHANCE_MAX_CONTRASTIVE_ATOMS,
+    maxChars: DOC_ENHANCE_MAX_ATOMS_CHARS,
+  });
+  const lines: string[] = [
+    STYLE_PACK_DOC_ENHANCE_HEADER,
+    `- Active Craft Voice: ${pack.name} (${pack.id})`,
+    `- Section Closing Rule: ${pack.moveGrammar.closingRule}`,
+    '- Structural Invariant: 仅优化正文句式压缩与过渡手感，严禁重排原有标题结构、增删代码块或篡改技术事实。',
+  ];
+  if (pack.proseRules.length > 0) {
+    lines.push('- Craft Rules:');
+    for (const r of pack.proseRules) {
+      lines.push(`  * ${r}`);
+    }
+  }
+  if (atoms.length > 0) {
+    lines.push(
+      '',
+      '[CONTRASTIVE CRAFT ANCHORS — 仅迁移从左到右的句法压缩与去套话手感，严禁照搬示例中的任何技术名词]',
+    );
+    atoms.forEach((atom, idx) => {
+      lines.push(`${idx + 1}. (${atom.move})`);
+      lines.push(`   ✗ AI 腔：${atom.aiSlop}`);
+      lines.push(`   ✓ 目标写法：${atom.humanTarget}`);
+    });
+  }
   return lines.join('\n');
 }

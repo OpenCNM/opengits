@@ -40,7 +40,9 @@ export {
 export {
   STYLE_PACK_COMPILER_HEADER,
   STYLE_PACK_WRITER_HEADER,
+  STYLE_PACK_DOC_ENHANCE_HEADER,
   selectContrastiveAtoms,
   formatStylePackForCompiler,
   formatStylePackForWriter,
+  formatStylePackForDocEnhance,
 } from './selector';

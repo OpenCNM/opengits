@@ -418,8 +418,20 @@ func applyEnvelopeProfileExtras(m map[string]any, o EnvelopeOptions, scopePrefix
 	if edition != "" {
 		label := strings.TrimSpace(o.EditionLabel)
 		if label == "" {
+			stylePackName := ""
+			if snap, ok := m["stylePackSnapshot"].(map[string]any); ok {
+				if n, ok := snap["name"].(string); ok {
+					stylePackName = strings.TrimSpace(n)
+				}
+			}
 			if name, ok := presetDisplayName[o.TranscriptionPreset]; ok && o.TranscriptionPreset != "standard" {
-				label = name + "讲法"
+				if stylePackName != "" {
+					label = name + " · " + stylePackName
+				} else {
+					label = name + "讲法"
+				}
+			} else if stylePackName != "" {
+				label = stylePackName
 			} else {
 				label = "讲法 " + edition
 			}

@@ -690,8 +690,16 @@ func buildGatewayVars(prep *PrepareResult) func(extra map[string]any) map[string
 			"condensationMode": condensation,
 			"content":          "",
 		}
+		stylePreset := ""
 		if v := prep.Effective.TranscriptionPreset; v != nil {
 			vars["stylePreset"] = *v
+			stylePreset = strings.TrimSpace(*v)
+		}
+		isDisabledPreset := strings.EqualFold(stylePreset, "cheatsheet") || strings.EqualFold(stylePreset, "faithful")
+		if snap, packID, _ := resolveEffectiveStylePack(prep, isDisabledPreset); snap != nil {
+			vars["stylePack"] = snap
+		} else if packID != "" {
+			vars["stylePackId"] = packID
 		}
 		if v := prep.Effective.CustomPrompt; v != nil {
 			vars["customPrompt"] = *v

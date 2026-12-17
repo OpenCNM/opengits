@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/opengits/worker-sidecar/internal/armor"
 	"github.com/opengits/worker-sidecar/internal/pipeline"
 )
 
@@ -40,6 +41,10 @@ func transcribeLlm(ctx context.Context, deps BodyDeps, uid string, needLang bool
 		})
 		if err == nil && !pipeline.IsTruncatedFinishReason(res.FinishReason) {
 			out, terr := translatedTextOrOriginal(res.Text, content)
+			if terr == nil && !strings.Contains(res.Text, alreadyInTargetSentinel) {
+				_, body := splitFrontmatter(out)
+				recordStyleSlopMetrics(stylePackLabelFromVars(gatewayVars(nil)), armor.MeasureStyleSlop(body))
+			}
 			return llmTranscriptionOutcome{text: out, archivable: true}, terr
 		}
 		if err != nil && isNoFallbackLlmErr(err) {
@@ -72,7 +77,25 @@ func transcribeLlm(ctx context.Context, deps BodyDeps, uid string, needLang bool
 	if strings.TrimSpace(res.Text) == "" {
 		return llmTranscriptionOutcome{}, errors.New("doc_enhance returned empty completion")
 	}
-	return llmTranscriptionOutcome{text: extractBySentinel(res.Text), archivable: true}, nil
+	out := extractBySentinel(res.Text)
+	_, body := splitFrontmatter(out)
+	recordStyleSlopMetrics(stylePackLabelFromVars(gatewayVars(nil)), armor.MeasureStyleSlop(body))
+	return llmTranscriptionOutcome{text: out, archivable: true}, nil
+}
+
+func stylePackLabelFromVars(vars map[string]any) string {
+	if vars == nil {
+		return ""
+	}
+	if id, ok := vars["stylePackId"].(string); ok && strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	if snap, ok := vars["stylePack"].(map[string]any); ok {
+		if id, ok := snap["id"].(string); ok && strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
 }
 
 func transcribeChunk(ctx context.Context, deps BodyDeps, prep *PrepareResult, uid string, needLang bool, condensation string, chunk string, gatewayVars func(map[string]any) map[string]any) (llmTranscriptionOutcome, error) {

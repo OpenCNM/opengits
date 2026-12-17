@@ -4,6 +4,7 @@ import {
   OFFICIAL_STYLE_PACKS,
   OFFICIAL_STYLE_PACK_PREVIEWS,
   STYLE_PACK_COMPILER_HEADER,
+  STYLE_PACK_DOC_ENHANCE_HEADER,
   STYLE_PACK_WRITER_HEADER,
   clampVisualBudgetToQuota,
   formatStylePackForCompiler,
@@ -183,5 +184,48 @@ describe('StylePack IR & Meta-Compiler Craft Hooks', () => {
     });
     expect(rewritePrompt).not.toContain(STYLE_PACK_WRITER_HEADER);
     expect(rewritePrompt).toContain('FACT-GROUNDING CORRECTIONS');
+  });
+
+  it('injects lightweight prose-only StylePack into doc_transcribe_enhance_localize and doc_enhance, while disabling on cheatsheet/faithful', async () => {
+    const localizePurpose = lookupLlmPurpose('doc_transcribe_enhance_localize')!;
+    const enhancePurpose = lookupLlmPurpose('doc_enhance')!;
+
+    const localizeWithPack = await localizePurpose.compile({
+      targetLanguage: 'zh-CN',
+      condensationMode: 'balanced',
+      stylePreset: 'standard',
+      stylePackId: 'veteran-brief',
+      content: '# Intro\nSome markdown.',
+    });
+    expect(localizeWithPack).toContain(STYLE_PACK_DOC_ENHANCE_HEADER);
+    expect(localizeWithPack).toContain('老手速览');
+    expect(localizeWithPack).toContain('CONTRASTIVE CRAFT ANCHORS');
+    expect(localizeWithPack).not.toContain('Chapter Visual Budget');
+
+    const enhanceWithPack = await enhancePurpose.compile({
+      condensationMode: 'balanced',
+      stylePreset: 'deep',
+      stylePackId: 'engineer-notes',
+      content: '# Intro\nSome markdown.',
+    });
+    expect(enhanceWithPack).toContain(STYLE_PACK_DOC_ENHANCE_HEADER);
+    expect(enhanceWithPack).toContain('工程师手记');
+
+    const faithfulPrompt = await localizePurpose.compile({
+      targetLanguage: 'zh-CN',
+      condensationMode: 'faithful',
+      stylePreset: 'faithful',
+      stylePackId: 'engineer-notes',
+      content: '# Intro\nSome markdown.',
+    });
+    expect(faithfulPrompt).not.toContain(STYLE_PACK_DOC_ENHANCE_HEADER);
+
+    const cheatsheetPrompt = await enhancePurpose.compile({
+      condensationMode: 'tldr',
+      stylePreset: 'cheatsheet',
+      stylePackId: 'engineer-notes',
+      content: '# Intro\nSome markdown.',
+    });
+    expect(cheatsheetPrompt).not.toContain(STYLE_PACK_DOC_ENHANCE_HEADER);
   });
 });
