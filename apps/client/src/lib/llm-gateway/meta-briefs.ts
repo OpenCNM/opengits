@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  openingMoveSchema,
+  arcMoveSchema,
+  visualBudgetSchema,
+  normalizeOpeningMove,
+  normalizeArcMoves,
+  normalizeVisualBudget,
+} from '@/lib/style-pack/schema';
 
 const teachingBriefStepSchema = z.object({
   goal: z.string(),
@@ -50,6 +58,9 @@ export const teachingBriefSchema = z.object({
   learnerTrap: z.string().max(200),
   narrativeGuidelines: z.string().max(300),
   thinkingAdvice: thinkingAdviceSchema,
+  openingMove: openingMoveSchema.nullable().optional().catch(undefined),
+  arcMoves: z.array(arcMoveSchema).max(5).nullable().optional().catch(undefined),
+  visualBudget: visualBudgetSchema.nullable().optional().catch(undefined),
   steps: z
     .array(resilientTeachingBriefStepSchema)
     .nullable()
@@ -107,6 +118,15 @@ export function normalizeTeachingBrief(raw: unknown): unknown {
   }
   if (obj.thinkingAdvice !== undefined) {
     obj.thinkingAdvice = normalizeThinkingAdvice(obj.thinkingAdvice);
+  }
+  if (obj.openingMove !== undefined) {
+    obj.openingMove = normalizeOpeningMove(obj.openingMove);
+  }
+  if (obj.arcMoves !== undefined) {
+    obj.arcMoves = normalizeArcMoves(obj.arcMoves);
+  }
+  if (obj.visualBudget !== undefined) {
+    obj.visualBudget = normalizeVisualBudget(obj.visualBudget);
   }
   return obj;
 }

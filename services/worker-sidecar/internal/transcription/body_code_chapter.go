@@ -232,6 +232,10 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		}
 	}
 	isFaithful := strings.EqualFold(stylePreset, "faithful")
+	isCheatsheet := strings.EqualFold(stylePreset, "cheatsheet")
+
+	stylePackSnapshot, stylePackID, allowedOpeningMoves := extractStylePackFromProfile(prep.Doc.RepoProfile, isFaithful || isCheatsheet)
+	hasStylePack := stylePackSnapshot != nil || stylePackID != ""
 
 	var bookBrief *cognitive.BookNarrativeBrief
 	chapterRole := ""
@@ -252,8 +256,23 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		if len(allSnapshots) == 0 {
 			effectiveTotalChapters = 0
 		}
-		bookBriefSection = formatBookBriefSectionForChapter(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters)
+		if hasStylePack {
+			bookBriefSection = formatBookBriefSectionForChapterWithOptions(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters, true)
+		} else {
+			bookBriefSection = formatBookBriefSectionForChapter(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters)
+		}
 	}
+
+	contractSlots, spineSlots := chapter.CountChapterSlotKinds(evidence.SlotMenu, focusSymbols)
+	suggestedOpeningMove := chapter.SuggestOpeningMove(chapter.OpeningMoveInput{
+		ChapterOrder:     chapterOrder,
+		TotalChapters:    totalChapters,
+		ChapterRole:      chapterRole,
+		ContractSlots:    contractSlots,
+		SpineSlots:       spineSlots,
+		IntentInvariants: len(intentBrief.AuthorInvariants) + len(intentBrief.TestContracts),
+		AllowedMoves:     allowedOpeningMoves,
+	})
 
 	isOpeningChapter := totalChapters > 1 && (chapterRole == cognitive.ChapterRoleOpeningThesis || chapterOrder == 1)
 
@@ -281,6 +300,12 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		"bookBriefSection":            bookBriefSection,
 		"chapterRole":                 chapterRole,
 		"evidencePreference":          evidencePreference,
+		"suggestedOpeningMove":        suggestedOpeningMove,
+	}
+	if stylePackSnapshot != nil {
+		vars["stylePack"] = stylePackSnapshot
+	} else if stylePackID != "" {
+		vars["stylePackId"] = stylePackID
 	}
 	if v := prep.Effective.CustomPrompt; v != nil && strings.TrimSpace(*v) != "" {
 		vars["customPrompt"] = strings.TrimSpace(*v)
@@ -414,6 +439,39 @@ func recoverTruncatedLessonCompletion(
 	return first, nil
 }
 
+func extractStylePackFromProfile(profile map[string]any, disabled bool) (snapshot map[string]any, packID string, allowedMoves []string) {
+	if disabled {
+		return nil, "", nil
+	}
+	if profile != nil {
+		if rawSnap, ok := profile["stylePackSnapshot"].(map[string]any); ok && len(rawSnap) > 0 {
+			snapshot = rawSnap
+		} else if rawSnap, ok := profile["stylePack"].(map[string]any); ok && len(rawSnap) > 0 {
+			snapshot = rawSnap
+		}
+		if rawID, ok := profile["stylePackId"].(string); ok && strings.TrimSpace(rawID) != "" {
+			packID = strings.TrimSpace(rawID)
+		}
+	}
+	if snapshot == nil && packID == "" {
+		if envPack := strings.TrimSpace(os.Getenv("OPENGITS_EXPERIMENT_STYLE_PACK_ID")); envPack != "" {
+			packID = envPack
+		}
+	}
+	if snapshot != nil {
+		if mg, ok := snapshot["moveGrammar"].(map[string]any); ok {
+			if rawMoves, ok := mg["openingMoves"].([]any); ok {
+				for _, m := range rawMoves {
+					if s, ok := m.(string); ok && strings.TrimSpace(s) != "" {
+						allowedMoves = append(allowedMoves, strings.TrimSpace(s))
+					}
+				}
+			}
+		}
+	}
+	return snapshot, packID, allowedMoves
+}
+
 func fetchChapterCommitIntents(ctx context.Context, deps BodyDeps, owner, repo, ref string, filePaths []string) []chapter.CommitIntent {
 	if len(filePaths) == 0 || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || strings.TrimSpace(ref) == "" {
 		return nil
@@ -476,6 +534,10 @@ func formatBookBriefSection(brief *cognitive.BookNarrativeBrief, chapterRole, th
 }
 
 func formatBookBriefSectionForChapter(brief *cognitive.BookNarrativeBrief, chapterRole, thesisRole string, chapterOrder, totalChapters int) string {
+	return formatBookBriefSectionForChapterWithOptions(brief, chapterRole, thesisRole, chapterOrder, totalChapters, false)
+}
+
+func formatBookBriefSectionForChapterWithOptions(brief *cognitive.BookNarrativeBrief, chapterRole, thesisRole string, chapterOrder, totalChapters int, hasStylePack bool) string {
 	role := cognitive.NormalizeChapterRole(chapterRole)
 	thesisRole = cognitive.ClipThesisRole(thesisRole)
 	if brief == nil && role == "" && thesisRole == "" {
@@ -521,7 +583,11 @@ func formatBookBriefSectionForChapter(brief *cognitive.BookNarrativeBrief, chapt
 		fmt.Fprintf(&sb, "- Final Chapter Synthesis Directive (MANDATORY): %s\n", brief.ClosingDirective)
 	}
 	if (role != cognitive.ChapterRoleOpeningThesis || single) && len(brief.ChapterLensProtocol) > 0 {
-		fmt.Fprintf(&sb, "- Mandatory Chapter Dissection Protocol: %s\n", strings.Join(brief.ChapterLensProtocol, " -> "))
+		if hasStylePack {
+			fmt.Fprintf(&sb, "- Book Angle Reference Beat (adapt ordering to [CRAFT STYLE CONTRACT]): %s\n", strings.Join(brief.ChapterLensProtocol, " -> "))
+		} else {
+			fmt.Fprintf(&sb, "- Mandatory Chapter Dissection Protocol: %s\n", strings.Join(brief.ChapterLensProtocol, " -> "))
+		}
 	}
 	if len(brief.ConceptPillars) > 0 {
 		writeConceptPillarsGuidance(&sb, brief.ConceptPillars, opening, closing, chapterOrder, totalChapters)

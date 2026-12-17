@@ -2,6 +2,13 @@ import { z } from 'zod';
 import { PromptRegistry } from '@/lib/prompt-registry';
 import { RelayTranscriptionSchema } from '@/lib/schemas/relay-contract';
 import { chapterMapSchema } from '@/engine/chapter-map';
+import {
+  formatStylePackForCompiler,
+  formatStylePackForWriter,
+  normalizeOpeningMove,
+  resolveStylePackForLesson,
+  STYLE_PACK_COMPILER_HEADER,
+} from '@/lib/style-pack';
 import { learnerArchetypeFocus, type LlmGatewayPurpose } from './types';
 import {
   teachingBriefSchema,
@@ -179,6 +186,14 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const bookBriefText = !isFaithful && typeof variables.bookBriefSection === 'string'
         ? variables.bookBriefSection.trim()
         : '';
+      const activeStylePack = resolveStylePackForLesson(
+        variables.stylePack ?? variables.stylePackId,
+        variables.stylePreset,
+      );
+      const suggestedOpeningMove = normalizeOpeningMove(variables.suggestedOpeningMove);
+      const stylePackCompilerText = activeStylePack
+        ? formatStylePackForCompiler(activeStylePack, suggestedOpeningMove)
+        : '';
       const compiled = await PromptRegistry.getCompiledPrompt('chapter_pedagogy_compiler', {
         chapterIndex,
         totalChapters,
@@ -216,6 +231,9 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       }
       if (bookBriefText && !promptText.includes(bookBriefText)) {
         promptText += `\n\n${bookBriefText}\n`;
+      }
+      if (stylePackCompilerText && !promptText.includes(STYLE_PACK_COMPILER_HEADER)) {
+        promptText += `\n\n${stylePackCompilerText}\n`;
       }
       if (!promptText.includes('thinkingAdvice')) {
         promptText += `\n${THINKING_ADVICE_COMPILER_FALLBACK}\n`;
@@ -307,34 +325,64 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
         evidencePreference: variables.evidencePreference,
         customPrompt: variables.customPrompt ?? variables.styleDirective,
         stylePreset: variables.stylePreset,
+        stylePack: variables.stylePack,
+        stylePackId: variables.stylePackId,
+        suggestedOpeningMove: variables.suggestedOpeningMove,
       }),
       injectBrief: (brief: TeachingBrief | null, variables) => {
+        const activeStylePack = resolveStylePackForLesson(
+          variables.stylePack ?? variables.stylePackId,
+          variables.stylePreset,
+        );
+        const suggestedOpeningMove = normalizeOpeningMove(variables.suggestedOpeningMove);
+
         if (!brief) {
+          const fallbackStyleSection = activeStylePack
+            ? formatStylePackForWriter(activeStylePack, { openingMove: suggestedOpeningMove })
+            : '';
           return {
             variables: {
               ...variables,
               teachingBriefSection: '',
+              ...(fallbackStyleSection ? { stylePackWriterSection: fallbackStyleSection } : {}),
             },
           };
         }
+
         const arcLines = brief.pedagogicalArc.map((step, idx) => `  ${idx + 1}. ${step}`).join('\n');
         const plan = renderLessonPlan(brief, variables);
         const briefBlock = [
           TEACHING_BRIEF_HEADER,
           `- Persona: ${brief.persona}`,
           `- Core Mental Model: ${brief.mentalModel}`,
+          ...(brief.openingMove ? [`- Opening Move: ${brief.openingMove}`] : []),
           `- Pedagogical Arc:`,
           arcLines,
           `- Mermaid Diagram Strategy: Type="${brief.mermaidStrategy.diagramType}", Focus="${brief.mermaidStrategy.focus}"`,
+          ...(brief.visualBudget
+            ? [
+                `- Visual Budget: Mermaid=${brief.visualBudget.mermaidCount}, Widgets=${brief.visualBudget.widgetCount}, Callouts=${brief.visualBudget.calloutCount}`,
+              ]
+            : []),
           `- Critical Gotcha / Learner Trap: ${brief.learnerTrap}`,
           `- Narrative & Tone Guidelines: ${brief.narrativeGuidelines}`,
           ...(plan ? ['', ...plan.lines] : []),
         ].join('\n');
 
+        // Hook 2: deterministically match contrastive craft atoms to Phase 1 arcMoves inside TS metaCompiler.
+        const stylePackWriterSection = activeStylePack
+          ? formatStylePackForWriter(activeStylePack, {
+              openingMove: brief.openingMove ?? suggestedOpeningMove,
+              arcMoves: brief.arcMoves ?? undefined,
+              visualBudget: brief.visualBudget ?? undefined,
+            })
+          : '';
+
         return {
           variables: {
             ...variables,
             teachingBriefSection: `\n${briefBlock}\n`,
+            ...(stylePackWriterSection ? { stylePackWriterSection } : {}),
           },
           briefState: plan && plan.slotCount > 0 ? 'plan' : 'arc',
           ...(brief.thinkingAdvice ? { thinkingAdvice: brief.thinkingAdvice } : {}),
@@ -415,6 +463,23 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const bookBriefText = !isFaithful && typeof variables.bookBriefSection === 'string'
         ? variables.bookBriefSection.trim()
         : '';
+      // Keep L2 fact-grounding rewrites strictly focused on physical fact repair without adding craft-style noise.
+      let stylePackSection = '';
+      if (!groundingFeedback && !isCheatsheet && !isFaithful) {
+        if (typeof variables.stylePackWriterSection === 'string' && variables.stylePackWriterSection.trim()) {
+          stylePackSection = variables.stylePackWriterSection.trim();
+        } else {
+          const fallbackPack = resolveStylePackForLesson(
+            variables.stylePack ?? variables.stylePackId,
+            variables.stylePreset,
+          );
+          if (fallbackPack) {
+            stylePackSection = formatStylePackForWriter(fallbackPack, {
+              openingMove: normalizeOpeningMove(variables.suggestedOpeningMove),
+            });
+          }
+        }
+      }
       const contractReference = bookBriefText ? ' and [BOOK-LEVEL NARRATIVE CONTRACT] above' : '';
       const customAngleEnforcement = hasCustomPrompt && !isCheatsheet
         ? '\n- PRIMARY LENS ENFORCEMENT: Treat the user custom angle' + contractReference + ' as the chapter\'s governing analytical lens throughout every major section (NOT a decorative intro/outro tag). Structure each major design discussion like a master teacher: stage the real engineering tension / why a naive approach breaks -> dissect the author\'s concrete source mechanism -> explain WHY it works at first principles -> close with its cost and when NOT to copy it. Anchor every thesis, verdict, or contrast in concrete quoted source code from this chapter (`[CONTRACT]` type/struct/header definitions and `[SPINE]` execution functions). When contrasting a common implementation against this codebase\'s choice, you MAY include one short illustrative snippet, labeled as illustrative on its first comment line (e.g. `// 常见写法（示意）`) and carrying NO `[File N]` handle, immediately adjacent to the real `[File N#symbol]` source slot so readers see concrete differences instead of abstract slogans.'
@@ -428,6 +493,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
         : '';
       const combinedStyleBlock = [
         bookBriefText,
+        stylePackSection,
         cleanStyle
           ? `[TRANSCRIPTION STYLE]\n${cleanStyle}${customAngleEnforcement}${dualSidedTradeoffDirective}`
           : dualSidedTradeoffDirective
