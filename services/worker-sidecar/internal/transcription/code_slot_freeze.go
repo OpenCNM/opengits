@@ -16,6 +16,17 @@ const (
 // FreezeFencedCodeSlots replaces non-mermaid fenced code blocks with deterministic slot placeholders
 // so translation models neither burn tokens on source code nor mutate AST-validated code fences.
 func FreezeFencedCodeSlots(mdxSource string) (string, []string) {
+	return freezeFencedBlocks(mdxSource, false)
+}
+
+// FreezeAllFencedBlocks replaces every fenced block (code, Mermaid diagrams, and explorable widgets)
+// with deterministic slot placeholders so same-language prose polish physically cannot touch code,
+// diagrams, or interactive JSON payloads.
+func FreezeAllFencedBlocks(mdxSource string) (string, []string) {
+	return freezeFencedBlocks(mdxSource, true)
+}
+
+func freezeFencedBlocks(mdxSource string, freezeMermaid bool) (string, []string) {
 	normalized := strings.ReplaceAll(mdxSource, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
@@ -32,7 +43,7 @@ func FreezeFencedCodeSlots(mdxSource string) (string, []string) {
 		if len(fenceLines) == 0 {
 			return
 		}
-		if isMermaid {
+		if isMermaid && !freezeMermaid {
 			out = append(out, fenceLines...)
 		} else {
 			idx := len(slots)
@@ -136,12 +147,90 @@ func formatMissingSlotTokens(indices []int) string {
 	return strings.Join(tokens, ", ")
 }
 
+func isStandaloneSlotLine(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) >= 2 && trimmed[0] == '`' && trimmed[len(trimmed)-1] == '`' {
+		trimmed = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+	}
+	if !strings.HasPrefix(trimmed, codeSlotPrefix) || !strings.HasSuffix(trimmed, codeSlotSuffix) {
+		return "", false
+	}
+	numPart := trimmed[len(codeSlotPrefix) : len(trimmed)-len(codeSlotSuffix)]
+	if numPart == "" {
+		return "", false
+	}
+	for i := 0; i < len(numPart); i++ {
+		if numPart[i] < '0' || numPart[i] > '9' {
+			return "", false
+		}
+	}
+	return trimmed, true
+}
+
+// unwrapFencedSlotSentinels strips accidental code fences that an LLM wrapped around a frozen
+// [[__OG_CODE_SLOT_N__]] marker (e.g. ```json\n[[__OG_CODE_SLOT_0__]]\n``` or a stray opening
+// ```json line immediately preceding the slot) so rehydration never produces nested double fences.
+func unwrapFencedSlotSentinels(text string) string {
+	if !strings.Contains(text, codeSlotPrefix) || (!strings.Contains(text, "```") && !strings.Contains(text, "~~~")) {
+		return text
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		m := mdpat.FenceOpenRe.FindStringSubmatch(lines[i])
+		if m != nil {
+			fenceChar := m[1][0]
+			fenceLen := len(m[1])
+			// Look ahead past optional blank lines for a standalone slot marker.
+			j := i + 1
+			for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
+				j++
+			}
+			if j < len(lines) {
+				if slotToken, ok := isStandaloneSlotLine(lines[j]); ok {
+					k := j + 1
+					for k < len(lines) && strings.TrimSpace(lines[k]) == "" {
+						k++
+					}
+					if k < len(lines) {
+						if cm := mdpat.FenceOpenRe.FindStringSubmatch(lines[k]); cm != nil &&
+							cm[1][0] == fenceChar && len(cm[1]) >= fenceLen && strings.TrimSpace(cm[2]) == "" {
+							out = append(out, slotToken)
+							i = k
+							continue
+						}
+					}
+					// Stray unclosed opening fence immediately above a slot sentinel (e.g. ```json before ```tradeoff-matrix).
+					out = append(out, slotToken)
+					i = j
+					continue
+				}
+			}
+		}
+		out = append(out, lines[i])
+	}
+	return strings.Join(out, "\n")
+}
+
+func hasFenceLine(text string) bool {
+	if !strings.Contains(text, "```") && !strings.Contains(text, "~~~") {
+		return false
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if mdpat.FenceOpenRe.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
 // RehydrateFencedCodeSlots restores frozen fenced code blocks verbatim and returns any slot indices
 // that the translation omitted so callers can retry or fail closed.
 func RehydrateFencedCodeSlots(translated string, slots []string) (string, []int) {
 	if len(slots) == 0 {
 		return translated, nil
 	}
+	translated = unwrapFencedSlotSentinels(translated)
 
 	seen := make([]bool, len(slots))
 	var b strings.Builder
@@ -263,6 +352,91 @@ func VerifyTranslationStructure(maskedSource, translatedMasked string) string {
 	dstLen := len(strings.TrimSpace(translatedMasked))
 	if srcLen >= 800 && dstLen*5 < srcLen {
 		return "translation output is abnormally truncated/summarized compared to source; translate every paragraph 1:1 completely"
+	}
+
+	return ""
+}
+
+func countMarkdownHeadingsByLevelOutsideFences(mdxText string) (h2, h3, callouts int) {
+	lines := strings.Split(strings.ReplaceAll(mdxText, "\r\n", "\n"), "\n")
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	for _, line := range lines {
+		if m := mdpat.FenceOpenRe.FindStringSubmatch(line); m != nil {
+			if !inFence {
+				inFence = true
+				fenceChar = m[1][0]
+				fenceLen = len(m[1])
+				continue
+			}
+			if m[1][0] == fenceChar && len(m[1]) >= fenceLen && strings.TrimSpace(m[2]) == "" {
+				inFence = false
+				continue
+			}
+		}
+		if inFence {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "## "):
+			h2++
+		case strings.HasPrefix(trimmed, "### "):
+			h3++
+		case strings.HasPrefix(trimmed, "> [!"):
+			callouts++
+		}
+	}
+	return h2, h3, callouts
+}
+
+// VerifyPolishStructure enforces strict structural conservation on Pass 2 prose polish in <1ms so
+// editorial polishing never drops headings, subheadings, deep-dive blocks, alerts, or <CodeAnchor> tags,
+// and never silently summarizes or bloats the chapter.
+func VerifyPolishStructure(maskedSource, polishedMasked string) string {
+	srcAnchors := strings.Count(maskedSource, "<CodeAnchor")
+	dstAnchors := strings.Count(polishedMasked, "<CodeAnchor")
+	if srcAnchors > 0 && dstAnchors < srcAnchors {
+		return fmt.Sprintf("code_anchor_dropped (%d->%d)", srcAnchors, dstAnchors)
+	}
+
+	srcDeep := strings.Count(maskedSource, `data-layer="deep"`)
+	dstDeep := strings.Count(polishedMasked, `data-layer="deep"`)
+	if srcDeep != dstDeep {
+		return fmt.Sprintf("deep_dive_count_changed (%d->%d)", srcDeep, dstDeep)
+	}
+
+	srcH2, srcH3, srcCallouts := countMarkdownHeadingsByLevelOutsideFences(maskedSource)
+	dstH2, dstH3, dstCallouts := countMarkdownHeadingsByLevelOutsideFences(polishedMasked)
+	if srcH2 > 0 && dstH2 != srcH2 {
+		return fmt.Sprintf("h2_count_changed (%d->%d)", srcH2, dstH2)
+	}
+	if srcH3 > 0 && (dstH3 == 0 || dstH3 < srcH3-1) {
+		return fmt.Sprintf("h3_dropped (%d->%d)", srcH3, dstH3)
+	}
+	if srcCallouts > 0 && dstCallouts < srcCallouts {
+		return fmt.Sprintf("callout_dropped (%d->%d)", srcCallouts, dstCallouts)
+	}
+
+	srcLower := strings.ToLower(maskedSource)
+	dstLower := strings.ToLower(polishedMasked)
+	if !strings.Contains(srcLower, "<style") && strings.Contains(dstLower, "<style") {
+		return "stray_style_tag_injected"
+	}
+	if !hasFenceLine(maskedSource) && hasFenceLine(polishedMasked) {
+		return "stray_fence_injected"
+	}
+
+	srcLen := len(strings.TrimSpace(maskedSource))
+	dstLen := len(strings.TrimSpace(polishedMasked))
+	if srcLen >= 600 {
+		if dstLen*100 < srcLen*55 {
+			return fmt.Sprintf("over_truncated (%d->%d)", srcLen, dstLen)
+		}
+		if dstLen*100 > srcLen*135 {
+			return fmt.Sprintf("over_bloated (%d->%d)", srcLen, dstLen)
+		}
 	}
 
 	return ""

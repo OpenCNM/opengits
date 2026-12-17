@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/opengits/worker-sidecar/internal/archive"
+	"github.com/opengits/worker-sidecar/internal/armor"
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/cognitive"
 	"github.com/opengits/worker-sidecar/internal/doc"
@@ -234,7 +235,7 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 	isFaithful := strings.EqualFold(stylePreset, "faithful")
 	isCheatsheet := strings.EqualFold(stylePreset, "cheatsheet")
 
-	stylePackSnapshot, stylePackID, allowedOpeningMoves := resolveEffectiveStylePack(prep, isFaithful || isCheatsheet)
+	stylePackSnapshot, stylePackID, _ := resolveEffectiveStylePack(prep, isFaithful || isCheatsheet)
 	hasStylePack := stylePackSnapshot != nil || stylePackID != ""
 
 	var bookBrief *cognitive.BookNarrativeBrief
@@ -256,26 +257,13 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		if len(allSnapshots) == 0 {
 			effectiveTotalChapters = 0
 		}
-		if hasStylePack {
-			bookBriefSection = formatBookBriefSectionForChapterWithOptions(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters, true)
-		} else {
-			bookBriefSection = formatBookBriefSectionForChapter(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters)
-		}
+		bookBriefSection = formatBookBriefSectionForChapter(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters)
 	}
-
-	contractSlots, spineSlots := chapter.CountChapterSlotKinds(evidence.SlotMenu, focusSymbols)
-	suggestedOpeningMove := chapter.SuggestOpeningMove(chapter.OpeningMoveInput{
-		ChapterOrder:     chapterOrder,
-		TotalChapters:    totalChapters,
-		ChapterRole:      chapterRole,
-		ContractSlots:    contractSlots,
-		SpineSlots:       spineSlots,
-		IntentInvariants: len(intentBrief.AuthorInvariants) + len(intentBrief.TestContracts),
-		AllowedMoves:     allowedOpeningMoves,
-	})
 
 	isOpeningChapter := totalChapters > 1 && (chapterRole == cognitive.ChapterRoleOpeningThesis || chapterOrder == 1)
 
+	// Pass 1 stays 100% focused on pedagogical clarity, smooth structure, interactive widgets, and fact grounding.
+	// StylePack voice polishing runs as an isolated Pass 2 with all fenced blocks physically locked.
 	vars := map[string]any{
 		"chapterIndex":                chapterOrder,
 		"totalChapters":               totalChapters,
@@ -300,12 +288,6 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		"bookBriefSection":            bookBriefSection,
 		"chapterRole":                 chapterRole,
 		"evidencePreference":          evidencePreference,
-		"suggestedOpeningMove":        suggestedOpeningMove,
-	}
-	if stylePackSnapshot != nil {
-		vars["stylePack"] = stylePackSnapshot
-	} else if stylePackID != "" {
-		vars["stylePackId"] = stylePackID
 	}
 	if v := prep.Effective.CustomPrompt; v != nil && strings.TrimSpace(*v) != "" {
 		vars["customPrompt"] = strings.TrimSpace(*v)
@@ -380,16 +362,6 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		}
 		return BodyFailed, fmt.Sprintf("code-chapter grounding gate rejected %s: %v", prep.Doc.Path, gateErr), fmt.Errorf("code-chapter grounding: %w", gateErr)
 	}
-	effectiveStylePackLabel := stylePackID
-	if effectiveStylePackLabel == "" && stylePackSnapshot != nil {
-		if snapID, ok := stylePackSnapshot["id"].(string); ok {
-			effectiveStylePackLabel = strings.TrimSpace(snapID)
-		}
-	}
-	ledger.StylePackID = effectiveStylePackLabel
-	recordStyleSlopMetrics(effectiveStylePackLabel, ledger.StyleSlop)
-	log.Printf("%s", ledger.LogLine())
-
 	// Final fail-closed gate rejects unrepairable JSX/frontmatter so broken MDX never reaches readers.
 	if res.ValidationError != "" {
 		return BodyFailed,
@@ -397,12 +369,49 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 			fmt.Errorf("code-chapter mdx convergence: %s", res.ValidationError)
 	}
 
+	effectiveStylePackLabel := stylePackID
+	if effectiveStylePackLabel == "" && stylePackSnapshot != nil {
+		if snapID, ok := stylePackSnapshot["id"].(string); ok {
+			effectiveStylePackLabel = strings.TrimSpace(snapID)
+		}
+	}
+
+	finalContent := res.FinalContent
+	polishState := "skipped"
+	if hasStylePack {
+		reporter.Report(ctx, "正在执行正文去 AI 味润色...", 95, true)
+		polishCtx := reporter.WrapContext(ctx, 95, 99, "正文润色")
+		finalContent, polishState = runChapterProsePolish(chapterProsePolishParams{
+			Ctx:               polishCtx,
+			Llm:               deps.Llm,
+			Web:               deps.Web,
+			Uid:               uid,
+			DocPath:           prep.Doc.Path,
+			ChapterTitle:      chapterTitle,
+			TargetLang:        targetLang,
+			StylePreset:       stylePreset,
+			StylePackID:       stylePackID,
+			StylePackSnapshot: stylePackSnapshot,
+			Content:           res.FinalContent,
+			GroundingIndex:    groundingIndex,
+		})
+		if polishState == "applied" {
+			_, polishedBody := splitFrontmatter(finalContent)
+			ledger.StyleSlop = armor.MeasureStyleSlop(polishedBody)
+		}
+	}
+
+	ledger.StylePackID = effectiveStylePackLabel
+	ledger.PolishState = polishState
+	recordStyleSlopMetrics(effectiveStylePackLabel, ledger.StyleSlop)
+	log.Printf("%s", ledger.LogLine())
+
 	sourceFiles := intersectChapterSourceFiles(ledger.Report, filePaths)
 
 	prep.Doc.Title = chapterTitle
 	prep.Doc.SourceFiles = sourceFiles
 	prep.GenerationLevel = doc.GenerationLevelCodeLesson
-	return BodyDone, res.FinalContent, nil
+	return BodyDone, finalContent, nil
 }
 
 // Force thinking off on a single retry when a thinking model burns the output budget into
@@ -560,10 +569,6 @@ func formatBookBriefSection(brief *cognitive.BookNarrativeBrief, chapterRole, th
 }
 
 func formatBookBriefSectionForChapter(brief *cognitive.BookNarrativeBrief, chapterRole, thesisRole string, chapterOrder, totalChapters int) string {
-	return formatBookBriefSectionForChapterWithOptions(brief, chapterRole, thesisRole, chapterOrder, totalChapters, false)
-}
-
-func formatBookBriefSectionForChapterWithOptions(brief *cognitive.BookNarrativeBrief, chapterRole, thesisRole string, chapterOrder, totalChapters int, hasStylePack bool) string {
 	role := cognitive.NormalizeChapterRole(chapterRole)
 	thesisRole = cognitive.ClipThesisRole(thesisRole)
 	if brief == nil && role == "" && thesisRole == "" {
@@ -609,11 +614,7 @@ func formatBookBriefSectionForChapterWithOptions(brief *cognitive.BookNarrativeB
 		fmt.Fprintf(&sb, "- Final Chapter Synthesis Directive (MANDATORY): %s\n", brief.ClosingDirective)
 	}
 	if (role != cognitive.ChapterRoleOpeningThesis || single) && len(brief.ChapterLensProtocol) > 0 {
-		if hasStylePack {
-			fmt.Fprintf(&sb, "- Book Angle Reference Beat (adapt ordering to [CRAFT STYLE CONTRACT]): %s\n", strings.Join(brief.ChapterLensProtocol, " -> "))
-		} else {
-			fmt.Fprintf(&sb, "- Mandatory Chapter Dissection Protocol: %s\n", strings.Join(brief.ChapterLensProtocol, " -> "))
-		}
+		fmt.Fprintf(&sb, "- Mandatory Chapter Dissection Protocol: %s\n", strings.Join(brief.ChapterLensProtocol, " -> "))
 	}
 	if len(brief.ConceptPillars) > 0 {
 		writeConceptPillarsGuidance(&sb, brief.ConceptPillars, opening, closing, chapterOrder, totalChapters)

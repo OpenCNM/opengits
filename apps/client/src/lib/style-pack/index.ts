@@ -41,8 +41,10 @@ export {
   STYLE_PACK_COMPILER_HEADER,
   STYLE_PACK_WRITER_HEADER,
   STYLE_PACK_DOC_ENHANCE_HEADER,
+  STYLE_PACK_POLISH_HEADER,
   selectContrastiveAtoms,
   formatStylePackForCompiler,
   formatStylePackForWriter,
   formatStylePackForDocEnhance,
+  formatStylePackForProsePolish,
 } from './selector';

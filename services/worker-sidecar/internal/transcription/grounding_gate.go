@@ -48,6 +48,7 @@ type GroundingLedger struct {
 	DenseParas    int
 	BriefState    string
 	StylePackID   string
+	PolishState   string
 	StyleSlop     armor.StyleSlopMetrics
 }
 
@@ -82,12 +83,16 @@ func recordStyleSlopMetrics(packID string, slop armor.StyleSlopMetrics) {
 }
 
 func (l GroundingLedger) LogLine() string {
+	polishState := strings.TrimSpace(l.PolishState)
+	if polishState == "" {
+		polishState = "skipped"
+	}
 	return fmt.Sprintf(
-		"[grounding] doc=%s call=%s rewrite_call=%s outcome=%s anchors_in=%d grounded=%d disambiguated=%d snapped=%d invalid=%d retries=%d slots=%d main_anchored=%d deep_anchored=%d deep_blocks=%d deep_dives=%d dense_paras=%d brief_state=%s style_pack=%s prose_units=%d slop_neg_par=%.2f slop_bold_run=%d slop_list_ratio=%.3f slop_preachy_tails=%d slop_fillers=%.2f slop_emdash=%.2f slop_para_sd=%.2f",
+		"[grounding] doc=%s call=%s rewrite_call=%s outcome=%s anchors_in=%d grounded=%d disambiguated=%d snapped=%d invalid=%d retries=%d slots=%d main_anchored=%d deep_anchored=%d deep_blocks=%d deep_dives=%d dense_paras=%d brief_state=%s style_pack=%s polish_state=%s prose_units=%d slop_neg_par=%.2f slop_bold_run=%d slop_list_ratio=%.3f slop_preachy_tails=%d slop_fillers=%.2f slop_emdash=%.2f slop_para_sd=%.2f",
 		l.DocPath, l.CallID, l.RewriteCallID, l.Outcome,
 		l.AnchorsIn, l.Grounded, l.Disambiguated, l.Snapped, l.Invalid, l.Retries, l.Slots,
 		l.MainAnchored, l.DeepAnchored, l.DeepBlocks, l.DeepDives, l.DenseParas, l.BriefState,
-		normalizeStylePackMetricLabel(l.StylePackID),
+		normalizeStylePackMetricLabel(l.StylePackID), polishState,
 		l.StyleSlop.ProseUnits, l.StyleSlop.NegParallelismPerK, l.StyleSlop.MaxBoldLeadBulletRun,
 		l.StyleSlop.ListLineRatio, l.StyleSlop.PreachyTailCount, l.StyleSlop.FillerPhrasePerK,
 		l.StyleSlop.EmDashPerK, l.StyleSlop.ParaLenStdDevNorm,

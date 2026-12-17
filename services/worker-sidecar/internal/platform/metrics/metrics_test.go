@@ -27,12 +27,17 @@ func TestMetrics(t *testing.T) {
 			assert.Equal(t, uint64(2), Get("test.kind{skipped}"))
 			assert.Equal(t, uint64(1), Get("test.kind{fallback}"))
 		}},
-		{name: "Snapshot 确定性", run: func(t *testing.T) {
-			Inc("test.snap.b")
-			Inc("test.snap.a")
+		{name: "Snapshot 键值严格对齐", run: func(t *testing.T) {
+			Add("test.snap.z", 111)
+			Add("test.snap.a", 222)
+			Add("test.snap.m", 333)
 			snap := Snapshot()
 			require.Contains(t, snap, "test.snap.a")
-			require.Contains(t, snap, "test.snap.b")
+			require.Contains(t, snap, "test.snap.m")
+			require.Contains(t, snap, "test.snap.z")
+			assert.Equal(t, uint64(222), snap["test.snap.a"])
+			assert.Equal(t, uint64(333), snap["test.snap.m"])
+			assert.Equal(t, uint64(111), snap["test.snap.z"])
 		}},
 		{name: "并发自增无丢失", run: func(t *testing.T) {
 			const workers = 16

@@ -5,6 +5,7 @@ import {
   OFFICIAL_STYLE_PACK_PREVIEWS,
   STYLE_PACK_COMPILER_HEADER,
   STYLE_PACK_DOC_ENHANCE_HEADER,
+  STYLE_PACK_POLISH_HEADER,
   STYLE_PACK_WRITER_HEADER,
   clampVisualBudgetToQuota,
   formatStylePackForCompiler,
@@ -103,7 +104,7 @@ describe('StylePack IR & Meta-Compiler Craft Hooks', () => {
     expect(parsed.visualBudget).toEqual({ mermaidCount: 0, widgetCount: 1, calloutCount: 2 });
   });
 
-  it('wires StylePack grammar into Phase 1 compiler and matched contrastive atoms into Phase 2 via TS injectBrief, while omitting on L2 grounding rewrite', async () => {
+  it('keeps Pass 1 code_chapter_lesson free of StylePack structural interference and compiles Pass 2 chapter_prose_polish with locked-slot anti-slop voice profile', async () => {
     const compilerPrompts: string[] = [];
     const writerPrompts: string[] = [];
 
@@ -120,7 +121,6 @@ describe('StylePack IR & Meta-Compiler Craft Hooks', () => {
           targetLanguage: 'zh',
           stylePreset: 'deep',
           stylePackId: 'engineer-notes',
-          suggestedOpeningMove: 'data_layout_first',
           filesSummary: '[File 1] src/sds.h',
         },
         userId: 'user-style-pack-test',
@@ -136,10 +136,7 @@ describe('StylePack IR & Meta-Compiler Craft Hooks', () => {
               pedagogicalArc: ['sdshdr8 字段布局', '扩容策略与指针重赋陷阱'],
               mermaidStrategy: { diagramType: 'flowchart', focus: '分配到扩容数据流' },
               learnerTrap: '忘记接住 sdscat 返回的新指针',
-              narrativeGuidelines: '短句直给结论',
-              openingMove: 'data_layout_first',
-              arcMoves: ['data_layout', 'pitfall_case'],
-              visualBudget: { mermaidCount: 0, widgetCount: 1, calloutCount: 2 },
+              narrativeGuidelines: '条理清晰，循序展开',
               steps: null,
             },
             mode: 'json_schema' as const,
@@ -160,30 +157,29 @@ describe('StylePack IR & Meta-Compiler Craft Hooks', () => {
 
     expect(res.ok).toBe(true);
     expect(compilerPrompts).toHaveLength(1);
-    expect(compilerPrompts[0]).toContain(STYLE_PACK_COMPILER_HEADER);
-    expect(compilerPrompts[0]).toContain('data_layout_first');
-
+    expect(compilerPrompts[0]).not.toContain(STYLE_PACK_COMPILER_HEADER);
     expect(writerPrompts).toHaveLength(1);
-    expect(writerPrompts[0]).toContain(STYLE_PACK_WRITER_HEADER);
-    expect(writerPrompts[0]).toContain('Mermaid <= 0, Explorable Widgets <= 1, Callout Alerts <= 1');
-    expect(writerPrompts[0]).toContain('CONTRASTIVE CRAFT ANCHORS');
-    expect(writerPrompts[0]).toContain('(data_layout)');
-    expect(writerPrompts[0]).toContain('(pitfall_case)');
+    expect(writerPrompts[0]).not.toContain(STYLE_PACK_WRITER_HEADER);
 
-    // L2 grounding rewrite must omit craft style noise to protect fact-repair focus.
-    const lessonPurpose = lookupLlmPurpose('code_chapter_lesson')!;
-    const rewritePrompt = await lessonPurpose.compile({
-      chapterIndex: 2,
-      totalChapters: 5,
+    // Pass 2 editorial polish receives locked-slot preservation contract + target voice profile.
+    const polishPurpose = lookupLlmPurpose('chapter_prose_polish')!;
+    expect(polishPurpose).toBeDefined();
+    const polishPrompt = await polishPurpose.compile({
       chapterTitle: '第 2 章：动态字符串 SDS',
       targetLanguage: 'zh',
       stylePreset: 'deep',
       stylePackId: 'engineer-notes',
-      groundingFeedback: 'symbol FakeFn not declared in src/sds.h',
-      filesSummary: '[File 1] src/sds.h',
+      content: '## 布局\n\n欢迎来到本章。\n\n[[__OG_CODE_SLOT_0__]]\n',
     });
-    expect(rewritePrompt).not.toContain(STYLE_PACK_WRITER_HEADER);
-    expect(rewritePrompt).toContain('FACT-GROUNDING CORRECTIONS');
+    expect(polishPrompt).toContain(STYLE_PACK_POLISH_HEADER);
+    expect(polishPrompt).toContain('工程师手记');
+    expect(polishPrompt).toContain('[[__OG_CODE_SLOT_N__]]');
+    expect(polishPrompt).toContain('UNIVERSAL EDITORIAL AXIOMS');
+    expect(polishPrompt).toContain('INFORMATION-DELTA PRUNING');
+    expect(polishPrompt).toContain('EPISTEMIC STANCE SHIFT');
+    expect(polishPrompt).toContain('INFORMATION-DRIVEN ASYMMETRIC CADENCE');
+    expect(polishPrompt).toContain('CONTRASTIVE REWRITE EXAMPLES');
+    expect(polishPrompt).toContain('===CONTENT_BEGIN===');
   });
 
   it('injects lightweight prose-only StylePack into doc_transcribe_enhance_localize and doc_enhance, while disabling on cheatsheet/faithful', async () => {

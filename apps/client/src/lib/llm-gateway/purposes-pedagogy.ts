@@ -3,12 +3,9 @@ import { PromptRegistry } from '@/lib/prompt-registry';
 import { RelayTranscriptionSchema } from '@/lib/schemas/relay-contract';
 import { chapterMapSchema } from '@/engine/chapter-map';
 import {
-  formatStylePackForCompiler,
   formatStylePackForDocEnhance,
-  formatStylePackForWriter,
-  normalizeOpeningMove,
+  formatStylePackForProsePolish,
   resolveStylePackForLesson,
-  STYLE_PACK_COMPILER_HEADER,
 } from '@/lib/style-pack';
 import { learnerArchetypeFocus, type LlmGatewayPurpose } from './types';
 import {
@@ -187,14 +184,6 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const bookBriefText = !isFaithful && typeof variables.bookBriefSection === 'string'
         ? variables.bookBriefSection.trim()
         : '';
-      const activeStylePack = resolveStylePackForLesson(
-        variables.stylePack ?? variables.stylePackId,
-        variables.stylePreset,
-      );
-      const suggestedOpeningMove = normalizeOpeningMove(variables.suggestedOpeningMove);
-      const stylePackCompilerText = activeStylePack
-        ? formatStylePackForCompiler(activeStylePack, suggestedOpeningMove)
-        : '';
       const compiled = await PromptRegistry.getCompiledPrompt('chapter_pedagogy_compiler', {
         chapterIndex,
         totalChapters,
@@ -232,9 +221,6 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       }
       if (bookBriefText && !promptText.includes(bookBriefText)) {
         promptText += `\n\n${bookBriefText}\n`;
-      }
-      if (stylePackCompilerText && !promptText.includes(STYLE_PACK_COMPILER_HEADER)) {
-        promptText += `\n\n${stylePackCompilerText}\n`;
       }
       if (!promptText.includes('thinkingAdvice')) {
         promptText += `\n${THINKING_ADVICE_COMPILER_FALLBACK}\n`;
@@ -326,26 +312,13 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
         evidencePreference: variables.evidencePreference,
         customPrompt: variables.customPrompt ?? variables.styleDirective,
         stylePreset: variables.stylePreset,
-        stylePack: variables.stylePack,
-        stylePackId: variables.stylePackId,
-        suggestedOpeningMove: variables.suggestedOpeningMove,
       }),
       injectBrief: (brief: TeachingBrief | null, variables) => {
-        const activeStylePack = resolveStylePackForLesson(
-          variables.stylePack ?? variables.stylePackId,
-          variables.stylePreset,
-        );
-        const suggestedOpeningMove = normalizeOpeningMove(variables.suggestedOpeningMove);
-
         if (!brief) {
-          const fallbackStyleSection = activeStylePack
-            ? formatStylePackForWriter(activeStylePack, { openingMove: suggestedOpeningMove })
-            : '';
           return {
             variables: {
               ...variables,
               teachingBriefSection: '',
-              ...(fallbackStyleSection ? { stylePackWriterSection: fallbackStyleSection } : {}),
             },
           };
         }
@@ -356,34 +329,18 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
           TEACHING_BRIEF_HEADER,
           `- Persona: ${brief.persona}`,
           `- Core Mental Model: ${brief.mentalModel}`,
-          ...(brief.openingMove ? [`- Opening Move: ${brief.openingMove}`] : []),
           `- Pedagogical Arc:`,
           arcLines,
           `- Mermaid Diagram Strategy: Type="${brief.mermaidStrategy.diagramType}", Focus="${brief.mermaidStrategy.focus}"`,
-          ...(brief.visualBudget
-            ? [
-                `- Visual Budget: Mermaid=${brief.visualBudget.mermaidCount}, Widgets=${brief.visualBudget.widgetCount}, Callouts=${brief.visualBudget.calloutCount}`,
-              ]
-            : []),
           `- Critical Gotcha / Learner Trap: ${brief.learnerTrap}`,
           `- Narrative & Tone Guidelines: ${brief.narrativeGuidelines}`,
           ...(plan ? ['', ...plan.lines] : []),
         ].join('\n');
 
-        // Hook 2: deterministically match contrastive craft atoms to Phase 1 arcMoves inside TS metaCompiler.
-        const stylePackWriterSection = activeStylePack
-          ? formatStylePackForWriter(activeStylePack, {
-              openingMove: brief.openingMove ?? suggestedOpeningMove,
-              arcMoves: brief.arcMoves ?? undefined,
-              visualBudget: brief.visualBudget ?? undefined,
-            })
-          : '';
-
         return {
           variables: {
             ...variables,
             teachingBriefSection: `\n${briefBlock}\n`,
-            ...(stylePackWriterSection ? { stylePackWriterSection } : {}),
           },
           briefState: plan && plan.slotCount > 0 ? 'plan' : 'arc',
           ...(brief.thinkingAdvice ? { thinkingAdvice: brief.thinkingAdvice } : {}),
@@ -464,23 +421,6 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const bookBriefText = !isFaithful && typeof variables.bookBriefSection === 'string'
         ? variables.bookBriefSection.trim()
         : '';
-      // Keep L2 fact-grounding rewrites strictly focused on physical fact repair without adding craft-style noise.
-      let stylePackSection = '';
-      if (!groundingFeedback && !isCheatsheet && !isFaithful) {
-        if (typeof variables.stylePackWriterSection === 'string' && variables.stylePackWriterSection.trim()) {
-          stylePackSection = variables.stylePackWriterSection.trim();
-        } else {
-          const fallbackPack = resolveStylePackForLesson(
-            variables.stylePack ?? variables.stylePackId,
-            variables.stylePreset,
-          );
-          if (fallbackPack) {
-            stylePackSection = formatStylePackForWriter(fallbackPack, {
-              openingMove: normalizeOpeningMove(variables.suggestedOpeningMove),
-            });
-          }
-        }
-      }
       const contractReference = bookBriefText ? ' and [BOOK-LEVEL NARRATIVE CONTRACT] above' : '';
       const customAngleEnforcement = hasCustomPrompt && !isCheatsheet
         ? '\n- PRIMARY LENS ENFORCEMENT: Treat the user custom angle' + contractReference + ' as the chapter\'s governing analytical lens throughout every major section (NOT a decorative intro/outro tag). Structure each major design discussion like a master teacher: stage the real engineering tension / why a naive approach breaks -> dissect the author\'s concrete source mechanism -> explain WHY it works at first principles -> close with its cost and when NOT to copy it. Anchor every thesis, verdict, or contrast in concrete quoted source code from this chapter (`[CONTRACT]` type/struct/header definitions and `[SPINE]` execution functions). When contrasting a common implementation against this codebase\'s choice, you MAY include one short illustrative snippet, labeled as illustrative on its first comment line (e.g. `// 常见写法（示意）`) and carrying NO `[File N]` handle, immediately adjacent to the real `[File N#symbol]` source slot so readers see concrete differences instead of abstract slogans.'
@@ -494,7 +434,6 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
         : '';
       const combinedStyleBlock = [
         bookBriefText,
-        stylePackSection,
         cleanStyle
           ? `[TRANSCRIPTION STYLE]\n${cleanStyle}${customAngleEnforcement}${dualSidedTradeoffDirective}`
           : dualSidedTradeoffDirective
@@ -714,6 +653,61 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     keyOrigin: 'user',
     priority: 'batch',
     temperature: 0.1,
+    maxTokens: 16000,
+    thinkingPolicy: { kind: 'fixed', level: 'off' },
+    fastLaneConcurrency: 8,
+  },
+  chapter_prose_polish: {
+    kind: 'text',
+    compile: async (variables) => {
+      const { sanitizePromptText } = await import('@/lib/prompt-safety');
+      const targetLanguage = String(variables.targetLanguage ?? 'zh').trim() || 'zh';
+      const chapterTitle = sanitizePromptText(String(variables.chapterTitle ?? '')).trim();
+      const content = String(variables.content ?? '');
+      const activeStylePack = resolveStylePackForLesson(
+        variables.stylePack ?? variables.stylePackId,
+        variables.stylePreset,
+      );
+      const voiceProfile = activeStylePack ? formatStylePackForProsePolish(activeStylePack) : '';
+      const missingSlotsHint =
+        typeof variables.missingSlotsHint === 'string' && variables.missingSlotsHint.trim()
+          ? `\nRETRY CORRECTION (LOCKED SLOTS): Previous attempt omitted required slot marker(s): ${variables.missingSlotsHint.trim()}. You MUST copy EVERY [[__OG_CODE_SLOT_N__]] marker line verbatim on its own line.`
+          : '';
+      const structuralDriftHint =
+        typeof variables.structuralDriftHint === 'string' && variables.structuralDriftHint.trim()
+          ? `\nRETRY CORRECTION (STRUCTURE): ${variables.structuralDriftHint.trim()}`
+          : '';
+
+      return [
+        `You are a staff-level technical editor rewriting the prose of a ${targetLanguage} code tutorial chapter${chapterTitle ? ` ("${chapterTitle}")` : ''}.`,
+        'The structural skeleton, factual claims, and frozen code/diagram/widget slots are already verified. Your mandate is a REAL prose edit—not a timid copy-edit—to eliminate LLM-generated tone across any model family while keeping continuous reading flow and scannability intact.',
+        '',
+        'HARD PRESERVATION INVARIANTS (NEVER VIOLATE):',
+        '1. LOCKED SLOT LINES VERBATIM: Every `[[__OG_CODE_SLOT_N__]]` line is a frozen code block, Mermaid diagram, or interactive widget. Copy EVERY `[[__OG_CODE_SLOT_N__]]` line verbatim on its own line in exact order. NEVER wrap it in backticks or code fences, NEVER invent new fenced code blocks, and NEVER delete, duplicate, or reorder any slot.',
+        '2. PRESERVE STRUCTURE & SCANNABILITY: Keep EVERY `##` and `###` heading, `<details data-layer="deep"><summary>...</summary>...</details>` block, `<CodeAnchor ... />` tag, Markdown table, `> [!WARNING]` / `> [!IMPORTANT]` alert marker, and scannable list intact. Tighten phrasing inside them freely, but NEVER drop headings/alerts/blocks and NEVER flatten clear multi-item lists into walls of prose.',
+        '3. PRESERVE CONTINUOUS READING FLOW: Keep opening book/chapter orientation in place so first-time readers stay oriented, and keep concise 1-sentence forward causal handoffs between sections where the draft transitions cleanly.',
+        '4. ZERO FACTUAL DRIFT: Preserve every file path, symbol name, inline `` `code` `` identifier, CLI flag, complexity bound, invariant, failure mode, and trade-off caveat verbatim in meaning. Never invent new symbols, unestablished analogies, or `<style>` tags.',
+        '',
+        'UNIVERSAL EDITORIAL AXIOMS (APPLY TO MAIN PROSE, LIST ITEMS, AND CALLOUT BODIES):',
+        '1. INFORMATION-DELTA PRUNING (SHANNON TEST): Inspect every clause, lead-in, contrast framing, and closing line. If deleting it removes zero verifiable technical information (state transitions, invariants, failure modes, costs, or causal links), delete it or fold its concrete fact directly into the main sentence.',
+        '2. EPISTEMIC STANCE SHIFT (OUTSIDE REVIEWER -> INSIDE PEER): Rewrite detached narrator/teacher/evaluator commentary—reader greetings, meta-narration about what the chapter will show, praising the design, rhetorical strawman contrasts ("not just X, but Y" / "not defensive X, rather Y"), and ceremonial summaries—into direct peer-engineer prose that states how the mechanism works, what physically breaks if a rule is violated, and what cost you pay. Naturalize any half-translated source-comment jargon into idiomatic ' + targetLanguage + '.',
+        '3. INFORMATION-DRIVEN ASYMMETRIC CADENCE: Break uniform, symmetrical LLM rhythm. Let information weight drive sentence length—use crisp short sentences for verdicts and hard constraints, fuller clauses only for multi-step causality. Prefer active voice with concrete system subjects. Replace repetitive rhetorical dashes, mechanical three-part parallelisms, and textbook-style bolding of ordinary words with plain punctuation (periods, commas, parentheses) and selective emphasis.',
+        ...(voiceProfile ? ['', voiceProfile] : []),
+        '',
+        'OUTPUT FORMAT:',
+        `Begin your response immediately with \`===CONTENT_BEGIN===\` on its own line followed directly by the edited ${targetLanguage} MDX body. Never wrap the entire response in a markdown code fence and never add commentary before or after.` +
+          missingSlotsHint +
+          structuralDriftHint,
+        '',
+        '<draft_mdx>',
+        content,
+        '</draft_mdx>',
+      ].join('\n');
+    },
+    source: 'transcription',
+    keyOrigin: 'user',
+    priority: 'batch',
+    temperature: 0.4,
     maxTokens: 16000,
     thinkingPolicy: { kind: 'fixed', level: 'off' },
     fastLaneConcurrency: 8,

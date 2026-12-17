@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"sort"
 	"sync"
 	"sync/atomic"
 )
@@ -36,18 +35,19 @@ func Get(name string) uint64 {
 }
 
 func Snapshot() map[string]uint64 {
+	type entry struct {
+		name string
+		ref  *atomic.Uint64
+	}
 	mu.RLock()
-	names := make([]string, 0, len(counters))
-	refs := make([]*atomic.Uint64, 0, len(counters))
+	entries := make([]entry, 0, len(counters))
 	for n, c := range counters {
-		names = append(names, n)
-		refs = append(refs, c)
+		entries = append(entries, entry{name: n, ref: c})
 	}
 	mu.RUnlock()
-	sort.Strings(names)
-	out := make(map[string]uint64, len(names))
-	for i, n := range names {
-		out[n] = refs[i].Load()
+	out := make(map[string]uint64, len(entries))
+	for _, e := range entries {
+		out[e.name] = e.ref.Load()
 	}
 	return out
 }

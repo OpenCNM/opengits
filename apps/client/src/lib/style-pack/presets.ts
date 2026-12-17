@@ -69,9 +69,9 @@ export const OFFICIAL_STYLE_PACKS: readonly StylePackIR[] = [
       allowEmptyVisualOnUtilityChapter: true,
     },
     proseRules: [
-      '首句直接给结论或物理约束，不铺垫空洞背景。',
-      '能用 2~3 句连贯自然段讲清因果关系，就不拆成加粗要点列表。',
-      '遇到作者注释或单测断言时，直接点出违反该约束会崩在哪里。',
+      'Write like an internal engineering design doc: lead with the concrete invariant or decision, keep prose plain and direct.',
+      'Preserve clear ### subheadings and scannable lists, but compress wordy framing and rhetorical padding inside every item and callout.',
+      'State concrete failure modes and engineering costs directly in active voice rather than framing them through evaluative praise or mock contrasts.',
     ],
   },
   {
@@ -122,8 +122,8 @@ export const OFFICIAL_STYLE_PACKS: readonly StylePackIR[] = [
       allowEmptyVisualOnUtilityChapter: true,
     },
     proseRules: [
-      '先给具体触发输入或失效场景，再翻出对应的源码槽位验证。',
-      '优先用反事实推演（删掉某行约束会坏在哪里）替代空洞赞美。',
+      'Frame explanations as a root-cause investigation: concrete edge case or assertion -> mechanism -> exact consequence if the guard is removed.',
+      'Preserve structure and transitions while replacing evaluative commentary with counterfactual cause-and-effect reasoning.',
     ],
   },
   {
@@ -169,8 +169,8 @@ export const OFFICIAL_STYLE_PACKS: readonly StylePackIR[] = [
       allowEmptyVisualOnUtilityChapter: true,
     },
     proseRules: [
-      '删除所有比喻、寒暄与过渡废话，保持高信噪比。',
-      '直接报复杂度、内存占用、锁粒度与失效边界。',
+      'Maximize information density: strip decorative metaphors, throat-clearing, and redundant qualifiers while keeping all headings, lists, and anchors.',
+      'State complexity bounds, memory costs, lock granularity, and failure boundaries in tight, direct clauses.',
     ],
   },
   {
@@ -216,8 +216,8 @@ export const OFFICIAL_STYLE_PACKS: readonly StylePackIR[] = [
       allowEmptyVisualOnUtilityChapter: true,
     },
     proseRules: [
-      '用具体工程场景建立直觉，禁止使用“让我们一起”“神秘面纱”“优雅之美”等客服/教材腔。',
-      '先用大白话说清意图，再紧跟真实源码槽位印证。',
+      'Write like a senior teammate explaining a system over a whiteboard: keep grounded engineering intuition and smooth transitions without patronizing filler.',
+      'Break dense nested clauses into natural, conversational sentences that explain intent plainly before citing code details.',
     ],
   },
 ] as const;
