@@ -58,12 +58,13 @@ export const POST = defineRoute({
   scope: 'POST /api/ingest',
   auth: 'user',
   capability: 'user:self',
+  allowInternalAsUser: true,
   rateLimit: {
     limit: ENGINE_CONFIG.rateLimit.ingestMaxRequests,
     windowMs: ENGINE_CONFIG.rateLimit.ingestWindowMs,
     identifier: ({ userId }) => `ingest:${userId ?? 'anonymous'}`,
   },
-  handler: async ({ request, userId }) => {
+  handler: async ({ request, userId, isInternal }) => {
     assert(!(await isEmergencyReadOnly()), 'SERVICE_UNAVAILABLE');
 
     const req = request as NextRequest;
@@ -178,17 +179,19 @@ export const POST = defineRoute({
       assert(!!ownRecord, 'CONFLICT', `edition ${edition} is owned by another user`);
     }
 
-    const tierUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { tier: true, role: true },
-    });
-    const repoLimit = await checkRepoLimit(userId, {
-      role: tierUser?.role,
-      tier: tierUser?.tier,
-      targetRepo: { owner, repo },
-    });
-    if (!repoLimit.allowed) {
-      return NextResponse.json(repoLimitErrorResponse(userId, repoLimit), { status: 403 });
+    if (!isInternal) {
+      const tierUser = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { tier: true, role: true },
+      });
+      const repoLimit = await checkRepoLimit(userId, {
+        role: tierUser?.role,
+        tier: tierUser?.tier,
+        targetRepo: { owner, repo },
+      });
+      if (!repoLimit.allowed) {
+        return NextResponse.json(repoLimitErrorResponse(userId, repoLimit), { status: 403 });
+      }
     }
 
     const draftObj = asPlainObject(draftOutline);
@@ -302,6 +305,13 @@ export const POST = defineRoute({
           transcriptionPreset,
           model: resolvedModel || undefined,
           transcriptionModel: resolvedModel || undefined,
+          ...(typeof body.preferredProvider === 'string' && body.preferredProvider.trim()
+            ? { preferredProvider: body.preferredProvider.trim() }
+            : {}),
+          ...(body.strictPreferredModel === true ? { strictPreferredModel: true } : {}),
+          ...(body.codebaseProfile && typeof body.codebaseProfile === 'object'
+            ? { codebaseProfile: body.codebaseProfile }
+            : {}),
           edition,
           editionLabel,
           ...(resolvedFocusSummary ? { focusSummary: resolvedFocusSummary } : {}),

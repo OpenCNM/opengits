@@ -59,6 +59,11 @@ export interface SidecarTreeOutlineResponse {
   courseTree?: TreeCourseTree;
   macroTopology?: MacroTopology;
   bookBrief?: Record<string, unknown>;
+  codebaseProfile?: Record<string, unknown>;
+  intentMode?: 'thematic_slice' | 'full_repo' | string;
+  actualProvider?: string;
+  actualModel?: string;
+  fallbackFrom?: string;
   droppedPaths?: string[];
   excludedFiles?: Array<{ path: string; reason: string; note?: string }>;
   stats?: {
@@ -116,6 +121,9 @@ interface TreeOutlineRequest {
   /** Propagates caller timeout budget so sidecar clamps downstream LLM slices to remaining time. */
   budgetMs?: number;
   retry?: boolean;
+  preferredProvider?: string;
+  preferredModel?: string;
+  strictPreferredModel?: boolean;
 }
 
 interface TreeOutlineProgressStep {
@@ -275,6 +283,9 @@ export async function executeSidecarTreeOutline(
     rollupLevel: req.rollupLevel ?? undefined,
     budgetMs: req.budgetMs || undefined,
     retry: req.retry || undefined,
+    preferredProvider: req.preferredProvider || undefined,
+    preferredModel: req.preferredModel || undefined,
+    strictPreferredModel: req.strictPreferredModel || undefined,
   };
 
   let res: SidecarTreeOutlineResponse;

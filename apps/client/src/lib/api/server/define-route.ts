@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getSessionHelper, getAdminUserHelper } from '@/lib/auth-helper';
+import { internalAuthGuard } from '@/lib/internal-auth';
 import { checkRateLimit, clientIpFromRequest } from '@/lib/rate-limit';
 import { captureError } from '@/lib/observability/errors';
 import { getServerAsyncLocalStorage, overwriteServerAsyncLocalStorage } from '@/paraglide/runtime.js';
@@ -91,6 +92,7 @@ export interface RouteContext<P extends Record<string, string>, B> {
   userEmail: string | null;
   adminEmail: string | null;
   locale: 'en' | 'zh-CN';
+  isInternal: boolean;
 }
 
 interface RateLimitSpec {
@@ -109,6 +111,11 @@ export type RouteSpec<P extends Record<string, string>, B> =
   | (BaseRouteSpec<B> & {
       auth: 'user';
       capability: UserRouteCapability;
+      /**
+       * Opt-in trusted internal service delegation (e.g. local Admin Free Queue orchestrator):
+       * accepts valid `x-internal-token` (verified via timing-safe internalAuthGuard) + `x-internal-user-id`.
+       */
+      allowInternalAsUser?: boolean;
       handler: (
         ctx: Omit<RouteContext<P, B>, 'userId' | 'userEmail'> & { userId: string; userEmail: string }
       ) => Promise<OkResult<unknown> | NextResponse | void> | OkResult<unknown> | NextResponse | void;
@@ -200,14 +207,31 @@ export function defineRoute<
         let userId: string | null = null;
         let userEmail: string | null = null;
         let adminEmail: string | null = null;
+        let isInternal = false;
 
         if (mode === 'none') {
         } else if (mode === 'user' || mode === 'public') {
-          const session = await getSessionHelper();
-          userId = session?.user?.id ?? null;
-          userEmail = session?.user?.email ?? null;
-          if (mode === 'user' && !userId) {
-            throw ApiError.fromCode('UNAUTHORIZED');
+          const allowInternal = mode === 'user' && 'allowInternalAsUser' in spec && spec.allowInternalAsUser === true;
+          const hasInternalHeader = Boolean(request.headers.get('x-internal-token'));
+          if (allowInternal && hasInternalHeader) {
+            const rejected = internalAuthGuard(request);
+            if (rejected) {
+              throw ApiError.fromCode('FORBIDDEN', { detail: 'Invalid internal token' });
+            }
+            const delegatedUserId = (request.headers.get('x-internal-user-id') ?? '').trim();
+            if (!delegatedUserId) {
+              throw ApiError.fromCode('UNAUTHORIZED', { detail: 'Missing x-internal-user-id header' });
+            }
+            userId = delegatedUserId;
+            userEmail = '';
+            isInternal = true;
+          } else {
+            const session = await getSessionHelper();
+            userId = session?.user?.id ?? null;
+            userEmail = session?.user?.email ?? null;
+            if (mode === 'user' && !userId) {
+              throw ApiError.fromCode('UNAUTHORIZED');
+            }
           }
         } else {
           const admin = await getAdminUserHelper();
@@ -218,7 +242,7 @@ export function defineRoute<
           userEmail = admin.email;
         }
 
-        if (spec.rateLimit) {
+        if (spec.rateLimit && !isInternal) {
           const identifier = spec.rateLimit.identifier
             ? spec.rateLimit.identifier({ request, userId })
             : userId ?? clientIpFromRequest(request.headers);
@@ -238,6 +262,7 @@ export function defineRoute<
           userEmail: userEmail as any,
           adminEmail: adminEmail as any,
           locale,
+          isInternal,
         });
 
         if (result instanceof NextResponse) {

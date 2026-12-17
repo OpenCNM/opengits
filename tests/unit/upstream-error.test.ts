@@ -479,4 +479,56 @@ describe('generateStructured fail-closed 与 import-wizard-store ingestError', (
       })
     ).toThrow(/is forbidden for auth mode "user"/);
   });
+
+  it('defineRoute allowInternalAsUser authenticates trusted internal token + userId and rejects invalid or missing credentials', async () => {
+    const prevToken = process.env.INTERNAL_API_TOKEN;
+    process.env.INTERNAL_API_TOKEN = 'test-internal-delegation-secret';
+    try {
+      const handler = defineRoute({
+        scope: 'test/internal-delegation',
+        auth: 'user',
+        capability: 'user:self',
+        allowInternalAsUser: true,
+        handler: async ({ userId, isInternal }) => ({
+          __ok: true,
+          status: 200,
+          data: { userId, isInternal },
+        }),
+      });
+
+      const okReq = new NextRequest('http://localhost:3000/api/test', {
+        method: 'POST',
+        headers: {
+          'x-internal-token': 'test-internal-delegation-secret',
+          'x-internal-user-id': 'exec-user-1',
+        },
+      });
+      const okRes = await handler(okReq, { params: Promise.resolve({}) });
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toEqual({
+        success: true,
+        data: { userId: 'exec-user-1', isInternal: true },
+      });
+
+      const badTokenReq = new NextRequest('http://localhost:3000/api/test', {
+        method: 'POST',
+        headers: {
+          'x-internal-token': 'wrong-token',
+          'x-internal-user-id': 'exec-user-1',
+        },
+      });
+      const badTokenRes = await handler(badTokenReq, { params: Promise.resolve({}) });
+      expect(badTokenRes.status).toBe(403);
+
+      const missingUserReq = new NextRequest('http://localhost:3000/api/test', {
+        method: 'POST',
+        headers: { 'x-internal-token': 'test-internal-delegation-secret' },
+      });
+      const missingUserRes = await handler(missingUserReq, { params: Promise.resolve({}) });
+      expect(missingUserRes.status).toBe(401);
+    } finally {
+      if (prevToken === undefined) delete process.env.INTERNAL_API_TOKEN;
+      else process.env.INTERNAL_API_TOKEN = prevToken;
+    }
+  });
 });

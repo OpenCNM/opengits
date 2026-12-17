@@ -20,6 +20,7 @@ export const POST = defineRoute({
   scope: 'POST /api/scout/repo-metadata',
   auth: 'user',
   capability: 'user:self',
+  allowInternalAsUser: true,
   bodySchema: z.object({
     owner: z.string().min(1).max(100),
     repo: z.string().min(1).max(100),

@@ -65,6 +65,7 @@ export const POST = defineRoute({
   scope: 'POST /api/scout/tree-outline',
   auth: 'user',
   capability: 'user:self',
+  allowInternalAsUser: true,
   bodySchema: z.object({
     owner: z.string().min(1),
     repo: z.string().min(1),
@@ -86,6 +87,9 @@ export const POST = defineRoute({
     budgetMs: z.number().int().positive().max(600_000).optional(),
     rollupLevel: z.number().int().min(0).max(3).optional(),
     retry: z.boolean().optional(),
+    preferredProvider: z.string().max(64).optional(),
+    preferredModel: z.string().max(128).optional(),
+    strictPreferredModel: z.boolean().optional(),
   }),
   handler: async ({ request, body, userId }) => {
     const handlerStart = Date.now();
@@ -172,6 +176,9 @@ export const POST = defineRoute({
               transcriptionPreset: body.transcriptionPreset,
               budgetMs: remainingBudgetMs,
               retry: body.retry,
+              preferredProvider: body.preferredProvider,
+              preferredModel: body.preferredModel,
+              strictPreferredModel: body.strictPreferredModel,
             },
             {
               signal: request.signal,
@@ -205,6 +212,8 @@ export const POST = defineRoute({
                 {
                   owner: body.owner,
                   verifiedSha: resolvedSha,
+                  preferredProvider: body.preferredProvider,
+                  preferredModel: body.preferredModel,
                 },
               );
               macroTopology = projected.topology;
@@ -219,6 +228,11 @@ export const POST = defineRoute({
             courseTree: res.courseTree ?? null,
             macroTopology,
             ...(res.bookBrief ? { bookBrief: res.bookBrief } : {}),
+            ...(res.codebaseProfile ? { codebaseProfile: res.codebaseProfile } : {}),
+            ...(res.intentMode ? { intentMode: res.intentMode } : {}),
+            ...(res.actualProvider ? { actualProvider: res.actualProvider } : {}),
+            ...(res.actualModel ? { actualModel: res.actualModel } : {}),
+            ...(res.fallbackFrom ? { fallbackFrom: res.fallbackFrom } : {}),
             droppedPaths: res.droppedPaths ?? [],
             excludedFiles: res.excludedFiles ?? [],
             stats: res.stats ?? {},
@@ -352,6 +366,10 @@ export const POST = defineRoute({
         learnerArchetype: body.learnerArchetype,
         transcriptionPreset: body.transcriptionPreset,
         budgetMs: remainingBudgetMs,
+        retry: body.retry,
+        preferredProvider: body.preferredProvider,
+        preferredModel: body.preferredModel,
+        strictPreferredModel: body.strictPreferredModel,
       });
     } catch (err: unknown) {
       const anyErr = err as { status?: number; statusCode?: number; message?: string; code?: string };
@@ -409,6 +427,8 @@ export const POST = defineRoute({
           {
             owner: body.owner,
             verifiedSha: resolvedSha,
+            preferredProvider: body.preferredProvider,
+            preferredModel: body.preferredModel,
           },
         );
         macroTopology = projected.topology;
@@ -423,6 +443,11 @@ export const POST = defineRoute({
       courseTree: res.courseTree ?? null,
       macroTopology,
       ...(res.bookBrief ? { bookBrief: res.bookBrief } : {}),
+      ...(res.codebaseProfile ? { codebaseProfile: res.codebaseProfile } : {}),
+      ...(res.intentMode ? { intentMode: res.intentMode } : {}),
+      ...(res.actualProvider ? { actualProvider: res.actualProvider } : {}),
+      ...(res.actualModel ? { actualModel: res.actualModel } : {}),
+      ...(res.fallbackFrom ? { fallbackFrom: res.fallbackFrom } : {}),
       droppedPaths: res.droppedPaths ?? [],
       excludedFiles: res.excludedFiles ?? [],
       stats: res.stats ?? {},
