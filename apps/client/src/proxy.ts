@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getToken } from 'next-auth/jwt';
 import { resolveSecret } from '@/lib/secrets';
+import { internalAuthGuard } from '@/lib/internal-auth';
 import { isPublicApiPath, isMcpProtocolPath } from '@/lib/public-routes';
 import { GATEWAY_SCANNER_UA_PATTERNS } from '@/lib/constants';
 import {
@@ -78,6 +79,15 @@ export async function proxy(req: NextRequest) {
     }
 
     if (!token) {
+      // Allow verified internal delegated requests (x-internal-token + x-internal-user-id) through the
+      // edge gate; route-level defineRoute({ allowInternalAsUser: true }) remains fail-closed per endpoint.
+      if (
+        req.headers.has('x-internal-token') &&
+        req.headers.get('x-internal-user-id')?.trim() &&
+        internalAuthGuard(req) === null
+      ) {
+        return NextResponse.next();
+      }
       return NextResponse.json(
         { error: 'Unauthorized access. Please login.' },
         { status: 401 }

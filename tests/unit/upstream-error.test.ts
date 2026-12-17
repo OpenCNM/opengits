@@ -526,6 +526,31 @@ describe('generateStructured fail-closed 与 import-wizard-store ingestError', (
       });
       const missingUserRes = await handler(missingUserReq, { params: Promise.resolve({}) });
       expect(missingUserRes.status).toBe(401);
+
+      const { proxy } = await import('@/proxy');
+      const proxyAllowed = await proxy(
+        new NextRequest('http://localhost:3000/api/scout/tree-outline', {
+          method: 'POST',
+          headers: {
+            'user-agent': 'node',
+            'x-internal-token': 'test-internal-delegation-secret',
+            'x-internal-user-id': 'exec-user-1',
+          },
+        })
+      );
+      expect(proxyAllowed.status).toBe(200);
+
+      const proxyDenied = await proxy(
+        new NextRequest('http://localhost:3000/api/scout/tree-outline', {
+          method: 'POST',
+          headers: {
+            'user-agent': 'node',
+            'x-internal-token': 'wrong-token',
+            'x-internal-user-id': 'exec-user-1',
+          },
+        })
+      );
+      expect(proxyDenied.status).toBe(401);
     } finally {
       if (prevToken === undefined) delete process.env.INTERNAL_API_TOKEN;
       else process.env.INTERNAL_API_TOKEN = prevToken;
