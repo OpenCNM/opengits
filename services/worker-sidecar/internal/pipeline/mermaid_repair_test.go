@@ -115,6 +115,58 @@ func TestHealMermaidSyntax_Layer1(t *testing.T) {
 		_, ok := HealMermaidSyntax(input)
 		assert.False(t, ok)
 	})
+
+	t.Run("stateDiagram-v2 混用 flowchart 节点与竖线边标签自动归一为 flowchart TD", func(t *testing.T) {
+		input := strings.Join([]string{
+			"stateDiagram-v2",
+			`    A["注入事件<br/>Step / Tick"] --> B["内核纯转移<br/>raft.Step"]`,
+			`    B --> C{"差分检测<br/>HasReady"}`,
+			`    C -->|"有输出"| D["组装批次<br/>readyWithoutAccept"]`,
+			`    C -->|"无输出"| A`,
+		}, "\n")
+		healed, ok := HealMermaidSyntax(input)
+		require.True(t, ok)
+		assert.True(t, strings.HasPrefix(healed, "flowchart TD\n"), "got:\n%s", healed)
+		assert.Contains(t, healed, `C -->|"有输出"| D["组装批次<br/>readyWithoutAccept"]`)
+	})
+
+	t.Run("stateDiagram-v2 带 direction LR 且纯 flowchart 体归一为 flowchart LR", func(t *testing.T) {
+		input := "stateDiagram-v2\n    direction LR\n    A[\"输入\"] --> B[\"输出\"]"
+		healed, ok := HealMermaidSyntax(input)
+		require.True(t, ok)
+		assert.True(t, strings.HasPrefix(healed, "flowchart LR\n"), "got:\n%s", healed)
+		assert.NotContains(t, healed, "direction LR")
+	})
+
+	t.Run("合法 stateDiagram-v2 含函数冒号标签与 note 块保持原样", func(t *testing.T) {
+		input := strings.Join([]string{
+			"stateDiagram-v2",
+			"    direction LR",
+			"    [*] --> 输入注入",
+			"    联合多数派分支 --> 决策输出: min(两半) / 合成判定",
+			"    决策输出 --> [*]: 回流Ready推进commit",
+			"    note right of 输入注入",
+			"        零I/O、零协程、可重放",
+			"    end note",
+		}, "\n")
+		healed, ok := HealMermaidSyntax(input)
+		require.True(t, ok)
+		assert.True(t, strings.HasPrefix(healed, "stateDiagram-v2\n"), "got:\n%s", healed)
+	})
+
+	t.Run("合法复合 stateDiagram-v2 含 state 块保持原样", func(t *testing.T) {
+		input := "stateDiagram-v2\n    state Active {\n        Idle --> Running: start\n    }"
+		healed, ok := HealMermaidSyntax(input)
+		require.True(t, ok)
+		assert.True(t, strings.HasPrefix(healed, "stateDiagram-v2\n"), "got:\n%s", healed)
+	})
+
+	t.Run("真混杂 [*] 与 flowchart 节点的坏 stateDiagram-v2 拒绝静默改头并判 invalid", func(t *testing.T) {
+		input := "stateDiagram-v2\n    [*] --> A[\"Start\"]\n    A --> B{\"Check\"}"
+		healed, ok := HealMermaidSyntax(input)
+		assert.False(t, ok, "mixed stateDiagram + flowchart grammar must fail Layer 1 validation")
+		assert.True(t, strings.HasPrefix(healed, "stateDiagram-v2\n"))
+	})
 }
 
 type mockMermaidDoctorLlm struct {

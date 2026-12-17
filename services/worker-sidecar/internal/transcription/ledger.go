@@ -160,17 +160,26 @@ func ExtractPrecedentsFromSnapshots(snapshots []cluster.ModuleSnapshot, upstream
 	return items
 }
 
-const maxOutlineChapters = 40
+const (
+	maxOutlineChapters     = 40
+	maxOutlineSummaryRunes = 90
+	maxOutlineRoleRunes    = 80
+)
 
-// Supplies verified chapter titles so intro/summary narratives do not hallucinate cross-chapter topics.
+// Supplies verified chapter structure so opening/closing/transition narratives stay grounded in the real book.
+// Opening and closing chapters also receive each chapter's PartTitle, Summary, and ThesisRole (already persisted
+// in codeClusters) so book-level framing has full cross-chapter context at zero extra LLM/DB cost.
 func BuildChapterOutlineSection(snapshots []cluster.ModuleSnapshot, currentTeachingOrder int) string {
 	if len(snapshots) <= 1 {
 		return ""
 	}
 
 	type outlineEntry struct {
-		order int
-		title string
+		order      int
+		title      string
+		partTitle  string
+		summary    string
+		thesisRole string
 	}
 	entries := make([]outlineEntry, 0, len(snapshots))
 	for _, snap := range snapshots {
@@ -182,7 +191,13 @@ func BuildChapterOutlineSection(snapshots []cluster.ModuleSnapshot, currentTeach
 		if order <= 0 {
 			order = snap.ChapterNo
 		}
-		entries = append(entries, outlineEntry{order: order, title: title})
+		entries = append(entries, outlineEntry{
+			order:      order,
+			title:      title,
+			partTitle:  strings.TrimSpace(snap.PartTitle),
+			summary:    clipRunes(snap.Summary, maxOutlineSummaryRunes),
+			thesisRole: clipRunes(snap.ThesisRole, maxOutlineRoleRunes),
+		})
 	}
 	if len(entries) <= 1 {
 		return ""
@@ -203,20 +218,40 @@ func BuildChapterOutlineSection(snapshots []cluster.ModuleSnapshot, currentTeach
 		entries = entries[:maxOutlineChapters]
 	}
 
+	isBookBoundary := currentTeachingOrder == 1 || (currentTeachingOrder > 0 && currentTeachingOrder >= len(entries))
+
 	var sb strings.Builder
 	sb.WriteString("[FULL BOOK CHAPTER OUTLINE — GROUND TRUTH]\n")
 	sb.WriteString("The real, complete table of contents of this tutorial:\n")
+	lastPart := ""
 	for _, e := range entries {
+		if isBookBoundary && e.partTitle != "" && e.partTitle != lastPart {
+			fmt.Fprintf(&sb, "Part: %s\n", e.partTitle)
+			lastPart = e.partTitle
+		}
 		marker := ""
 		if currentTeachingOrder > 0 && e.order == currentTeachingOrder {
 			marker = "  ← THIS CHAPTER"
 		} else if currentTeachingOrder > 0 && e.order == currentTeachingOrder+1 {
 			marker = "  ← NEXT CHAPTER"
 		}
+		meta := ""
+		if isBookBoundary {
+			var parts []string
+			if e.summary != "" {
+				parts = append(parts, e.summary)
+			}
+			if e.thesisRole != "" && !strings.EqualFold(e.thesisRole, e.summary) {
+				parts = append(parts, "role: "+e.thesisRole)
+			}
+			if len(parts) > 0 {
+				meta = " — " + strings.Join(parts, " | ")
+			}
+		}
 		if e.order > 0 {
-			fmt.Fprintf(&sb, "%d. %s%s\n", e.order, e.title, marker)
+			fmt.Fprintf(&sb, "%d. %s%s%s\n", e.order, e.title, meta, marker)
 		} else {
-			fmt.Fprintf(&sb, "- %s%s\n", e.title, marker)
+			fmt.Fprintf(&sb, "- %s%s%s\n", e.title, meta, marker)
 		}
 	}
 	sb.WriteString("DIRECTIVE: In intros, retrospectives, and transition sentences, you may ONLY reference chapter topics that appear in this outline. NEVER invent, merge, or preview chapters that are not listed here.")

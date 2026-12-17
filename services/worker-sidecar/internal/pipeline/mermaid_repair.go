@@ -323,10 +323,166 @@ func HealMermaidSyntax(raw string) (string, bool) {
 
 	clean = EnsureMermaidHeader(clean)
 
+	clean = NormalizeMermaidDiagramType(clean)
+
 	clean = BalanceMermaidStructure(clean)
 
 	isValid := isMermaidSyntaxValid(clean)
 	return clean, isValid
+}
+
+type stateDiagramInspection struct {
+	isStateDiagram  bool
+	headerIdx       int
+	topDirection    string
+	topDirectionIdx int
+	hasFlowchart    bool
+	hasStateOnly    bool
+}
+
+func stripMermaidDoubleQuotes(line string) string {
+	if !strings.ContainsRune(line, '"') {
+		return line
+	}
+	var sb strings.Builder
+	sb.Grow(len(line))
+	inQuote := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if inQuote {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inQuote = false
+				sb.WriteByte('"')
+			}
+			continue
+		}
+		sb.WriteByte(ch)
+		if ch == '"' {
+			inQuote = true
+		}
+	}
+	return sb.String()
+}
+
+func hasSingleColonToken(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != ':' {
+			continue
+		}
+		prevColon := i > 0 && s[i-1] == ':'
+		nextColon := i+1 < len(s) && s[i+1] == ':'
+		if !prevColon && !nextColon {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectStateDiagramGrammar(lines []string) stateDiagramInspection {
+	res := stateDiagramInspection{headerIdx: -1, topDirectionIdx: -1}
+	for i, l := range lines {
+		trim := strings.TrimSpace(l)
+		if trim == "" || strings.HasPrefix(trim, "%%") {
+			continue
+		}
+		res.headerIdx = i
+		res.isStateDiagram = mdpat.MermaidStateHeaderRe.MatchString(trim)
+		break
+	}
+	if !res.isStateDiagram {
+		return res
+	}
+
+	inNoteBlock := false
+	braceDepth := 0
+	for i := res.headerIdx + 1; i < len(lines); i++ {
+		trim := strings.TrimSpace(lines[i])
+		if inNoteBlock {
+			if strings.EqualFold(trim, "end note") {
+				inNoteBlock = false
+			}
+			continue
+		}
+		if trim == "" || strings.HasPrefix(trim, "%%") {
+			continue
+		}
+		if m := mdpat.MermaidDirectionLineRe.FindStringSubmatch(trim); len(m) == 2 {
+			if braceDepth == 0 && res.topDirection == "" {
+				res.topDirection = strings.ToUpper(m[1])
+				res.topDirectionIdx = i
+			}
+			continue
+		}
+		if mdpat.MermaidStateNoteStartRe.MatchString(trim) {
+			res.hasStateOnly = true
+			if !strings.Contains(trim, ":") {
+				inNoteBlock = true
+			}
+			continue
+		}
+		if mdpat.MermaidStateKeywordRe.MatchString(trim) {
+			res.hasStateOnly = true
+			if strings.HasSuffix(trim, "{") {
+				braceDepth++
+			}
+			continue
+		}
+		if trim == "}" {
+			res.hasStateOnly = true
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			continue
+		}
+		if trim == "--" || strings.Contains(trim, "[*]") || mdpat.MermaidStateStereotypeRe.MatchString(trim) {
+			res.hasStateOnly = true
+			continue
+		}
+		if mermaidDirectiveRe.MatchString(trim) {
+			continue
+		}
+
+		unquoted := stripMermaidDoubleQuotes(trim)
+		if mermaidSubgraphStartRe.MatchString(unquoted) ||
+			mdpat.MermaidFlowchartPipeEdgeRe.MatchString(unquoted) ||
+			mdpat.MermaidFlowchartNodeDeclRe.MatchString(unquoted) {
+			res.hasFlowchart = true
+		}
+		if hasSingleColonToken(unquoted) {
+			res.hasStateOnly = true
+		}
+	}
+	return res
+}
+
+// Rewrites a mislabeled stateDiagram(-v2) header to flowchart when the body uses exclusively flowchart grammar.
+func NormalizeMermaidDiagramType(code string) string {
+	if strings.TrimSpace(code) == "" {
+		return code
+	}
+	lines := strings.Split(code, "\n")
+	info := inspectStateDiagramGrammar(lines)
+	if !info.isStateDiagram || !info.hasFlowchart || info.hasStateOnly {
+		return code
+	}
+
+	dir := info.topDirection
+	if dir == "" {
+		dir = "TD"
+	}
+	indentLen := len(lines[info.headerIdx]) - len(strings.TrimLeft(lines[info.headerIdx], " \t"))
+	lines[info.headerIdx] = lines[info.headerIdx][:indentLen] + "flowchart " + dir
+	if info.topDirectionIdx >= 0 {
+		out := make([]string, 0, len(lines)-1)
+		out = append(out, lines[:info.topDirectionIdx]...)
+		out = append(out, lines[info.topDirectionIdx+1:]...)
+		return strings.Join(out, "\n")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func isIdString(s string) bool {
@@ -401,6 +557,10 @@ func isMermaidSyntaxValid(code string) bool {
 			continue
 		}
 
+		return false
+	}
+
+	if info := inspectStateDiagramGrammar(lines); info.isStateDiagram && info.hasFlowchart {
 		return false
 	}
 

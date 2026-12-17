@@ -86,6 +86,18 @@ func ScanUnhydratedHandles(mdxContent string) []ResidualSlot {
 					Kind:       ResidualKindUnhydratedHandle,
 					Snippet:    truncateResidualSnippet(firstLine),
 				})
+				continue
+			}
+			// Skip hydrated repo source fences (which may legitimately contain test fixtures like "[File 1]").
+			if !IsResolvedFenceHeader(firstLine) {
+				body := stripClosingFenceLine(parts[i][newlineIdx+1:])
+				for _, handle := range armorInlineHandleRe.FindAllString(body, -1) {
+					unhydrated = append(unhydrated, ResidualSlot{
+						BlockIndex: blockIndex,
+						Kind:       ResidualKindUnhydratedHandle,
+						Snippet:    truncateResidualSnippet(handle),
+					})
+				}
 			}
 			continue
 		}

@@ -772,7 +772,33 @@ describe('LLM 网关两阶段元提示词编译器底座 (Meta-Compiler Gateway 
     expect(compiledFinalLesson).toContain('PROGRESSION GROUNDING & TERMINAL CLOSURE INVARIANT (CRITICAL)');
     expect(compiledFinalLesson).toContain('You are STRICTLY FORBIDDEN from writing "下一课时", "下一章", "下节课"');
 
-    // 2. 中间章节模式验证 (Chapter 1 of 2, isFinalChapter = false)
+    // 2. 开篇章模式验证 (Chapter 1 of 2, isOpeningChapter = true, isFinalChapter = false)
+    const sampleOutline = '[FULL BOOK CHAPTER OUTLINE — GROUND TRUTH]\n1. micrograd 全景与自动微分引擎 Value — 立出自动微分主线  ← THIS CHAPTER\n2. 从神经元到 MLP 的分层组合 — 模块组合收束  ← NEXT CHAPTER';
+    const sampleReceipts = '[VERIFIED CROSS-CHAPTER RECEIPTS]\n- Ch1: Value::backward';
+    const preparedMeta = lessonPurpose.metaCompiler!.prepareMetaVariables({
+      chapterIndex: 1,
+      totalChapters: 2,
+      isOpeningChapter: true,
+      isFinalChapter: false,
+      nextChapterTitle: '从神经元到 MLP 的分层组合',
+      chapterOutlineSection: sampleOutline,
+      upstreamTerminologySection: sampleReceipts,
+      chapterTitle: 'micrograd 全景与自动微分引擎 Value',
+      chapterDescription: '自动微分微内核',
+      targetLanguage: 'zh-CN',
+      filesSummary: 'code',
+    });
+    expect(preparedMeta.isOpeningChapter).toBe(true);
+    expect(preparedMeta.chapterOutlineSection).toBe(sampleOutline);
+    expect(preparedMeta.upstreamTerminologySection).toBe(sampleReceipts);
+
+    const compiledOpeningCompiler = await compilerPurpose.compile(preparedMeta);
+    expect(compiledOpeningCompiler).toContain('Is Opening Chapter: true');
+    expect(compiledOpeningCompiler).toContain('Is Final Chapter: false');
+    expect(compiledOpeningCompiler).toContain('OPENING CHAPTER ORIENTATION INVARIANT');
+    expect(compiledOpeningCompiler).toContain(sampleOutline);
+    expect(compiledOpeningCompiler).toContain(sampleReceipts);
+
     const compiledInterLesson = await lessonPurpose.compile({
       chapterIndex: 1,
       totalChapters: 2,
@@ -784,6 +810,7 @@ describe('LLM 网关两阶段元提示词编译器底座 (Meta-Compiler Gateway 
       filesSummary: 'code',
     });
     expect(compiledInterLesson).toContain('Chapter Position: Chapter 1 of 2');
+    expect(compiledInterLesson).toContain('Is Opening Chapter: true');
     expect(compiledInterLesson).toContain('Is Final Chapter: false');
     expect(compiledInterLesson).toContain('Next Chapter: 从神经元到 MLP 的分层组合');
     expect(compiledInterLesson).toContain('preview the confirmed next chapter title: "从神经元到 MLP 的分层组合"');

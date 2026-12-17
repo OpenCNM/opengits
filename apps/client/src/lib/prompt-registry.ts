@@ -42,7 +42,13 @@ const PRESET_BY_KEY = new Map(ALL_PROMPT_PRESETS.map((p) => [p.key, p]));
 const DEFAULT_KEY_VARS: Record<string, Record<string, string>> = {
   outline_prompt_expand: { categoryIntent: 'general' },
   outline_sampler_v1: { stylePresetRule: '' },
-  chapter_pedagogy_compiler: { stylePresetSection: '' },
+  chapter_pedagogy_compiler: {
+    stylePresetSection: '',
+    isOpeningChapter: 'false',
+    chapterOutlineSection: '',
+  },
+  pedagogy_rewrite: { isOpeningChapter: 'false' },
+  cheatsheet_chapter_author: { isOpeningChapter: 'false' },
   outline_curriculum_compiler: { stylePresetSection: '' },
   book_final_audit: { existingAtlas: '' },
 };

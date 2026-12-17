@@ -74,7 +74,139 @@ export function sanitizeMermaid(rawText: string): string {
     .replace(/】/g, ']')
     .replace(/[“”]/g, '"');
 
-  return stripMermaidDangerousHtml(cleaned.trim());
+  return normalizeMermaidDiagramType(stripMermaidDangerousHtml(cleaned.trim()));
+}
+
+const STATE_HEADER_RE = /^\s*stateDiagram(?:-v2)?\b/i;
+const DIRECTION_LINE_RE = /^\s*direction\s+(TD|TB|BT|RL|LR)\s*$/i;
+const FLOWCHART_PIPE_EDGE_RE = /(?:-->|--->|-\.->|==>|---)\s*\|[^|\n]+\|/;
+// Matches flowchart inline node shape declarations at statement/edge boundaries (excludes [*] and ": func()").
+const FLOWCHART_NODE_DECL_RE = /(?:^|(?:-->|--->|-\.->|==>|---|\|)\s*)[A-Za-z_][A-Za-z0-9_.-]*\s*(?:\[[^\]]+\]|\{[^}]+\}|\([^)]+\))/;
+const STATE_NOTE_START_RE = /^note\s+(?:right|left)\s+of\b/i;
+const STATE_KEYWORD_RE = /^state\s+/i;
+const STATE_STEREOTYPE_RE = /<<(?:fork|join|choice)>>/i;
+const MERMAID_DIRECTIVE_RE = /^(?:direction|style|classDef|class|linkStyle|click|end)\b/i;
+const SUBGRAPH_START_RE = /^subgraph\b/i;
+
+function stripMermaidDoubleQuotes(line: string): string {
+  if (!line.includes('"')) return line;
+  let out = '';
+  let inQuote = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuote) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inQuote = false;
+        out += '"';
+      }
+      continue;
+    }
+    out += ch;
+    if (ch === '"') {
+      inQuote = true;
+    }
+  }
+  return out;
+}
+
+function hasSingleColonToken(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== ':') continue;
+    const prevColon = i > 0 && s[i - 1] === ':';
+    const nextColon = i + 1 < s.length && s[i + 1] === ':';
+    if (!prevColon && !nextColon) return true;
+  }
+  return false;
+}
+
+/** Rewrites a mislabeled stateDiagram(-v2) header to flowchart when the body uses exclusively flowchart grammar. */
+export function normalizeMermaidDiagramType(code: string): string {
+  if (!code || !code.trim()) return code;
+  const lines = code.split('\n');
+  let headerIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trim = lines[i].trim();
+    if (!trim || trim.startsWith('%%')) continue;
+    headerIdx = i;
+    break;
+  }
+  if (headerIdx < 0 || !STATE_HEADER_RE.test(lines[headerIdx].trim())) {
+    return code;
+  }
+
+  let topDirection = '';
+  let topDirectionIdx = -1;
+  let hasFlowchart = false;
+  let hasStateOnly = false;
+  let inNoteBlock = false;
+  let braceDepth = 0;
+
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    const trim = lines[i].trim();
+    if (inNoteBlock) {
+      if (trim.toLowerCase() === 'end note') {
+        inNoteBlock = false;
+      }
+      continue;
+    }
+    if (!trim || trim.startsWith('%%')) continue;
+
+    const dirMatch = trim.match(DIRECTION_LINE_RE);
+    if (dirMatch) {
+      if (braceDepth === 0 && !topDirection) {
+        topDirection = dirMatch[1].toUpperCase();
+        topDirectionIdx = i;
+      }
+      continue;
+    }
+    if (STATE_NOTE_START_RE.test(trim)) {
+      hasStateOnly = true;
+      if (!trim.includes(':')) inNoteBlock = true;
+      continue;
+    }
+    if (STATE_KEYWORD_RE.test(trim)) {
+      hasStateOnly = true;
+      if (trim.endsWith('{')) braceDepth++;
+      continue;
+    }
+    if (trim === '}') {
+      hasStateOnly = true;
+      if (braceDepth > 0) braceDepth--;
+      continue;
+    }
+    if (trim === '--' || trim.includes('[*]') || STATE_STEREOTYPE_RE.test(trim)) {
+      hasStateOnly = true;
+      continue;
+    }
+    if (MERMAID_DIRECTIVE_RE.test(trim)) continue;
+
+    const unquoted = stripMermaidDoubleQuotes(trim);
+    if (
+      SUBGRAPH_START_RE.test(unquoted) ||
+      FLOWCHART_PIPE_EDGE_RE.test(unquoted) ||
+      FLOWCHART_NODE_DECL_RE.test(unquoted)
+    ) {
+      hasFlowchart = true;
+    }
+    if (hasSingleColonToken(unquoted)) {
+      hasStateOnly = true;
+    }
+  }
+
+  if (!hasFlowchart || hasStateOnly) return code;
+
+  const dir = topDirection || 'TD';
+  const indentMatch = lines[headerIdx].match(/^[ \t]*/);
+  const indent = indentMatch ? indentMatch[0] : '';
+  lines[headerIdx] = `${indent}flowchart ${dir}`;
+  if (topDirectionIdx >= 0) {
+    lines.splice(topDirectionIdx, 1);
+  }
+  return lines.join('\n');
 }
 
 interface DelimPair {

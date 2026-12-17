@@ -1468,6 +1468,16 @@ func TestScanUnhydratedHandlesAndResidualProse(t *testing.T) {
 			mdx:                "```tsx // app/[1]/page.tsx\nexport default function Page() {}\n```\n",
 			wantUnhydratedSize: 0,
 		},
+		{
+			name:               "unhydrated fence body numeric handle with hyphenated anchor caught",
+			mdx:                "```go\n// [File 99#usage-contract]\nThe primary object in raft is a Node.\n```\n",
+			wantUnhydratedSize: 1,
+		},
+		{
+			name:               "resolved repository source fence body containing literal [File 1] is not flagged",
+			mdx:                "```go // internal/armor/armor_test.go#TestResolve\nconst fixture = \"[File 1#usage-contract]\"\n```\n",
+			wantUnhydratedSize: 0,
+		},
 	}
 
 	for _, tt := range tests {

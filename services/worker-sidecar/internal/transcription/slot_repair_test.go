@@ -439,6 +439,29 @@ func TestBuildChapterOutlineSection(t *testing.T) {
 		assert.Contains(t, section, "NEVER invent, merge, or preview chapters")
 	})
 
+	t.Run("开篇与收尾章附带篇章/摘要/主线分工而中间章保持紧凑", func(t *testing.T) {
+		richSnapshots := []cluster.ModuleSnapshot{
+			{TeachingOrder: 1, PartTitle: "Part 1: 契约", Title: "第 1 章：Ready 循环", Summary: "立出 Sans-I/O 主线", ThesisRole: "论证内核零 I/O"},
+			{TeachingOrder: 2, PartTitle: "Part 2: 机制", Title: "第 2 章：选举状态机", Summary: "拆解纯状态转移", ThesisRole: "拆解纯状态转移"},
+			{TeachingOrder: 3, PartTitle: "Part 2: 机制", Title: "第 3 章：确定性测试", Summary: "汇总落地原则", ThesisRole: "收敛权衡清单"},
+		}
+		opening := BuildChapterOutlineSection(richSnapshots, 1)
+		assert.Contains(t, opening, "Part: Part 1: 契约")
+		assert.Contains(t, opening, "Part: Part 2: 机制")
+		assert.Contains(t, opening, "1. 第 1 章：Ready 循环 — 立出 Sans-I/O 主线 | role: 论证内核零 I/O  ← THIS CHAPTER")
+		assert.Contains(t, opening, "2. 第 2 章：选举状态机 — 拆解纯状态转移  ← NEXT CHAPTER")
+		assert.NotContains(t, opening, "role: 拆解纯状态转移", "与 Summary 重复的 ThesisRole 不应冗余输出")
+
+		middle := BuildChapterOutlineSection(richSnapshots, 2)
+		assert.NotContains(t, middle, "Part:")
+		assert.NotContains(t, middle, "立出 Sans-I/O 主线")
+		assert.Contains(t, middle, "2. 第 2 章：选举状态机  ← THIS CHAPTER")
+
+		closing := BuildChapterOutlineSection(richSnapshots, 3)
+		assert.Contains(t, closing, "Part: Part 1: 契约")
+		assert.Contains(t, closing, "3. 第 3 章：确定性测试 — 汇总落地原则 | role: 收敛权衡清单  ← THIS CHAPTER")
+	})
+
 	t.Run("单章或空快照不注入", func(t *testing.T) {
 		assert.Empty(t, BuildChapterOutlineSection(fixtureSnapshots()[:1], 1))
 		assert.Empty(t, BuildChapterOutlineSection(nil, 1))

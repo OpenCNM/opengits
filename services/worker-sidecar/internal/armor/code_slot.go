@@ -187,8 +187,8 @@ func parseFileHandleRemnant(rem, rawLang, rawFence string) (*CodeSlotHeader, boo
 		}
 		anchorRaw = strings.TrimSpace(anchorRaw)
 
-		colonIdx := strings.Index(anchorRaw, ":")
-		if colonIdx >= 0 {
+		// Split trailing :aspect without breaking C++/Rust :: scope separators.
+		if colonIdx := strings.LastIndex(anchorRaw, ":"); colonIdx > 0 && anchorRaw[colonIdx-1] != ':' {
 			header.Aspect = NormalizeCodeAspect(anchorRaw[colonIdx+1:])
 			anchorRaw = strings.TrimSpace(anchorRaw[:colonIdx])
 		}

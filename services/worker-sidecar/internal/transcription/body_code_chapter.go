@@ -255,9 +255,12 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		bookBriefSection = formatBookBriefSectionForChapter(bookBrief, chapterRole, thesisRole, chapterOrder, effectiveTotalChapters)
 	}
 
+	isOpeningChapter := totalChapters > 1 && (chapterRole == cognitive.ChapterRoleOpeningThesis || chapterOrder == 1)
+
 	vars := map[string]any{
 		"chapterIndex":                chapterOrder,
 		"totalChapters":               totalChapters,
+		"isOpeningChapter":            isOpeningChapter,
 		"isFinalChapter":              isFinalChapter,
 		"nextChapterTitle":            nextChapterTitle,
 		"chapterTitle":                chapterTitle,
@@ -305,19 +308,12 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 		// Failed or empty LLM output fails closed rather than publishing a scaffold fallback.
 		return BodyFailed, fmt.Sprintf("code-chapter LLM failed for %s: %v", prep.Doc.Path, err), fmt.Errorf("code-chapter llm: %w", err)
 	}
-	if strings.TrimSpace(llmRes.Text) == "" && (llmRes.ReasoningChars > 0 || pipeline.IsTruncatedFinishReason(llmRes.FinishReason)) {
-		log.Printf("[code-chapter] empty completion after reasoning/truncation for %s (finish=%s reasoning_chars=%d) -> de-escalating thinking and retrying once",
-			prep.Doc.Path, llmRes.FinishReason, llmRes.ReasoningChars)
-		deescalatedCtx := client.WithThinkingHint(llmCtx, client.LlmThinkingHint{
-			Escalation: "down",
-			Reason:     "reasoning_budget_burn_recovery",
-		})
-		retryRes, retryErr := withLlmRetry(ctx, func() (LlmTextResult, error) {
-			return deps.Llm.Complete(deescalatedCtx, "code_chapter_lesson", vars, uid)
-		})
-		if retryErr == nil && strings.TrimSpace(retryRes.Text) != "" {
-			llmRes = retryRes
+	llmRes, err = recoverTruncatedLessonCompletion(ctx, llmCtx, deps.Llm, vars, uid, prep.Doc.Path, "primary", llmRes)
+	if err != nil {
+		if isDeferrableErr(err) {
+			return BodyDeferred, "", err
 		}
+		return BodyFailed, fmt.Sprintf("code-chapter LLM failed for %s: %v", prep.Doc.Path, err), fmt.Errorf("code-chapter llm: %w", err)
 	}
 	if strings.TrimSpace(llmRes.Text) == "" {
 		return BodyFailed,
@@ -374,6 +370,48 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 	prep.Doc.SourceFiles = sourceFiles
 	prep.GenerationLevel = doc.GenerationLevelCodeLesson
 	return BodyDone, res.FinalContent, nil
+}
+
+// Force thinking off on a single retry when a thinking model burns the output budget into
+// either an empty completion or a token-truncated partial draft (finish_reason=length).
+func recoverTruncatedLessonCompletion(
+	ctx context.Context,
+	callCtx context.Context,
+	llm LlmGatewayAPI,
+	vars map[string]any,
+	uid *string,
+	docPath string,
+	stageLabel string,
+	first LlmTextResult,
+) (LlmTextResult, error) {
+	isEmpty := strings.TrimSpace(first.Text) == ""
+	isTruncated := pipeline.IsTruncatedFinishReason(first.FinishReason)
+	if !isTruncated && !(isEmpty && first.ReasoningChars > 0) {
+		return first, nil
+	}
+	reason := "truncation_deescalation_recovery"
+	if isEmpty {
+		reason = "reasoning_budget_burn_recovery"
+	}
+	log.Printf("[code-chapter] %s truncated/empty for %s (finish=%s text_chars=%d reasoning_chars=%d) -> forcing thinking off and retrying once",
+		stageLabel, docPath, first.FinishReason, len(first.Text), first.ReasoningChars)
+	deescalatedCtx := client.WithThinkingHint(callCtx, client.LlmThinkingHint{
+		Level:  "off",
+		Reason: reason,
+	})
+	retryRes, retryErr := withLlmRetry(ctx, func() (LlmTextResult, error) {
+		return llm.Complete(deescalatedCtx, "code_chapter_lesson", vars, uid)
+	})
+	if retryErr != nil {
+		if isDeferrableErr(retryErr) {
+			return LlmTextResult{}, retryErr
+		}
+		return first, nil
+	}
+	if strings.TrimSpace(retryRes.Text) != "" && (isEmpty || !pipeline.IsTruncatedFinishReason(retryRes.FinishReason)) {
+		return retryRes, nil
+	}
+	return first, nil
 }
 
 func fetchChapterCommitIntents(ctx context.Context, deps BodyDeps, owner, repo, ref string, filePaths []string) []chapter.CommitIntent {

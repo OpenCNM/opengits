@@ -83,6 +83,28 @@ describe('review, quiz, panorama stats & relay recommendation', () => {
     expect(cleaned).not.toContain('```');
 
     expect(sanitizeMermaid('<think>\nreasoning\n</think>\nflowchart LR\n  A --> B').trim()).toBe('flowchart LR\n  A --> B');
+
+    const mislabeledState = [
+      'stateDiagram-v2',
+      '    A["注入事件<br/>Step / Tick"] --> B["内核纯转移<br/>raft.Step"]',
+      '    B --> C{"差分检测<br/>HasReady"}',
+      '    C -->|"有输出"| D["组装批次<br/>readyWithoutAccept"]',
+    ].join('\n');
+    expect(sanitizeMermaid(mislabeledState)).toMatch(/^flowchart TD\n/);
+
+    const validState = [
+      'stateDiagram-v2',
+      '    direction LR',
+      '    [*] --> 计数: votes映射注入',
+      '    联合多数派分支 --> 决策输出: min(两半) / 合成判定',
+      '    note right of 计数',
+      '        零I/O、可重放',
+      '    end note',
+    ].join('\n');
+    expect(sanitizeMermaid(validState)).toMatch(/^stateDiagram-v2\n/);
+
+    const mixedInvalidState = 'stateDiagram-v2\n    [*] --> A["Start"]';
+    expect(sanitizeMermaid(mixedInvalidState)).toMatch(/^stateDiagram-v2\n/);
   });
 
   it('findRecommendedRelayNode & formatRelayDisplayTitle 接力推荐与标题双语注释', () => {

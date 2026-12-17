@@ -30,6 +30,21 @@ var MermaidFenceOpenRe = regexp.MustCompile(`(?i)^[ \t]{0,3}(` + "`{3,}" + `|~{3
 
 var MermaidDiagramHeaderRe = regexp.MustCompile(`(?i)^\s*(graph\b|flowchart\b|sequenceDiagram\b|classDiagram\b|stateDiagram\b|erDiagram\b|gitGraph\b|gantt\b|pie\b|mindmap\b|timeline\b|quadrantChart\b|architecture-beta\b|packet-beta\b|block-beta\b|sankey-beta\b|zenuml\b|C4Context\b|C4Container\b|C4Component\b|C4Dynamic\b|C4Deployment\b)`)
 
+var MermaidStateHeaderRe = regexp.MustCompile(`(?i)^\s*stateDiagram(?:-v2)?\b`)
+
+var MermaidDirectionLineRe = regexp.MustCompile(`(?i)^\s*direction\s+(TD|TB|BT|RL|LR)\s*$`)
+
+var MermaidFlowchartPipeEdgeRe = regexp.MustCompile(`(?:-->|--->|-\.->|==>|---)\s*\|[^|\n]+\|`)
+
+// Matches flowchart inline node shape declarations at statement/edge boundaries (excludes [*] and ": func()").
+var MermaidFlowchartNodeDeclRe = regexp.MustCompile(`(?:^|(?:-->|--->|-\.->|==>|---|\|)\s*)[A-Za-z_][A-Za-z0-9_.-]*\s*(?:\[[^\]]+\]|\{[^}]+\}|\([^)]+\))`)
+
+var MermaidStateNoteStartRe = regexp.MustCompile(`(?i)^note\s+(?:right|left)\s+of\b`)
+
+var MermaidStateKeywordRe = regexp.MustCompile(`(?i)^state\s+`)
+
+var MermaidStateStereotypeRe = regexp.MustCompile(`(?i)<<(?:fork|join|choice)>>`)
+
 var ExtTailRe = regexp.MustCompile(`\.[a-zA-Z0-9]+$`)
 
 var MdExtRe = regexp.MustCompile(`(?i)\.mdx?$`)

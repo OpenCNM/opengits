@@ -841,6 +841,10 @@ func runGroundingGate(p groundingGateParams) (MdxConvergenceResult, GroundingLed
 	if err != nil {
 		return MdxConvergenceResult{}, GroundingLedger{}, err
 	}
+	rewriteRes, err = recoverTruncatedLessonCompletion(p.Ctx, p.RewriteCtx, p.Llm, rewriteVars, p.Uid, p.DocPath, "grounding_rewrite", rewriteRes)
+	if err != nil {
+		return MdxConvergenceResult{}, GroundingLedger{}, err
+	}
 
 	rewriteTruncated := pipeline.IsTruncatedFinishReason(rewriteRes.FinishReason)
 	rewriteConv := p.Pipeline.Execute(p.Ctx, rewriteRes.Text, p.Uid, rewriteTruncated)

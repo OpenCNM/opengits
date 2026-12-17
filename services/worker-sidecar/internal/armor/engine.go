@@ -33,9 +33,9 @@ func replaceAllSubmatch(re *regexp.Regexp, input string, fn func(groups []string
 
 func jsTruthyString(s string) bool { return s != "" }
 
-var armorFenceHandleRe = regexp.MustCompile("(?im)^((?:`{3,}|~{3,})[a-zA-Z0-9_-]*)[ \t]+(?:(?://|#|--)[ \t]*)?(?:\\[[ \t]*(?:File[ \t]+)?|File[ \t]+)(\\d+)(?:#(?:L?(\\d+)(?:-L?(\\d+))?|([a-zA-Z0-9_$]+)))?(?::[a-zA-Z0-9_$]+)?\\]?[ \t]*$")
+var armorFenceHandleRe = regexp.MustCompile("(?im)^((?:`{3,}|~{3,})[a-zA-Z0-9_-]*)[ \t]+(?:(?://|#|--)[ \t]*)?(?:\\[[ \t]*(?:File[ \t]+)?|File[ \t]+)(\\d+)(?:#(?:L?(\\d+)(?:-L?(\\d+))?|([a-zA-Z0-9_$.-]+(?:::[a-zA-Z0-9_$.-]+)*)))?(?::[a-zA-Z0-9_$]+)?\\]?[ \t]*$")
 
-var armorInlineHandleRe = regexp.MustCompile("(?i)`?\\[File[ \t]+(\\d+)(?:#(?:L?(\\d+)(?:-L?(\\d+))?|([a-zA-Z0-9_$]+)))?(?::[a-zA-Z0-9_$]+)?\\]`?")
+var armorInlineHandleRe = regexp.MustCompile("(?i)`?\\[File[ \t]+(\\d+)(?:#(?:L?(\\d+)(?:-L?(\\d+))?|([a-zA-Z0-9_$.-]+(?:::[a-zA-Z0-9_$.-]+)*)))?(?::[a-zA-Z0-9_$]+)?\\]`?")
 
 func armorHandleSuffix(lStart, lEnd, symbol string) string {
 	switch {

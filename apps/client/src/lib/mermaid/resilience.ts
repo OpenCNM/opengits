@@ -20,6 +20,7 @@ export { generateFallbackMermaid };
 export {
   sanitizeMermaid,
   stripMermaidDangerousHtml,
+  normalizeMermaidDiagramType,
   DIAGRAM_HEAD_PATTERN,
   ensureQuotedMermaidLabels,
 } from './xss-guard';

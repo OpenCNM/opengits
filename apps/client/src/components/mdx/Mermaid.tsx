@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import mermaid from 'mermaid';
-import { stripMermaidDangerousHtml } from '@/lib/mermaid/xss-guard';
+import { normalizeMermaidDiagramType, stripMermaidDangerousHtml } from '@/lib/mermaid/xss-guard';
 import { 
   Copy, 
   Check, 
@@ -327,7 +327,7 @@ export default function Mermaid({ chart: initialChart, title: customTitle }: Mer
         });
         setError(null);
 
-        const rawChart = stripMermaidDangerousHtml(activeChart.trim());
+        const rawChart = normalizeMermaidDiagramType(stripMermaidDangerousHtml(activeChart.trim()));
 
         const parseResult = await mermaid.parse(rawChart, { suppressErrors: true });
         if (parseResult === false) {

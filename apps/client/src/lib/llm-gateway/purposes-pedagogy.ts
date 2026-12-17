@@ -151,9 +151,19 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const totalChapters = variables.totalChapters && Number(variables.totalChapters) > 0
         ? Number(variables.totalChapters)
         : chapterIndex;
+      const isOpeningChapter =
+        variables.isOpeningChapter === true ||
+        String(variables.isOpeningChapter).toLowerCase() === 'true' ||
+        (chapterIndex === 1 && totalChapters > 1);
       const isFinalChapter = variables.isFinalChapter === true || String(variables.isFinalChapter).toLowerCase() === 'true' || chapterIndex >= totalChapters;
       const nextChapterTitle = typeof variables.nextChapterTitle === 'string' && variables.nextChapterTitle.trim()
         ? sanitizePromptText(variables.nextChapterTitle.trim())
+        : '';
+      const chapterOutline = typeof variables.chapterOutlineSection === 'string' && variables.chapterOutlineSection.trim()
+        ? sanitizePromptText(variables.chapterOutlineSection.trim())
+        : '';
+      const upstreamTerminology = typeof variables.upstreamTerminologySection === 'string' && variables.upstreamTerminologySection.trim()
+        ? variables.upstreamTerminologySection.trim()
         : '';
       const intent = sanitizePromptText(String(variables.customPrompt ?? ''), { maxChars: USER_INTENT_MAX_CHARS }).trim();
       const customPromptRule = intent
@@ -172,8 +182,10 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const compiled = await PromptRegistry.getCompiledPrompt('chapter_pedagogy_compiler', {
         chapterIndex,
         totalChapters,
+        isOpeningChapter: isOpeningChapter ? 'true' : 'false',
         isFinalChapter: isFinalChapter ? 'true' : 'false',
         nextChapterTitle: nextChapterTitle || '(none - this is the final chapter)',
+        chapterOutlineSection: chapterOutline ? `\n${chapterOutline}\n` : '',
         chapterTitle: sanitizePromptText(String(variables.chapterTitle ?? '')),
         chapterDescription: sanitizePromptText(String(variables.chapterDescription ?? '')),
         targetLanguage: String(variables.targetLanguage ?? 'zh'),
@@ -189,6 +201,12 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       let promptText = compiled.compiledPrompt;
       if (isCheatsheet && !promptText.includes(CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE)) {
         promptText += `\n\n${CHEATSHEET_PEDAGOGY_COMPILER_DIRECTIVE}\n`;
+      }
+      if (chapterOutline && !promptText.includes(chapterOutline)) {
+        promptText += `\n\n${chapterOutline}\n`;
+      }
+      if (upstreamTerminology && !promptText.includes(upstreamTerminology)) {
+        promptText += `\n\n${upstreamTerminology}\n`;
       }
       if (executionSpineText && !promptText.includes(executionSpineText)) {
         promptText += `\n\n${executionSpineText}\n`;
@@ -271,8 +289,11 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       prepareMetaVariables: (variables) => ({
         chapterIndex: variables.chapterIndex,
         totalChapters: variables.totalChapters,
+        isOpeningChapter: variables.isOpeningChapter,
         isFinalChapter: variables.isFinalChapter,
         nextChapterTitle: variables.nextChapterTitle,
+        chapterOutlineSection: variables.chapterOutlineSection,
+        upstreamTerminologySection: variables.upstreamTerminologySection,
         chapterTitle: variables.chapterTitle,
         chapterDescription: variables.chapterDescription,
         targetLanguage: variables.targetLanguage,
@@ -372,6 +393,10 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const totalChapters = variables.totalChapters && Number(variables.totalChapters) > 0
         ? Number(variables.totalChapters)
         : chapterIndex;
+      const isOpeningChapter =
+        variables.isOpeningChapter === true ||
+        String(variables.isOpeningChapter).toLowerCase() === 'true' ||
+        (chapterIndex === 1 && totalChapters > 1);
       const isFinalChapter = variables.isFinalChapter === true || String(variables.isFinalChapter).toLowerCase() === 'true' || chapterIndex >= totalChapters;
       const nextChapterTitle = typeof variables.nextChapterTitle === 'string' && variables.nextChapterTitle.trim()
         ? sanitizePromptText(variables.nextChapterTitle.trim())
@@ -414,6 +439,7 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
       const compiled = await PromptRegistry.getCompiledPrompt(promptKey, {
         chapterIndex,
         totalChapters,
+        isOpeningChapter: isOpeningChapter ? 'true' : 'false',
         isFinalChapter: isFinalChapter ? 'true' : 'false',
         nextChapterTitle: nextChapterTitle || '(none - this is the final chapter)',
         chapterTitle: sanitizePromptText(String(variables.chapterTitle ?? '')),

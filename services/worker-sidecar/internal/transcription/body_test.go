@@ -2119,3 +2119,111 @@ func TestExtractChapterReceiptAndClosingBarrier(t *testing.T) {
 		assert.Equal(t, 0, llmCalls)
 	})
 }
+
+type ctxCapturingLlm struct {
+	calls int
+	hints []client.LlmThinkingHint
+	res   LlmTextResult
+	err   error
+}
+
+func (c *ctxCapturingLlm) Complete(ctx context.Context, _ string, _ map[string]any, _ *string) (LlmTextResult, error) {
+	c.calls++
+	c.hints = append(c.hints, client.GetThinkingHint(ctx))
+	return c.res, c.err
+}
+
+func (c *ctxCapturingLlm) Generate(_ context.Context, _ string, _ map[string]any, _ *string, _ any) error {
+	return nil
+}
+
+func TestRecoverTruncatedLessonCompletion(t *testing.T) {
+	tests := []struct {
+		name           string
+		first          LlmTextResult
+		retryRes       LlmTextResult
+		retryErr       error
+		wantCalls      int
+		wantHintLevel  string
+		wantHintReason string
+		wantText       string
+		wantFinish     string
+		wantErr        bool
+	}{
+		{
+			name:       "complete non-truncated draft skips recovery",
+			first:      LlmTextResult{Text: "# Full chapter", FinishReason: "stop"},
+			wantCalls:  0,
+			wantText:   "# Full chapter",
+			wantFinish: "stop",
+		},
+		{
+			name:           "non-empty truncated draft forces thinking off and adopts complete retry",
+			first:          LlmTextResult{Text: "# Partial chapter", FinishReason: "length", ReasoningChars: 12000},
+			retryRes:       LlmTextResult{Text: "# Complete recovered chapter", FinishReason: "stop"},
+			wantCalls:      1,
+			wantHintLevel:  "off",
+			wantHintReason: "truncation_deescalation_recovery",
+			wantText:       "# Complete recovered chapter",
+			wantFinish:     "stop",
+		},
+		{
+			name:           "empty completion after reasoning burn forces thinking off",
+			first:          LlmTextResult{Text: "", FinishReason: "length", ReasoningChars: 24000},
+			retryRes:       LlmTextResult{Text: "# Recovered prose", FinishReason: "stop"},
+			wantCalls:      1,
+			wantHintLevel:  "off",
+			wantHintReason: "reasoning_budget_burn_recovery",
+			wantText:       "# Recovered prose",
+			wantFinish:     "stop",
+		},
+		{
+			name:           "retry still truncated keeps original truncated result for fail-closed gate",
+			first:          LlmTextResult{Text: "# Partial 1", FinishReason: "length"},
+			retryRes:       LlmTextResult{Text: "# Partial 2", FinishReason: "length"},
+			wantCalls:      1,
+			wantHintLevel:  "off",
+			wantHintReason: "truncation_deescalation_recovery",
+			wantText:       "# Partial 1",
+			wantFinish:     "length",
+		},
+		{
+			name:           "deferrable error during recovery propagates for deferral",
+			first:          LlmTextResult{Text: "# Partial", FinishReason: "length"},
+			retryErr:       &client.LlmGatewayError{Code: client.ErrCodeBudgetExceeded, Status: 429, Message: "budget exceeded"},
+			wantCalls:      1,
+			wantHintLevel:  "off",
+			wantHintReason: "truncation_deescalation_recovery",
+			wantErr:        true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := &ctxCapturingLlm{res: tt.retryRes, err: tt.retryErr}
+			got, err := recoverTruncatedLessonCompletion(
+				context.Background(),
+				context.Background(),
+				stub,
+				map[string]any{"chapterTitle": "Ch1"},
+				nil,
+				"chapters/01.mdx",
+				"primary",
+				tt.first,
+			)
+			assert.Equal(t, tt.wantCalls, stub.calls)
+			if tt.wantCalls > 0 {
+				require.Len(t, stub.hints, 1)
+				assert.Equal(t, tt.wantHintLevel, stub.hints[0].Level)
+				assert.Equal(t, tt.wantHintReason, stub.hints[0].Reason)
+			}
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantText, got.Text)
+			assert.Equal(t, tt.wantFinish, got.FinishReason)
+		})
+	}
+}

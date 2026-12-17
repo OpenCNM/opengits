@@ -127,6 +127,12 @@ func TestResolveFileHandlesEngine(t *testing.T) {
 			files:   []ArmorFileRef{{Path: "src/core/engine.ts"}},
 			want:    "首句由 [engine.ts](code:src/core/engine.ts) 初始化，接着 engine.ts 校验并 engine.ts 收尾。\n\n第二段再次从 [engine.ts](code:src/core/engine.ts) 读取。",
 		},
+		{
+			name:    "连字符文档锚点、点号成员与 C++/Rust 作用域符号在围栏头、块内与正文均正确解析",
+			content: "```go // [File 1#usage-contract:core]\n```\n```go\n// [File 1#usage-contract]\nThe primary object in raft is a Node.\n```\n详见 [File 2#Node.Ready] 与 [File 2#InputQueue::push:core]。",
+			files:   []ArmorFileRef{{Path: "doc.go"}, {Path: "node.go"}},
+			want:    "```go // doc.go#usage-contract\n```\n```go\n// `doc.go#usage-contract`\nThe primary object in raft is a Node.\n```\n详见 `node.go#Node.Ready` 与 `node.go#InputQueue::push`。",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
