@@ -7,6 +7,13 @@ import { type OutlineView } from '@/lib/outline-reader';
 import { WEB_DOC_OWNER } from '@/lib/constants';
 import { buildWebNavTree } from '@/engine/web-doc/structurizer';
 import type { DocumentItem } from '@/engine/web-doc/types';
+import {
+  buildChapterScrollStorageKey,
+  computeTargetScrollTopFromAnchor,
+  parseChapterScrollSnapshot,
+  type ChapterScrollSnapshot,
+} from '@/lib/docs/scroll-position';
+import { shouldPurgeReadingProgressKey } from '@/lib/stores/reading-progress-store';
 
 describe('navtree-patch & outline-derive & tree-outline-batch', () => {
   test('patchNavTree: 定点删除、根/嵌套插入、缺省追加与不可变性', () => {
@@ -287,5 +294,78 @@ describe('docs-nav-tree & docs-nav-tree-outline', () => {
       const ch = outlineFromNavTree(buildWebNavTree(pair) as any).chapters.find((x) => x.title === 'Channels')!;
       expect(ch.nodes.map((n) => n.sourcePath)).toEqual(expect.arrayContaining(['docs/channels/chat-sdk.md', 'docs/channels/chat-sdk/reference.md']));
     }
+  });
+
+  it('chapter scroll-position SSOT: doc.id 隔离、语义块防撑高重钉、回顶忠实保持与清理键匹配', () => {
+    const keyEd1 = buildChapterScrollStorageKey('Redis', 'Redis', 'doc_ed1_ch01');
+    const keyEd2 = buildChapterScrollStorageKey('redis', 'redis', 'doc_ed2_ch01');
+    expect(keyEd1).toBe('reading_pos_v3_redis/redis:doc_ed1_ch01');
+    expect(keyEd1).not.toBe(keyEd2);
+    expect(shouldPurgeReadingProgressKey(keyEd1, 'redis/redis')).toBe(true);
+    expect(shouldPurgeReadingProgressKey(keyEd1, 'redis/redis-py')).toBe(false);
+    expect(shouldPurgeReadingProgressKey(keyEd1)).toBe(true);
+
+    const saved: ChapterScrollSnapshot = {
+      version: 3,
+      documentId: 'doc_ed1_ch01',
+      scrollTop: 1800,
+      percent: 62,
+      anchorKind: 'block',
+      blockIndex: 14,
+      blockTag: 'P',
+      blockOffset: 96,
+      headingId: 'sds-layout',
+      headingOffset: -180,
+      updatedAt: 1700000000000,
+    };
+    expect(parseChapterScrollSnapshot(JSON.stringify(saved), 'doc_ed1_ch01')).toEqual(saved);
+    expect(parseChapterScrollSnapshot(JSON.stringify(saved), 'doc_other')).toBeNull();
+    expect(parseChapterScrollSnapshot('{"scrollTop":100}', 'doc_ed1_ch01')).toBeNull();
+
+    // Mermaid diagrams above block #14 expanded by +900px after initial jump to 1800px:
+    // block #14 is now at rect.top = 996 instead of saved blockOffset = 96 -> delta = +900 -> targetTop = 2700.
+    expect(
+      computeTargetScrollTopFromAnchor({
+        currentScrollTop: 1800,
+        scrollableDist: 4200,
+        containerTop: 0,
+        snapshot: saved,
+        blockRectTop: 996,
+      })
+    ).toBe(2700);
+
+    // Block anchor unavailable -> falls back cleanly to heading anchor.
+    expect(
+      computeTargetScrollTopFromAnchor({
+        currentScrollTop: 1800,
+        scrollableDist: 4200,
+        containerTop: 0,
+        snapshot: saved,
+        blockRectTop: null,
+        headingRectTop: 220,
+      })
+    ).toBe(2200);
+
+    // Both anchors unavailable -> falls back to clamped scrollTop.
+    expect(
+      computeTargetScrollTopFromAnchor({
+        currentScrollTop: 0,
+        scrollableDist: 1200,
+        containerTop: 0,
+        snapshot: saved,
+      })
+    ).toBe(1200);
+
+    // User scrolled back to top before leaving -> stays pinned at 0 (never jumps back down).
+    const topSnap: ChapterScrollSnapshot = { ...saved, scrollTop: 0, percent: 0, anchorKind: 'none', blockIndex: null };
+    expect(
+      computeTargetScrollTopFromAnchor({
+        currentScrollTop: 500,
+        scrollableDist: 4200,
+        containerTop: 0,
+        snapshot: topSnap,
+        blockRectTop: 996,
+      })
+    ).toBe(0);
   });
 });

@@ -1,170 +1,271 @@
 'use client';
 
 import React, { useEffect, useState, useRef } from 'react';
-import { useReadingProgressStore } from '@/lib/stores/reading-progress-store';
 import { ArrowUp, Bookmark } from 'lucide-react';
 import * as m from '@/paraglide/messages';
+import {
+  applyChapterScrollSnapshot,
+  captureChapterScrollSnapshot,
+  getDocsContentRoot,
+  readChapterScrollSnapshot,
+  resolveDocsScrollContainer,
+  setContainerScrollTop,
+  writeChapterScrollSnapshot,
+  type ChapterScrollSnapshot,
+} from '@/lib/docs/scroll-position';
 
 interface ScrollRestorerProps {
+  documentId: string;
   docPath: string;
   owner: string;
   repo: string;
 }
 
-function findScrollContainer(): { el: Element | Window; scrollHeight: number; clientHeight: number } {
-  if (typeof window === 'undefined') {
-    return { el: window, scrollHeight: 0, clientHeight: 0 };
-  }
+const RESTORE_QUIET_SETTLE_MS = 350;
+const RESTORE_HARD_CAP_MS = 1_800;
+const LOCAL_STORAGE_DEBOUNCE_MS = 250;
+const NAV_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
-  const mainEl = document.querySelector('main') || document.querySelector('article');
-  if (mainEl && mainEl.scrollHeight - mainEl.clientHeight > 100) {
-    const style = window.getComputedStyle(mainEl);
-    if (style.overflowY === 'auto' || style.overflowY === 'scroll') {
-      return { el: mainEl, scrollHeight: mainEl.scrollHeight, clientHeight: mainEl.clientHeight };
-    }
-  }
-
-  const docEl = document.documentElement || document.body;
-  const winHeight = window.innerHeight || docEl.clientHeight || 1;
-  const winScrollHeight = Math.max(docEl.scrollHeight, document.body?.scrollHeight || 0);
-
-  return { el: window, scrollHeight: winScrollHeight, clientHeight: winHeight };
-}
-
-function scrollToTop() {
-  const { el } = findScrollContainer();
-  if (el === window) {
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  } else {
-    (el as Element).scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }
-}
-
-function alignHeadingAnchor(el: Window | Element, targetHeadingId: string, headingTopOffset?: number | null) {
-  const headingEl = document.getElementById(targetHeadingId);
-  if (!headingEl) return;
-
-  const rect = headingEl.getBoundingClientRect();
-  const expectedTop = headingTopOffset ?? 80;
-  const diff = rect.top - expectedTop;
-  if (Math.abs(diff) <= 10) return;
-
-  if (el === window) {
-    window.scrollBy({ top: diff, behavior: 'instant' as ScrollBehavior });
-  } else {
-    (el as Element).scrollBy({ top: diff, behavior: 'instant' as ScrollBehavior });
-  }
-}
-
-export function ScrollRestorer({ docPath, owner, repo }: ScrollRestorerProps) {
+/**
+ * Single owner of per-chapter viewport scroll restoration and persistence (keyed by doc.id).
+ * Runs a strict `RESTORING -> IDLE` state machine:
+ * - While `RESTORING`, pins the saved semantic anchor across Next.js route scroll resets and
+ *   asynchronous Mermaid/image layout expansion via ResizeObserver, and suppresses scroll writes.
+ * - Immediately yields to `IDLE` on the first genuine user input (wheel/touch/pointer/nav key).
+ * - While `IDLE`, records clean snapshots on scroll (including scrollTop=0) and flushes the
+ *   last captured snapshot on teardown without re-reading mutating DOM during route transitions.
+ */
+export function ScrollRestorer({ documentId, owner, repo }: ScrollRestorerProps) {
   const [restoredScore, setRestoredScore] = useState<number | null>(null);
   const [showToast, setShowToast] = useState(false);
-  const isRestoredRef = useRef(false);
+
+  const phaseRef = useRef<'RESTORING' | 'IDLE'>('RESTORING');
+  const lastCleanSnapshotRef = useRef<ChapterScrollSnapshot | null>(null);
+  const localFlushDirtyRef = useRef(false);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !documentId) return;
 
     if ('scrollRestoration' in window.history) {
       window.history.scrollRestoration = 'manual';
     }
 
-    isRestoredRef.current = false;
+    phaseRef.current = 'RESTORING';
+    lastCleanSnapshotRef.current = null;
+    localFlushDirtyRef.current = false;
     setShowToast(false);
     setRestoredScore(null);
 
-    if (window.location.hash) {
-      const rawHash = window.location.hash.slice(1);
-      if (rawHash) {
-        const hashId = decodeURIComponent(rawHash);
-        const scrollToHash = () => {
-          const target = document.getElementById(hashId);
-          if (target) {
-            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    let rafSaveId: number | null = null;
+    let rafRestoreId: number | null = null;
+    let localFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardCapTimer: ReturnType<typeof setTimeout> | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    let lastAppliedTop: number | null = null;
+    let hasShownRestoreToast = false;
+    let disposed = false;
+
+    const flushDirtyToLocalStorage = () => {
+      if (localFlushTimer) {
+        clearTimeout(localFlushTimer);
+        localFlushTimer = null;
+      }
+      if (localFlushDirtyRef.current && lastCleanSnapshotRef.current) {
+        writeChapterScrollSnapshot(owner, repo, lastCleanSnapshotRef.current, { persistLocal: true });
+        localFlushDirtyRef.current = false;
+      }
+    };
+
+    const exitRestoring = () => {
+      if (phaseRef.current === 'IDLE') return;
+      phaseRef.current = 'IDLE';
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (hardCapTimer) {
+        clearTimeout(hardCapTimer);
+        hardCapTimer = null;
+      }
+      if (rafRestoreId !== null) {
+        cancelAnimationFrame(rafRestoreId);
+        rafRestoreId = null;
+      }
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+    };
+
+    const scheduleSettle = () => {
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        if (!disposed) exitRestoring();
+      }, RESTORE_QUIET_SETTLE_MS);
+    };
+
+    const onUserIntent = () => {
+      exitRestoring();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (NAV_KEYS.has(e.key)) {
+        exitRestoring();
+      }
+    };
+
+    const rawHash = window.location.hash.slice(1);
+    const savedSnapshot = rawHash ? null : readChapterScrollSnapshot(owner, repo, documentId);
+
+    const alignHashTarget = () => {
+      if (!rawHash || disposed || phaseRef.current !== 'RESTORING') return;
+      let hashId = rawHash;
+      try {
+        hashId = decodeURIComponent(rawHash);
+      } catch {
+        // Keep raw hash if malformed percent encoding.
+      }
+      const target = document.getElementById(hashId);
+      if (target) {
+        target.scrollIntoView({ behavior: 'instant', block: 'start' });
+        const container = resolveDocsScrollContainer();
+        lastAppliedTop = container.scrollTop;
+      }
+    };
+
+    const alignSavedSnapshot = () => {
+      if (!savedSnapshot || disposed || phaseRef.current !== 'RESTORING') return;
+      const applied = applyChapterScrollSnapshot(savedSnapshot);
+      if (applied !== null) {
+        lastAppliedTop = applied;
+        if (!hasShownRestoreToast && savedSnapshot.scrollTop > 30 && applied > 30) {
+          hasShownRestoreToast = true;
+          const displayPercent = savedSnapshot.percent > 0 ? savedSnapshot.percent : 1;
+          setRestoredScore(displayPercent);
+          setShowToast(true);
+        }
+      }
+    };
+
+    if (rawHash) {
+      alignHashTarget();
+      rafRestoreId = requestAnimationFrame(() => {
+        alignHashTarget();
+        scheduleSettle();
+      });
+      hardCapTimer = setTimeout(exitRestoring, RESTORE_HARD_CAP_MS);
+    } else if (savedSnapshot && savedSnapshot.scrollTop > 20) {
+      alignSavedSnapshot();
+      rafRestoreId = requestAnimationFrame(() => {
+        alignSavedSnapshot();
+        scheduleSettle();
+      });
+      hardCapTimer = setTimeout(exitRestoring, RESTORE_HARD_CAP_MS);
+    } else {
+      // Unvisited chapter or explicitly left at top: ensure clean top alignment once, then go IDLE.
+      const container = resolveDocsScrollContainer();
+      if (container.scrollTop > 2) {
+        setContainerScrollTop(container.el, 0, 'instant');
+      }
+      rafRestoreId = requestAnimationFrame(() => {
+        if (disposed || phaseRef.current !== 'RESTORING') return;
+        const c = resolveDocsScrollContainer();
+        if (c.scrollTop > 2) {
+          setContainerScrollTop(c.el, 0, 'instant');
+        }
+        exitRestoring();
+      });
+    }
+
+    const contentRoot = getDocsContentRoot();
+    if (phaseRef.current === 'RESTORING' && (rawHash || (savedSnapshot && savedSnapshot.scrollTop > 20))) {
+      if (typeof ResizeObserver !== 'undefined' && contentRoot) {
+        resizeObserver = new ResizeObserver(() => {
+          if (disposed || phaseRef.current !== 'RESTORING') return;
+          if (rawHash) {
+            alignHashTarget();
+          } else {
+            alignSavedSnapshot();
           }
-        };
-        scrollToHash();
-        const timer1 = setTimeout(scrollToHash, 120);
-        const timer2 = setTimeout(scrollToHash, 400);
-        return () => {
-          clearTimeout(timer1);
-          clearTimeout(timer2);
-        };
+          scheduleSettle();
+        });
+        resizeObserver.observe(contentRoot);
       }
-      return;
     }
 
-    const repoKey = `${owner}/${repo}`.toLowerCase();
-    const cacheKey = `reading_pos_v2_${repoKey}:${docPath}`;
+    const handleScroll = (event: Event) => {
+      if (disposed) return;
+      const container = resolveDocsScrollContainer();
+      // Ignore scroll events originating from unrelated inner scrollboxes (sidebar, TOC, code blocks).
+      const target = event.target;
+      const isDocumentScroll =
+        container.el === window
+          ? target === document || target === document.documentElement || target === document.body || target === window
+          : target === container.el;
+      if (!isDocumentScroll) return;
 
-    let exactScrollTop: number | null = null;
-    let targetHeadingId: string | null = null;
-    let headingTopOffset: number | null = null;
-    let localCachePercent = 0;
-
-    try {
-      const rawLocal = sessionStorage.getItem(cacheKey) || localStorage.getItem(cacheKey);
-      if (rawLocal) {
-        const parsed = JSON.parse(rawLocal);
-        if (typeof parsed.scrollTop === 'number') exactScrollTop = parsed.scrollTop;
-        if (typeof parsed.headingId === 'string') targetHeadingId = parsed.headingId;
-        if (typeof parsed.headingTop === 'number') headingTopOffset = parsed.headingTop;
-        if (typeof parsed.percent === 'number') localCachePercent = parsed.percent;
-      }
-    } catch {
-    }
-
-    const performRestoration = () => {
-      if (isRestoredRef.current) return;
-
-      const store = useReadingProgressStore.getState();
-      const storeScore = store.getChapterScore(docPath, repoKey);
-      const savedScore = localCachePercent || storeScore;
-
-      if ((exactScrollTop === null || exactScrollTop < 50) && (savedScore < 5 || savedScore >= 95)) {
-        if (!window.location.hash) {
-          scrollToTop();
-          requestAnimationFrame(scrollToTop);
-          setTimeout(scrollToTop, 50);
+      if (phaseRef.current === 'RESTORING') {
+        // Re-pin if Next.js App Router asynchronously resets scroll to 0 during initial restoration.
+        if (lastAppliedTop !== null && lastAppliedTop > 30 && Math.abs(container.scrollTop - lastAppliedTop) > 24) {
+          if (rawHash) {
+            alignHashTarget();
+          } else {
+            alignSavedSnapshot();
+          }
+          scheduleSettle();
         }
         return;
       }
 
-      const { el, scrollHeight, clientHeight } = findScrollContainer();
-      const scrollableDist = scrollHeight - clientHeight;
-      let targetTop = 0;
+      if (rafSaveId !== null) return;
+      rafSaveId = requestAnimationFrame(() => {
+        rafSaveId = null;
+        if (disposed || phaseRef.current !== 'IDLE') return;
+        const snap = captureChapterScrollSnapshot(documentId);
+        if (!snap) return;
+        lastCleanSnapshotRef.current = snap;
+        // Persist synchronously to sessionStorage so immediate chapter clicks never lose the latest frame.
+        writeChapterScrollSnapshot(owner, repo, snap, { persistLocal: false });
+        localFlushDirtyRef.current = true;
+        if (localFlushTimer) clearTimeout(localFlushTimer);
+        localFlushTimer = setTimeout(flushDirtyToLocalStorage, LOCAL_STORAGE_DEBOUNCE_MS);
+      });
+    };
 
-      if (exactScrollTop !== null && exactScrollTop > 0) {
-        targetTop = Math.min(scrollableDist, exactScrollTop);
-      } else if (scrollableDist > 100) {
-        targetTop = Math.round((scrollableDist * savedScore) / 100);
-      }
-
-      if (targetTop > 30) {
-        if (el === window) {
-          window.scrollTo({ top: targetTop, behavior: 'instant' as ScrollBehavior });
-        } else {
-          (el as Element).scrollTo({ top: targetTop, behavior: 'instant' as ScrollBehavior });
-        }
-
-        if (targetHeadingId) {
-          alignHeadingAnchor(el, targetHeadingId, headingTopOffset);
-        }
-
-        isRestoredRef.current = true;
-        setRestoredScore(savedScore || 50);
-        setShowToast(true);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushDirtyToLocalStorage();
       }
     };
 
-    performRestoration();
-    const retryTimer1 = setTimeout(performRestoration, 80);
-    const retryTimer2 = setTimeout(performRestoration, 300);
+    window.addEventListener('wheel', onUserIntent, { passive: true });
+    window.addEventListener('touchstart', onUserIntent, { passive: true });
+    window.addEventListener('pointerdown', onUserIntent, { passive: true });
+    window.addEventListener('keydown', onKeyDown, { passive: true });
+    window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushDirtyToLocalStorage);
 
     return () => {
-      clearTimeout(retryTimer1);
-      clearTimeout(retryTimer2);
+      disposed = true;
+      // Flush only the last clean IDLE snapshot without re-reading the mutating route-transition DOM.
+      flushDirtyToLocalStorage();
+      if (rafSaveId !== null) cancelAnimationFrame(rafSaveId);
+      if (rafRestoreId !== null) cancelAnimationFrame(rafRestoreId);
+      if (localFlushTimer) clearTimeout(localFlushTimer);
+      if (settleTimer) clearTimeout(settleTimer);
+      if (hardCapTimer) clearTimeout(hardCapTimer);
+      if (resizeObserver) resizeObserver.disconnect();
+      window.removeEventListener('wheel', onUserIntent);
+      window.removeEventListener('touchstart', onUserIntent);
+      window.removeEventListener('pointerdown', onUserIntent);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', handleScroll, { capture: true });
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushDirtyToLocalStorage);
     };
-  }, [docPath, owner, repo]);
+  }, [documentId, owner, repo]);
 
   useEffect(() => {
     if (!showToast) return;
@@ -179,12 +280,25 @@ export function ScrollRestorer({ docPath, owner, repo }: ScrollRestorerProps) {
   }
 
   const handleScrollToTop = () => {
-    const { el } = findScrollContainer();
-    if (el === window) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-      (el as Element).scrollTo({ top: 0, behavior: 'smooth' });
-    }
+    phaseRef.current = 'IDLE';
+    const { el } = resolveDocsScrollContainer();
+    setContainerScrollTop(el, 0, 'smooth');
+    const topSnap: ChapterScrollSnapshot = {
+      version: 3,
+      documentId,
+      scrollTop: 0,
+      percent: 0,
+      anchorKind: 'none',
+      blockIndex: null,
+      blockTag: null,
+      blockOffset: null,
+      headingId: null,
+      headingOffset: null,
+      updatedAt: Date.now(),
+    };
+    lastCleanSnapshotRef.current = topSnap;
+    localFlushDirtyRef.current = false;
+    writeChapterScrollSnapshot(owner, repo, topSnap, { persistLocal: true });
     setShowToast(false);
   };
 

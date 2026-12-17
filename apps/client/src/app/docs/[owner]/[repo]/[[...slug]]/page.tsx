@@ -356,7 +356,7 @@ export default async function Page({
   return (
     <DocumentProvider documentId={doc.id} repositoryId={doc.repositoryId}>
       <CodeDrawer owner={owner} repo={repo} gitSha={doc.repository?.gitSha} />
-      <ScrollRestorer docPath={doc.path} owner={owner} repo={repo} />
+      <ScrollRestorer key={doc.id} documentId={doc.id} docPath={doc.path} owner={owner} repo={repo} />
       <UpstreamUpdateToast
         owner={owner}
         repo={repo}

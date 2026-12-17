@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { trackEvent, flushQueue, TELEMETRY_EVENTS } from '@/lib/telemetry/beacon';
 import { usePathname } from 'next/navigation';
 import { useReadingProgressStore } from '@/lib/stores/reading-progress-store';
+import { getDocsContentRoot, resolveDocsScrollContainer } from '@/lib/docs/scroll-position';
 
 function findMatchingDocPath(pathname: string, scores: Record<string, number>): string {
   const parts = pathname.split('/').filter(Boolean);
@@ -14,7 +15,7 @@ function findMatchingDocPath(pathname: string, scores: Record<string, number>): 
   if (keys.length === 0) return slug ? `${slug}.md` : 'README.md';
 
   for (const key of keys) {
-    const rawPath = key.includes(':') ? key.substring(key.indexOf(':') + 1) : key;
+    const rawPath = key.includes(':') ? key.substring(key.lastIndexOf(':') + 1) : key;
     const normKey = rawPath.replace(/\.mdx?$/, '').toLowerCase();
     if (normKey === slug || (slug === '' && (normKey === 'readme' || normKey === 'index'))) {
       return rawPath;
@@ -24,103 +25,48 @@ function findMatchingDocPath(pathname: string, scores: Record<string, number>): 
   return slug ? `${slug}.md` : 'README.md';
 }
 
-function findPrimaryScrollContainer(): Element | null {
-  const allElements = Array.from(document.querySelectorAll('main, article, div, section'));
-  let bestEl: Element | null = null;
-  let bestScrollDist = 0;
-
-  for (const el of allElements) {
-    const style = window.getComputedStyle(el);
-    const overflowY = style.overflowY;
-    const isScrollContainer = (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay');
-
-    if (!isScrollContainer || el.clientHeight < 200) continue;
-
-    const dist = el.scrollHeight - el.clientHeight;
-    if (dist > bestScrollDist) {
-      bestScrollDist = dist;
-      bestEl = el;
+function resolveTelemetryRepoKey(pathname: string): string | undefined {
+  const parts = pathname.split('/').filter(Boolean);
+  if (parts.length < 3) return undefined;
+  const base = `${parts[1]}/${parts[2]}`;
+  if (typeof window !== 'undefined' && window.location.search) {
+    const edition = new URLSearchParams(window.location.search).get('edition')?.trim();
+    if (edition) {
+      return `${base}:${edition}`;
     }
   }
-
-  return bestEl;
+  return base;
 }
 
-function findNearestHeading(): { id: string; top: number } | null {
-  if (typeof window === 'undefined') return null;
-  const headings = Array.from(document.querySelectorAll('h1[id], h2[id], h3[id], h4[id]'));
-  let nearest: { id: string; top: number } | null = null;
-  let minDiff = Infinity;
-
-  for (const h of headings) {
-    if (!h.id) continue;
-    const rect = h.getBoundingClientRect();
-    if (rect.top <= 200 && rect.top >= -600) {
-      const diff = Math.abs(rect.top - 80);
-      if (diff < minDiff) {
-        minDiff = diff;
-        nearest = { id: h.id, top: Math.round(rect.top) };
-      }
-    }
-  }
-
-  return nearest;
-}
-
+/**
+ * Tracks monotonic chapter reading completion (%) and page telemetry beacons.
+ * Viewport scroll-position persistence & restoration are owned exclusively by ScrollRestorer (keyed by doc.id).
+ */
 export function useAITelemetry() {
   const pathname = usePathname();
   const maxScrollPercentRef = useRef<number>(0);
   const lastFlushedPercentRef = useRef<number>(0);
   const startTimeRef = useRef<number>(Date.now());
-  const primaryContainerRef = useRef<Element | null>(null);
   const isNavigatingRef = useRef<boolean>(true);
 
   useEffect(() => {
     startTimeRef.current = Date.now();
     maxScrollPercentRef.current = 0;
     lastFlushedPercentRef.current = 0;
-    primaryContainerRef.current = null;
     isNavigatingRef.current = true;
 
     const navSettleTimer = setTimeout(() => {
       isNavigatingRef.current = false;
-    }, 350);
+    }, 400);
 
     const checkScrollDepth = () => {
-      if (typeof window === 'undefined') return;
-      if (isNavigatingRef.current) return;
+      if (typeof window === 'undefined' || isNavigatingRef.current) return;
 
-      if (!primaryContainerRef.current) {
-        primaryContainerRef.current = findPrimaryScrollContainer();
-      }
+      const container = resolveDocsScrollContainer();
+      const dist = container.scrollHeight - container.clientHeight;
+      if (dist <= 50) return;
 
-      let maxPercent = 0;
-      let hasActiveScrollbar = false;
-
-      const winScrollTop = window.scrollY || document.documentElement.scrollTop || document.body?.scrollTop || 0;
-      const winClientHeight = window.innerHeight || document.documentElement.clientHeight || 1;
-      const winScrollHeight = Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
-
-      const winDist = winScrollHeight - winClientHeight;
-      if (winDist > 50) {
-        hasActiveScrollbar = true;
-        const p = Math.round((winScrollTop / winDist) * 100);
-        maxPercent = Math.max(maxPercent, p);
-      }
-
-      const el = primaryContainerRef.current;
-      let containerScrollTop = winScrollTop;
-      if (el) {
-        containerScrollTop = el.scrollTop;
-        const dist = el.scrollHeight - el.clientHeight;
-        if (dist > 50) {
-          hasActiveScrollbar = true;
-          const p = Math.round((el.scrollTop / dist) * 100);
-          maxPercent = Math.max(maxPercent, p);
-        }
-      }
-
-      const finalPercent = Math.min(100, Math.max(0, maxPercent));
+      const finalPercent = Math.min(100, Math.max(0, Math.round((container.scrollTop / dist) * 100)));
       maxScrollPercentRef.current = Math.max(maxScrollPercentRef.current, finalPercent);
 
       const liveScore = maxScrollPercentRef.current;
@@ -128,26 +74,8 @@ export function useAITelemetry() {
         const store = useReadingProgressStore.getState();
         const docPath = findMatchingDocPath(pathname, store.chapterScores);
         if (docPath) {
-          const parts = pathname.split('/').filter(Boolean);
-          const repoKey = parts.length >= 3 ? `${parts[1]}/${parts[2]}` : undefined;
+          const repoKey = resolveTelemetryRepoKey(pathname);
           store.setChapterScore(docPath, liveScore, repoKey);
-
-          if (containerScrollTop > 0 && repoKey) {
-            const nearestHeading = findNearestHeading();
-            const posPayload = JSON.stringify({
-              scrollTop: Math.round(containerScrollTop),
-              headingId: nearestHeading?.id || null,
-              headingTop: nearestHeading?.top || null,
-              percent: finalPercent,
-              timestamp: Date.now(),
-            });
-            const cacheKey = `reading_pos_v2_${repoKey.toLowerCase()}:${docPath}`;
-            try {
-              sessionStorage.setItem(cacheKey, posPayload);
-              localStorage.setItem(cacheKey, posPayload);
-            } catch {
-            }
-          }
         }
       }
 
@@ -162,13 +90,12 @@ export function useAITelemetry() {
           pageUrl: pathname,
           targetId: pathname,
           duration: dwellMs,
-          metadata: { scrollPercent: currentMax }
+          metadata: { scrollPercent: currentMax },
         });
       }
     };
 
     const initTimer = setTimeout(() => {
-      primaryContainerRef.current = findPrimaryScrollContainer();
       checkScrollDepth();
     }, 800);
 
@@ -176,13 +103,20 @@ export function useAITelemetry() {
       eventType: TELEMETRY_EVENTS.PAGE_VIEW,
       pageUrl: pathname,
       targetId: pathname,
-      metadata: { scrollPercent: maxScrollPercentRef.current }
+      metadata: { scrollPercent: maxScrollPercentRef.current },
     });
 
-    let scrollTimer: NodeJS.Timeout | null = null;
+    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const handleScroll = () => {
-      primaryContainerRef.current = findPrimaryScrollContainer();
+    const handleScroll = (event: Event) => {
+      const container = resolveDocsScrollContainer();
+      const target = event.target;
+      const isDocumentScroll =
+        container.el === window
+          ? target === document || target === document.documentElement || target === document.body || target === window
+          : target === container.el;
+      if (!isDocumentScroll) return;
+
       if (scrollTimer) clearTimeout(scrollTimer);
       scrollTimer = setTimeout(() => {
         checkScrollDepth();
@@ -194,30 +128,15 @@ export function useAITelemetry() {
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
-        primaryContainerRef.current = findPrimaryScrollContainer();
         checkScrollDepth();
       });
-      const targetContainer = document.querySelector('main') || document.querySelector('article') || document.body;
+      const targetContainer = getDocsContentRoot() || document.body;
       if (targetContainer) {
         resizeObserver.observe(targetContainer);
       }
     }
 
-    const images = Array.from(document.querySelectorAll('img'));
-    const imgCleanupFns: Array<() => void> = [];
-    images.forEach(img => {
-      if (!img.complete) {
-        const onLoad = () => {
-          primaryContainerRef.current = findPrimaryScrollContainer();
-          checkScrollDepth();
-        };
-        img.addEventListener('load', onLoad, { once: true });
-        imgCleanupFns.push(() => img.removeEventListener('load', onLoad));
-      }
-    });
-
-    const commitProgress = () => {
-      checkScrollDepth();
+    const flushAccumulatedProgress = () => {
       if (maxScrollPercentRef.current > lastFlushedPercentRef.current) {
         lastFlushedPercentRef.current = maxScrollPercentRef.current;
         const dwellMs = Math.min(Date.now() - startTimeRef.current, 15 * 60 * 1000);
@@ -234,22 +153,28 @@ export function useAITelemetry() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        commitProgress();
+        checkScrollDepth();
+        flushAccumulatedProgress();
         flushQueue();
       }
     };
 
+    const handleBeforeUnload = () => {
+      checkScrollDepth();
+      flushAccumulatedProgress();
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('beforeunload', commitProgress);
+    window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
-      commitProgress();
+      // Do not re-read DOM during route teardown (Next.js may already have swapped/reset scroll).
+      flushAccumulatedProgress();
       flushQueue();
       window.removeEventListener('scroll', handleScroll, { capture: true });
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('beforeunload', commitProgress);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       if (resizeObserver) resizeObserver.disconnect();
-      imgCleanupFns.forEach(fn => fn());
       if (scrollTimer) clearTimeout(scrollTimer);
       clearTimeout(initTimer);
       clearTimeout(navSettleTimer);

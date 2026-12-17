@@ -162,10 +162,11 @@ export const useReadingProgressStore = create<ReadingProgressState>()(
 
 export function shouldPurgeReadingProgressKey(key: string, repoKey?: string | null): boolean {
   if (repoKey) {
+    const prefixV3 = `reading_pos_v3_${repoKey}:`;
     const prefixA = `reading_pos_v2_${repoKey}:`;
     const prefixB = `reading_pos_${repoKey}:`;
     const prefixC = `${repoKey}:`;
-    return key.startsWith(prefixA) || key.startsWith(prefixB) || key.startsWith(prefixC);
+    return key.startsWith(prefixV3) || key.startsWith(prefixA) || key.startsWith(prefixB) || key.startsWith(prefixC);
   }
   return key.startsWith('reading_pos_') || key.startsWith('reading-progress-');
 }
