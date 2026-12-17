@@ -54,11 +54,12 @@ export function formatFocusText(focus: TutorialFocusProjection): string | undefi
 export function resolveScopeBadge(focus: TutorialFocusProjection): RepoScoreRadarScopeBadge | null {
   if (focus.scopeKind === 'web_doc') return null;
   if (focus.scopeKind === 'thematic') {
+    // Only show a scope pill when a concrete subdirectory path was scoped; bare "专题定制" is redundant
+    // with the style spectrum and custom-angle section directly below.
+    if (!focus.scopePath) return null;
     return {
       key: 'scope',
-      label: focus.scopePath
-        ? m.tutorial_scope_thematic_path({ path: focus.scopePath })
-        : m.tutorial_scope_thematic(),
+      label: m.tutorial_scope_thematic_path({ path: focus.scopePath }),
       highlight: true,
     };
   }
@@ -76,8 +77,8 @@ export function resolveScopeBadge(focus: TutorialFocusProjection): RepoScoreRada
 }
 
 export function buildScopeBadges(focus: TutorialFocusProjection): RepoScoreRadarScopeBadge[] {
+  if (focus.scopeKind === 'web_doc') return [];
   const scopeBadge = resolveScopeBadge(focus);
-  if (!scopeBadge) return [];
 
   let perspectiveBadge: RepoScoreRadarScopeBadge;
   if (focus.presetKey === 'analogy') {
@@ -94,7 +95,7 @@ export function buildScopeBadges(focus: TutorialFocusProjection): RepoScoreRadar
     perspectiveBadge = { key: 'perspective', label: m.tutorial_perspective_standard() };
   }
 
-  return [scopeBadge, perspectiveBadge];
+  return scopeBadge ? [scopeBadge, perspectiveBadge] : [perspectiveBadge];
 }
 
 export function mergeRawEditionsWithBase(

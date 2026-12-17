@@ -10,7 +10,6 @@ import {
   GitBranch,
   RotateCw,
   ArrowUpCircle,
-  CheckCircle2,
   Layers,
   Check,
   Plus,
@@ -19,12 +18,11 @@ import {
   Zap,
   Sparkles,
   X,
-  Eye,
   Star,
   ChevronDown,
 } from 'lucide-react';
 import type { EditionChip } from '@/lib/home-data';
-import { formatCompactNumber, formatCompactTokens, formatProgressPercent } from '@/lib/format';
+import { formatCompactNumber, formatProgressPercent } from '@/lib/format';
 import { isNativeWebDocMirror } from '@/lib/repository-origin';
 import { GithubIcon } from '@/components/repo/RepoGithubOriginPopover';
 import { RelayAvatarStack } from '@/components/update/RelayAvatarStack';
@@ -37,6 +35,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { resolveEditionChipDisplayLabel } from '@/lib/edition';
+import { splitChapterHeading } from '@/lib/chapter-title';
 import { editionVisual } from '@/components/repo/EditionChips';
 import { RepoScoreRadarPanel } from '@/components/repo/RepoScoreRadar';
 import { AutoSyncSwitch } from '@/components/publish/AutoSyncSwitch';
@@ -121,7 +120,6 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
     effectiveChapterCount,
     effectiveProgress,
     effectiveModels,
-    effectiveTokens,
     effectiveDocUrl,
     effectiveEditionLabel,
     isSelectedFullyTranscribed,
@@ -160,33 +158,61 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
         finalFocus={(closeType) => closeType === 'keyboard'}
         className="max-w-2xl sm:max-w-3xl lg:max-w-4xl w-full bg-theme-surface border border-theme-border rounded-2xl sm:rounded-3xl shadow-2xl p-0 overflow-hidden font-sans"
       >
-        <DialogHeader className="shrink-0 px-5 py-3 sm:px-6 sm:py-3.5 border-b border-theme-border/60 bg-theme-bg/40 relative pr-14">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <div className="flex items-center gap-2 min-w-0">
+        <DialogHeader className="shrink-0 px-5 py-3.5 sm:px-6 sm:py-4 border-b border-theme-border/60 bg-theme-bg/40 relative pr-14">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <a
+                href={originUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 min-w-0 group/origin hover:text-theme-primary transition-colors cursor-pointer"
+                title={isWebDoc ? m.github_origin_open_original_site() : m.github_origin_open_github_repo()}
+              >
                 {isWebDoc ? (
                   <Globe className="w-5 h-5 text-sky-500 shrink-0" />
                 ) : (
                   <GithubIcon className="w-5 h-5 text-theme-primary shrink-0" />
                 )}
-                <DialogTitle className="text-lg sm:text-xl font-bold font-heading text-theme-foreground truncate">
+                <DialogTitle className="text-lg sm:text-xl font-bold font-heading text-theme-foreground group-hover/origin:text-theme-primary transition-colors truncate">
                   {isWebDoc ? (
                     cleanTitle
                   ) : (
                     <span className="font-mono">{repo.owner}/<strong className="font-bold">{repo.repo}</strong></span>
                   )}
                 </DialogTitle>
+                <ExternalLink className="w-3.5 h-3.5 text-theme-muted/60 group-hover/origin:text-theme-primary group-hover/origin:translate-x-0.5 transition-all shrink-0" />
+              </a>
+
+              <div className="inline-flex items-center gap-2 text-xs font-mono text-theme-muted shrink-0">
+                {!isWebDoc && typeof rawStars === 'number' && rawStars > 0 && (
+                  <span className="inline-flex items-center gap-1" title="GitHub Stars">
+                    <Star className="w-3 h-3 text-theme-muted/70 shrink-0" />
+                    <span>{formatCompactNumber(rawStars)}</span>
+                  </span>
+                )}
+                {isWebDoc && (repo.mcpCallCount || 0) > 0 && (
+                  <span className="inline-flex items-center gap-1" title={m.tutorial_detail_mcp_calls()}>
+                    <Zap className="w-3 h-3 text-sky-500 shrink-0" />
+                    <span>{formatCompactNumber(repo.mcpCallCount || 0)} MCP</span>
+                  </span>
+                )}
+                <span
+                  className="inline-flex items-center gap-1 text-theme-muted/85"
+                  title={repoCommitSha ? `${repoBranch} @${repoCommitSha.slice(0, 7)}` : repoBranch}
+                >
+                  {isWebDoc ? (
+                    <Globe className="w-3 h-3 text-sky-500/80 shrink-0" />
+                  ) : (
+                    <GitBranch className="w-3 h-3 text-theme-muted/70 shrink-0" />
+                  )}
+                  <span>{isWebDoc ? m.web_doc_snapshot() : repoBranch}</span>
+                </span>
               </div>
 
-              {repoHasUpdate ? (
+              {repoHasUpdate && (
                 <span className="inline-flex items-center gap-1 h-5 px-2 rounded-md bg-amber-500/10 text-amber-500 border border-amber-500/20 text-micro leading-none font-sans font-medium shrink-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
                   {m.dashboard_upstream_has_update()}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 h-5 px-2 rounded-md bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 text-micro leading-none font-sans font-medium shrink-0">
-                  <CheckCircle2 className="w-3 h-3" />
-                  {m.toast_already_latest()}
                 </span>
               )}
 
@@ -195,11 +221,11 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                   type="button"
                   disabled={isCheckingRepo}
                   onClick={() => onCheckUpdate(repo)}
-                  className="inline-flex items-center gap-1 h-5 px-2 rounded-md bg-theme-surface border border-theme-border/80 hover:border-theme-foreground/50 text-micro leading-none font-sans font-medium text-theme-foreground hover:bg-theme-border/20 transition-all cursor-pointer disabled:opacity-50 shadow-2xs active:scale-[0.98] shrink-0"
-                  title={m.tutorial_check_upstream_title()}
+                  className="inline-flex items-center justify-center h-6 w-6 rounded-md text-theme-muted hover:text-theme-foreground hover:bg-theme-surface border border-transparent hover:border-theme-border/70 transition-all cursor-pointer disabled:opacity-50 shrink-0"
+                  title={isCheckingRepo ? m.dashboard_checking() : m.tutorial_check_upstream_title()}
+                  aria-label={isCheckingRepo ? m.dashboard_checking() : m.update_check()}
                 >
-                  <RotateCw className={cn('w-3 h-3', isCheckingRepo && 'animate-spin text-theme-primary')} />
-                  <span>{isCheckingRepo ? m.dashboard_checking() : m.update_check()}</span>
+                  <RotateCw className={cn('w-3.5 h-3.5', isCheckingRepo && 'animate-spin text-theme-primary')} />
                 </button>
               )}
 
@@ -231,55 +257,7 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                   }}
                 />
               )}
-            </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <a
-                href={originUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sky-600 dark:text-sky-400 hover:text-sky-500 dark:hover:text-sky-300 font-mono text-xs inline-flex items-center gap-1 transition-colors cursor-pointer group/link hover:underline decoration-sky-400/50 truncate max-w-full"
-                title={isWebDoc ? m.github_origin_open_original_site() : m.github_origin_open_github_repo()}
-              >
-                <span className="truncate">{originUrl}</span>
-                <ExternalLink className="w-3 h-3 group-hover/link:translate-x-0.5 transition-transform shrink-0" />
-              </a>
-
-              <div className="inline-flex items-center gap-1 h-5 px-2 rounded-md bg-theme-surface border border-theme-border/80 text-micro leading-none text-theme-foreground/90 font-mono shadow-2xs shrink-0">
-                {isWebDoc ? (
-                  <Globe className="w-3 h-3 text-sky-500 shrink-0" />
-                ) : (
-                  <GitBranch className="w-3 h-3 text-theme-primary/80 shrink-0" />
-                )}
-                <span className="font-semibold">
-                  {isWebDoc ? m.web_doc_snapshot() : repoBranch}
-                </span>
-                {repoCommitSha && (
-                  <span className="text-theme-muted font-normal">@{repoCommitSha.slice(0, 7)}</span>
-                )}
-              </div>
-
-              {showCategoryTag && (
-                <span className="inline-flex items-center h-5 px-2 rounded-md bg-theme-bg border border-theme-border/80 text-micro leading-none text-theme-muted font-mono shrink-0">
-                  {categoryLabel}
-                </span>
-              )}
-              {repo.tags && repo.tags.length > 0 && (
-                repo.tags.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() => {
-                      onSearchTag?.(tag);
-                      onOpenChange(false);
-                    }}
-                    className="inline-flex items-center h-5 px-2 rounded-md bg-theme-surface border border-theme-border/80 text-micro leading-none font-mono text-theme-muted hover:text-theme-primary hover:border-theme-primary/40 hover:bg-theme-primary/5 transition-colors cursor-pointer shrink-0"
-                    title={m.tutorial_search_tag_title({ tag })}
-                  >
-                    #{tag}
-                  </button>
-                ))
-              )}
               {effectiveRelay && effectiveRelay.done < effectiveRelay.total && (
                 <span
                   className="inline-flex items-center gap-1 h-5 px-2 rounded-md bg-theme-surface border border-theme-border/80 text-micro leading-none font-mono text-theme-foreground shrink-0 shadow-2xs"
@@ -296,13 +274,54 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                 </span>
               )}
             </div>
+
             {localizedDescription && (
               <p
-                className="text-xs text-theme-muted leading-relaxed font-sans line-clamp-2 pt-0.5"
+                className="text-xs text-theme-muted leading-relaxed font-sans line-clamp-2"
                 title={localizedDescription}
               >
                 {localizedDescription}
               </p>
+            )}
+
+            {(showCategoryTag || (repo.tags && repo.tags.length > 0) || (repo.savedCount || 0) > 0) && (
+              <div className="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-micro font-mono text-theme-muted/80">
+                {showCategoryTag && (
+                  <span className="text-theme-foreground/75 font-sans font-medium shrink-0">
+                    {categoryLabel}
+                  </span>
+                )}
+                {repo.tags && repo.tags.length > 0 && (
+                  <>
+                    {showCategoryTag && <span className="text-theme-border select-none">·</span>}
+                    {repo.tags.slice(0, 4).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          onSearchTag?.(tag);
+                          onOpenChange(false);
+                        }}
+                        className="hover:text-theme-primary transition-colors cursor-pointer shrink-0"
+                        title={m.tutorial_search_tag_title({ tag })}
+                      >
+                        #{tag}
+                      </button>
+                    ))}
+                  </>
+                )}
+                {(repo.savedCount || 0) > 0 && (
+                  <>
+                    {(showCategoryTag || (repo.tags && repo.tags.length > 0)) && (
+                      <span className="text-theme-border select-none">·</span>
+                    )}
+                    <span className="inline-flex items-center gap-1 shrink-0" title={m.tutorial_detail_shelf_add()}>
+                      <Users className="w-3 h-3 text-theme-muted/70 shrink-0" />
+                      <span>{m.tutorial_studying_count({ count: formatCompactNumber(repo.savedCount || 0) })}</span>
+                    </span>
+                  </>
+                )}
+              </div>
             )}
           </div>
         </DialogHeader>
@@ -389,9 +408,29 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                 </div>
               )}
 
-              <p className="text-xs text-theme-muted leading-relaxed font-sans">
-                {m.tutorial_transcribing_waiting_desc()}
-              </p>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <p className="text-xs text-theme-muted leading-relaxed font-sans">
+                  {m.tutorial_transcribing_waiting_desc()}
+                </p>
+                {activeFocus.cleanChapters.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOutlinePreview((prev) => !prev)}
+                    aria-expanded={showOutlinePreview}
+                    title={m.tutorial_outline_preview_toggle()}
+                    className="inline-flex items-center gap-1 text-xs font-mono text-theme-muted hover:text-theme-primary transition-colors cursor-pointer shrink-0"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>{m.tutorial_outline_preview_title()}</span>
+                    <ChevronDown
+                      className={cn(
+                        'w-3 h-3 transition-transform',
+                        showOutlinePreview && 'rotate-180'
+                      )}
+                    />
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <RepoScoreRadarPanel
@@ -412,136 +451,6 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
               reviewHistory={activeReviewHistory}
             />
           )}
-
-          <div className="px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-theme-bg/60 border border-theme-border/50 flex items-center justify-between gap-2 overflow-x-auto custom-scrollbar text-xs font-mono">
-            <div className="flex items-center gap-2.5 sm:gap-3.5 flex-nowrap shrink-0">
-              {!isSelectedFullyTranscribed && activeFocus.cleanChapters.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowOutlinePreview((prev) => !prev)}
-                  aria-expanded={showOutlinePreview}
-                  title={m.tutorial_outline_preview_toggle()}
-                  className="flex items-center gap-1 text-theme-foreground hover:text-theme-primary transition-colors rounded px-1 py-0.5 -mx-1 hover:bg-theme-surface cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 text-theme-muted shrink-0" />
-                  <span className="font-bold">
-                    {typeof effectiveChapterCount === 'number'
-                      ? m.github_origin_docs_count({ count: effectiveChapterCount })
-                      : effectiveChapterCount}
-                  </span>
-                  <ChevronDown
-                    className={cn(
-                      'w-3 h-3 text-theme-muted transition-transform',
-                      showOutlinePreview && 'rotate-180'
-                    )}
-                  />
-                </button>
-              ) : (
-                <div className="flex items-center gap-1 text-theme-foreground" title={m.github_origin_docs_label()}>
-                  <FileText className="w-3.5 h-3.5 text-theme-muted shrink-0" />
-                  <span className="font-bold">
-                    {typeof effectiveChapterCount === 'number'
-                      ? m.github_origin_docs_count({ count: effectiveChapterCount })
-                      : effectiveChapterCount}
-                  </span>
-                </div>
-              )}
-
-              {!isNativeMirror && (
-                <>
-                  <span className="text-theme-border/60 select-none">·</span>
-
-                  <div className="flex items-center gap-1 text-theme-foreground" title={m.nav_reading_progress()}>
-                    <BookOpen className="w-3.5 h-3.5 text-theme-muted shrink-0" />
-                    <span className="font-bold">{effectiveProgress > 0 ? m.tutorial_reading_progress({ progress: effectiveProgress }) : m.tutorial_unread()}</span>
-                  </div>
-                </>
-              )}
-
-              <span className="text-theme-border/60 select-none">·</span>
-
-              <div className="flex items-center gap-1 text-theme-foreground" title={m.tutorial_detail_views()}>
-                <Eye className="w-3.5 h-3.5 text-theme-muted shrink-0" />
-                <span className="font-bold">{m.tutorial_views_count({ count: formatCompactNumber(repo.views || 0) })}</span>
-              </div>
-
-              <span className="text-theme-border/60 select-none">·</span>
-
-              {!isWebDoc ? (
-                <div className="flex items-center gap-1 text-theme-foreground" title="GitHub Stars">
-                  <Star className="w-3.5 h-3.5 text-theme-muted/70 shrink-0" />
-                  <span className="font-bold">
-                    {typeof rawStars === 'number' ? formatCompactNumber(rawStars) : '0'}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex items-center gap-1 text-theme-foreground" title={m.tutorial_detail_mcp_calls()}>
-                  <Zap className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                  <span className="font-bold">
-                    {formatCompactNumber(repo.mcpCallCount || 0)} MCP
-                  </span>
-                </div>
-              )}
-
-              <span className="text-theme-border/60 select-none">·</span>
-
-              <button
-                type="button"
-                onClick={() => onToggleFavorite?.(repo)}
-                disabled={!onToggleFavorite}
-                title={
-                  repo.isFavorited ? m.dashboard_unfavorite_action() : m.dashboard_favorite_action()
-                }
-                className={`group/fav flex items-center gap-1 transition-colors rounded px-1 py-0.5 -mx-1 ${
-                  onToggleFavorite
-                    ? 'cursor-pointer hover:bg-theme-surface text-theme-foreground'
-                    : 'cursor-default text-theme-foreground'
-                }`}
-              >
-                <Star
-                  className={`w-3.5 h-3.5 shrink-0 transition-colors ${
-                    repo.isFavorited
-                      ? 'text-amber-500 fill-amber-500/20'
-                      : 'text-theme-muted/60 group-hover/fav:text-amber-500/80'
-                  }`}
-                />
-                <span className="font-bold">
-                  {formatCompactNumber(repo.favoriteCount || 0)}
-                </span>
-              </button>
-
-              <span className="text-theme-border/60 select-none">·</span>
-
-              <div className="flex items-center gap-1 text-theme-foreground" title={m.tutorial_detail_shelf_add()}>
-                <Users className="w-3.5 h-3.5 text-theme-muted shrink-0" />
-                <span className="font-bold">
-                  {m.tutorial_studying_count({ count: formatCompactNumber(repo.savedCount || 0) })}
-                </span>
-                {fee > 0 ? (
-                  <span className="inline-flex items-center h-5 px-1.5 rounded text-micro leading-none font-mono text-theme-muted bg-theme-surface border border-theme-border/60 shrink-0">
-                    {m.shelf_fee_card_badge({ count: fee })}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center h-5 px-1.5 rounded text-micro leading-none font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 shrink-0">
-                    {m.shelf_fee_free_badge()}
-                  </span>
-                )}
-              </div>
-
-              {Boolean(effectiveTokens && effectiveTokens > 0) && (
-                <>
-                  <span className="text-theme-border/60 select-none">·</span>
-                  <div className="flex items-center gap-1 text-theme-muted" title={m.tutorial_transcription_tokens_label()}>
-                    <Zap className="w-3 h-3 text-theme-primary shrink-0" />
-                    <span className="font-bold text-theme-foreground">
-                      {formatCompactTokens(effectiveTokens)}
-                    </span>
-                    <span>Token</span>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
 
           {!isSelectedFullyTranscribed && showOutlinePreview && activeFocus.cleanChapters.length > 0 && (
             <div className="p-3 rounded-xl bg-theme-bg/60 border border-theme-border/50 space-y-2 animate-in fade-in duration-150">
@@ -681,6 +590,7 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                   const chipFee = chip.shelfFeeEstimate ?? 0;
 
                   const displayLabel = resolveEditionChipDisplayLabel(chip);
+                  const { mainTitle: editionMainTitle, subtitle: editionSubtitle } = splitChapterHeading(displayLabel);
 
                   const chipMetaParts: string[] = [];
                   if (Array.isArray(chip.transcriptionModels) && chip.transcriptionModels.length > 0) {
@@ -707,21 +617,25 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                           : 'border-theme-border/60 bg-theme-bg/60 hover:bg-theme-surface/70 hover:border-theme-primary/30'
                       )}
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <span className={cn('p-1 rounded-md shrink-0 border', toneClass)}>
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <span className={cn('p-1 rounded-md shrink-0 border mt-0.5', toneClass)}>
                               <Icon className="w-3.5 h-3.5" />
                             </span>
-                            <span
-                              className="font-sans font-semibold text-xs sm:text-sm text-theme-foreground truncate"
-                              title={displayLabel}
-                            >
-                              {displayLabel}
-                            </span>
+                            <div className="flex flex-col min-w-0 flex-1" title={displayLabel}>
+                              <span className="font-sans font-semibold text-xs sm:text-sm leading-snug text-theme-foreground line-clamp-2 break-words">
+                                {editionMainTitle}
+                              </span>
+                              {editionSubtitle && (
+                                <span className="mt-0.5 font-sans font-normal text-xs leading-snug text-theme-muted line-clamp-2 break-words">
+                                  {editionSubtitle}
+                                </span>
+                              )}
+                            </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
                             {chip.isSaved && (
                               <span className="inline-flex items-center gap-0.5 text-micro font-sans font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
                                 <Check className="w-3 h-3 stroke-[2.5]" />
@@ -739,7 +653,7 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
 
                         {chipMetaParts.length > 0 && (
                           <p
-                            className="pl-7 text-micro font-mono text-theme-muted/80 truncate"
+                            className="pl-8 text-micro font-mono text-theme-muted/80 truncate"
                             title={chipMetaParts.join(' · ')}
                           >
                             {chipMetaParts.join(' · ')}
