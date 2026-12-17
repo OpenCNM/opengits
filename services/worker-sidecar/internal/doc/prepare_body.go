@@ -387,6 +387,7 @@ func PrepareDocumentBody(ctx context.Context, cfg Config, patterns Patterns, sto
 	res.Doc.Repository.Owner = doc.RepoOwner
 	res.Doc.Repository.Repo = doc.RepoName
 	res.Doc.Repository.Branch = doc.Branch
+	res.Doc.Repository.Edition = doc.Edition
 	res.Doc.Repository.GitSha = doc.GitSha
 	res.Chunker.ParentTitle = extractParentTitleFromNavTree(doc.NavTree, doc.Path)
 	res.Chunker.MaxTokens = cfg.ChunkerMaxTokens

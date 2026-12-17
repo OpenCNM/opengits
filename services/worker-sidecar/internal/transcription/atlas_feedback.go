@@ -2,6 +2,7 @@ package transcription
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"path"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/opengits/worker-sidecar/internal/armor"
 	"github.com/opengits/worker-sidecar/internal/atlas"
 	"github.com/opengits/worker-sidecar/internal/chapter"
 	"github.com/opengits/worker-sidecar/internal/cluster"
@@ -26,21 +28,24 @@ type chapterDirSlice struct {
 	summary      string
 	files        []string
 	capabilities []string
+	synthesized  bool
 }
 
-// BuildAtlasNodesFromEdition projects an edition's settled chapters and LLM-authored ModuleSnapshots
+// BuildAtlasNodesFromEdition projects an edition's settled chapters and LLM-authored insights/ModuleSnapshots
 // into objective L2_VERIFIED RepoAtlasNode updates with zero extra LLM calls and zero template fabrication.
 //
 // Invariants:
-//   - Responsibility text comes strictly from LLM-authored ModuleSnapshot.Summary (fallback ThesisRole).
+//   - Responsibility text prefers perspective-stripped book_final_audit atlasInsights (marking Synthesized=true
+//     for single-pass convergence), falling back to LLM-authored ModuleSnapshot.Summary / ThesisRole.
 //   - Multi-chapter flat directories (e.g. redis/src) emit only SubGroups and leave directory-level
 //     Responsibility empty so existing L1/L3 directory overviews are never overwritten by fabricated templates.
-//   - Capabilities contain only backticked real code identifiers (never raw filename stems).
+//   - Capabilities prioritize AST-resolved code-fence symbols before falling back to backtick code identifiers.
 func BuildAtlasNodesFromEdition(
 	owner, repo, gitSha, edition string,
 	docs []BookAuditDoc,
 	snapshotsByPath map[string]*cluster.ModuleSnapshot,
 	dirHashes map[string]string,
+	insightsByPath map[string]atlasChapterInsight,
 ) []atlas.Node {
 	normOwner, normRepo := atlas.NormalizeOwnerRepo(owner, repo)
 	if normOwner == "" || normRepo == "" || atlas.IsWebDocOwner(normOwner) || len(docs) == 0 {
@@ -58,15 +63,28 @@ func BuildAtlasNodesFromEdition(
 		if snap == nil || len(snap.Files) == 0 {
 			continue
 		}
-		summary := strings.TrimSpace(snap.Summary)
-		if summary == "" {
-			summary = strings.TrimSpace(snap.ThesisRole)
+		insight, hasInsight := insightsByPath[doc.Path]
+		summary := ""
+		label := ""
+		synthesized := false
+		if hasInsight && strings.TrimSpace(insight.Responsibility) != "" {
+			summary = strings.TrimSpace(insight.Responsibility)
+			label = atlas.TruncateRunes(strings.TrimSpace(insight.Label), contracts.AtlasMaxSubGroupLabelRunes)
+			synthesized = true
 		}
-		label := cleanChapterLabelForAtlas(doc.Title)
+		if summary == "" {
+			summary = strings.TrimSpace(snap.Summary)
+			if summary == "" {
+				summary = strings.TrimSpace(snap.ThesisRole)
+			}
+		}
+		if label == "" {
+			label = cleanChapterLabelForAtlas(doc.Title)
+		}
 		if label == "" && summary == "" {
 			continue
 		}
-		caps := extractBacktickCapabilities(doc.Title, summary, doc.Content)
+		caps := extractGroundedCapabilities(doc.Title, summary, doc.Content)
 
 		dirFiles := make(map[string][]string)
 		for _, raw := range snap.Files {
@@ -88,6 +106,7 @@ func BuildAtlasNodesFromEdition(
 				summary:      atlas.TruncateRunes(collapseWhitespace(summary), contracts.AtlasMaxResponsibilityRunes),
 				files:        files,
 				capabilities: caps,
+				synthesized:  synthesized,
 			})
 		}
 	}
@@ -123,6 +142,8 @@ func BuildAtlasNodesFromEdition(
 					Responsibility: sl.summary,
 					Files:          sl.files,
 					Confidence:     atlas.ConfidenceVerified,
+					Editions:       []string{edTag},
+					Synthesized:    sl.synthesized,
 				})
 			}
 		}
@@ -158,6 +179,7 @@ func convergeRepoAtlasFromEdition(
 	deps BodyDeps,
 	store BookAuditStore,
 	prep *PrepareResult,
+	insightsByPath map[string]atlasChapterInsight,
 ) {
 	if deps.AtlasStore == nil || prep == nil {
 		return
@@ -195,14 +217,14 @@ func convergeRepoAtlasFromEdition(
 	}
 	dirHashes := loadCachedDirStructHashes(cfg, owner, repo, sha)
 
-	edition := ""
-	if prep.Doc.RepoProfile != nil {
+	edition := strings.TrimSpace(prep.Doc.Repository.Edition)
+	if edition == "" && prep.Doc.RepoProfile != nil {
 		if ed, ok := prep.Doc.RepoProfile["edition"].(string); ok {
-			edition = ed
+			edition = strings.TrimSpace(ed)
 		}
 	}
 
-	updates := BuildAtlasNodesFromEdition(owner, repo, sha, edition, docs, snapshotsByPath, dirHashes)
+	updates := BuildAtlasNodesFromEdition(owner, repo, sha, edition, docs, snapshotsByPath, dirHashes, insightsByPath)
 	if len(updates) == 0 {
 		return
 	}
@@ -273,12 +295,108 @@ func stripChineseNumeralChapterPrefix(s string) string {
 	return after
 }
 
-func extractBacktickCapabilities(title, summary, content string) []string {
+func filterAuditProdFiles(rawFiles []string, pat *ingest.Patterns) []string {
+	if len(rawFiles) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(rawFiles))
+	out := make([]string, 0, len(rawFiles))
+	for _, raw := range rawFiles {
+		f := atlas.NormalizeFilePath(raw)
+		if f == "" || cognitive.IsTestFilePath(f) {
+			continue
+		}
+		if pat != nil && (pat.IsNonContentFile(f) || pat.IsDocFile(f) || pat.IsConfigFile(f)) {
+			continue
+		}
+		if _, dup := seen[f]; dup {
+			continue
+		}
+		seen[f] = struct{}{}
+		out = append(out, f)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// buildExistingAtlasContextForAudit loads overlapping non-L3 persisted subgroups (1 indexed query)
+// so book_final_audit can converge multi-edition facts in a single pass with zero extra LLM calls.
+func buildExistingAtlasContextForAudit(
+	ctx context.Context,
+	deps BodyDeps,
+	prep *PrepareResult,
+	filesByPath map[string][]string,
+) string {
+	if deps.AtlasStore == nil || prep == nil || len(filesByPath) == 0 {
+		return ""
+	}
+	owner := strings.TrimSpace(prep.Doc.Repository.Owner)
+	repo := strings.TrimSpace(prep.Doc.Repository.Repo)
+	if owner == "" || repo == "" || atlas.IsWebDocOwner(owner) {
+		return ""
+	}
+
+	bookFiles := make(map[string]struct{})
+	for _, files := range filesByPath {
+		for _, raw := range files {
+			if f := atlas.NormalizeFilePath(raw); f != "" {
+				bookFiles[f] = struct{}{}
+			}
+		}
+	}
+	if len(bookFiles) == 0 {
+		return ""
+	}
+
+	loadCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	existing, err := deps.AtlasStore.ListNodes(loadCtx, owner, repo)
+	if err != nil || len(existing) == 0 {
+		return ""
+	}
+
+	var lines []string
+	const maxContextLines = 12
+	for _, node := range existing {
+		dirLabel := node.DirPath
+		if dirLabel == "" {
+			dirLabel = "."
+		}
+		for _, sg := range node.SubGroups {
+			if sg.Confidence >= atlas.ConfidenceCurated || len(sg.Files) == 0 {
+				continue
+			}
+			overlaps := false
+			for _, f := range sg.Files {
+				if _, ok := bookFiles[atlas.NormalizeFilePath(f)]; ok {
+					overlaps = true
+					break
+				}
+			}
+			if !overlaps {
+				continue
+			}
+			sample := sg.Files
+			if len(sample) > 5 {
+				sample = sample[:5]
+			}
+			lines = append(lines, fmt.Sprintf("- %s [%s]: %s (%s)", dirLabel, sg.Label, sg.Responsibility, strings.Join(sample, ", ")))
+			if len(lines) >= maxContextLines {
+				return strings.Join(lines, "\n")
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// extractGroundedCapabilities prioritizes AST-verified code-fence anchor symbols (// path#symbol)
+// before falling back to backticked code identifiers in headings/titles.
+func extractGroundedCapabilities(title, summary, content string) []string {
 	seen := make(map[string]struct{})
 	out := make([]string, 0, contracts.AtlasMaxCapabilities)
 	add := func(tok string) {
 		t := strings.TrimSpace(tok)
-		if t == "" || len(out) >= contracts.AtlasMaxCapabilities {
+		if t == "" || len(out) >= contracts.AtlasMaxCapabilities || !isSimpleCodeIdent(t) {
 			return
 		}
 		k := strings.ToLower(t)
@@ -287,6 +405,19 @@ func extractBacktickCapabilities(title, summary, content string) []string {
 		}
 		seen[k] = struct{}{}
 		out = append(out, t)
+	}
+
+	for _, b := range armor.EnumerateFencedBlocks(content) {
+		if b.Lang == "mermaid" || !armor.IsResolvedFenceHeader(b.FirstLine) {
+			continue
+		}
+		if m := resolvedFenceSymbolRe.FindStringSubmatch(strings.TrimSpace(b.FirstLine)); len(m) >= 3 && m[2] != "" {
+			sym := m[2]
+			if dot := strings.LastIndex(sym, "."); dot >= 0 && dot+1 < len(sym) {
+				sym = sym[dot+1:]
+			}
+			add(sym)
+		}
 	}
 
 	for _, src := range []string{title, summary} {

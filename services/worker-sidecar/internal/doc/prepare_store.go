@@ -64,6 +64,7 @@ func (s *PgxStore) LoadDocumentForPrepare(ctx context.Context, docId string) (*P
 	d.RepoOwner = row.Owner
 	d.RepoName = row.Repo
 	d.Branch = row.Branch
+	d.Edition = row.Edition
 	if row.GitSha.Valid {
 		s := row.GitSha.String
 		d.GitSha = &s

@@ -378,7 +378,7 @@ func (q *Queries) LoadActiveUserModelId(ctx context.Context, userid string) (str
 const loadDocumentForPrepare = `-- name: LoadDocumentForPrepare :one
 SELECT d.id, d."repositoryId", d.path, COALESCE(d.title, '')::text as title, d.status,
        COALESCE(d.content, dc.content, '')::text as content, d."ownerUserId",
-       r.owner, r.repo, r.branch, r."gitSha",
+       r.owner, r.repo, r.branch, r.edition, r."gitSha",
        COALESCE(r."repoProfile"::text, '{}')::text as profile, COALESCE(r."navTree"::text, 'null')::text as nav_tree
 FROM "Document" d
 JOIN "Repository" r ON r.id = d."repositoryId"
@@ -397,6 +397,7 @@ type LoadDocumentForPrepareRow struct {
 	Owner        string         `db:"owner" json:"owner"`
 	Repo         string         `db:"repo" json:"repo"`
 	Branch       string         `db:"branch" json:"branch"`
+	Edition      string         `db:"edition" json:"edition"`
 	GitSha       pgtype.Text    `db:"gitSha" json:"gitSha"`
 	Profile      string         `db:"profile" json:"profile"`
 	NavTree      string         `db:"nav_tree" json:"nav_tree"`
@@ -416,6 +417,7 @@ func (q *Queries) LoadDocumentForPrepare(ctx context.Context, id string) (LoadDo
 		&i.Owner,
 		&i.Repo,
 		&i.Branch,
+		&i.Edition,
 		&i.GitSha,
 		&i.Profile,
 		&i.NavTree,

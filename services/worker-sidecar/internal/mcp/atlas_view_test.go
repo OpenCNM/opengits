@@ -108,10 +108,16 @@ func TestFormatRepoAtlasSection_ConfidenceHonestyAndStaleTag(t *testing.T) {
 			{
 				DirPath: "zzz", Responsibility: "核心引擎", Confidence: atlas.ConfidenceVerified,
 				DirStructHash: "h2", VerifiedSha: "sha1",
-				SubGroups: []atlas.SubGroup{{Key: "ae", Label: "事件循环", Responsibility: "多路复用", Files: []string{"zzz/ae.c"}}},
+				SourceEditions: []string{"ed_1", "ed_2"},
+				SubGroups: []atlas.SubGroup{{
+					Key: "ae", Label: "事件循环", Responsibility: "多路复用",
+					Files: []string{"zzz/ae.c"}, Editions: []string{"ed_1", "ed_2"},
+				}},
 			},
 		}, "", "sha1")
 		assert.Contains(t, out, "Includes Cross-Edition Verified")
+		assert.Contains(t, out, "`zzz` (L2, 2 editions)")
+		assert.Contains(t, out, "Group [事件循环] [2 editions]")
 		assert.Less(t, indexOf(out, "`zzz`"), indexOf(out, "`aaa`"))
 	})
 }

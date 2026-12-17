@@ -590,6 +590,12 @@ func (h *Handler) HandleTreeOutline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Snapshot canonical full-tree directory hashes BEFORE prefix scoping or auto-pruning excluded dirs
+	// so surviving real directories keep their immutable full-repo fingerprints for L1 atlas seeding & 0-LLM hits.
+	if m != nil && m.Tree != nil && len(m.DirStructHashes) == 0 {
+		m.DirStructHashes = CollectDirStructHashes(m.Tree)
+	}
+
 	m = scopeMapToPrefix(m, req.Prefix)
 	if strings.TrimSpace(req.Prefix) != "" && m != nil {
 		m.IsScopedOrPruned = true

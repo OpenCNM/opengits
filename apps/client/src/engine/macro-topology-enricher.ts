@@ -33,6 +33,14 @@ export interface MacroTopologyEnrichDeps {
   upsertAtlas?: (owner: string, repo: string, inputs: ScoutAtlasNodeInput[]) => Promise<void>;
 }
 
+export interface AtlasSeedProjectionResult {
+  topology: MacroTopology;
+  seedPromise: Promise<void> | null;
+}
+
+// Singleflight registry keyed by (owner/repo@sha) so repeated outline retries never stack duplicate L1 LLM calls.
+const inFlightAtlasSeeds = new Map<string, Promise<void>>();
+
 function attachSubtitles(
   topo: MacroTopology,
   subtitleByNodeId: Map<string, string>,
@@ -44,78 +52,103 @@ function attachSubtitles(
   });
 }
 
-export async function enrichMacroTopologyWithLlm(
-  topo: MacroTopology,
+async function loadAtlasCardMap(
+  owner: string,
   repoName: string,
-  userId?: string | null,
-  targetLanguage: string = 'zh-CN',
-  options?: MacroTopologyEnrichOptions,
-  deps?: MacroTopologyEnrichDeps,
-): Promise<MacroTopology> {
-  if (!topo || !Array.isArray(topo.nodes) || topo.nodes.length === 0) {
-    return topo;
-  }
-
-  const loadAtlasFn = deps?.loadAtlas ?? loadRepoAtlasNodes;
-  const generateFn = deps?.generate ?? runLlmGatewayGenerate;
-  const upsertAtlasFn = deps?.upsertAtlas ?? upsertScoutAtlasNodes;
-
-  const owner = options?.owner?.trim() ?? '';
-  const verifiedSha = options?.verifiedSha?.trim() ?? '';
-
-  // 1. Fast read path: load persisted directory cards in 1 indexed query (<2ms).
+  loadAtlasFn: (owner: string, repo: string) => Promise<RepoAtlasNodeRecord[]>,
+): Promise<Map<string, RepoAtlasNodeRecord>> {
   const cachedByPath = new Map<string, RepoAtlasNodeRecord>();
-  if (owner) {
-    try {
-      const existing = await loadAtlasFn(owner, repoName);
-      for (const row of existing) {
-        cachedByPath.set(normalizeAtlasDirPath(row.dirPath), row);
-      }
-    } catch (err) {
-      console.warn('[MacroTopologyEnricher] atlas read degraded, continuing without cache:', err);
+  if (!owner) return cachedByPath;
+  try {
+    const existing = await loadAtlasFn(owner, repoName);
+    for (const row of existing) {
+      cachedByPath.set(normalizeAtlasDirPath(row.dirPath), row);
     }
+  } catch (err) {
+    console.warn('[MacroTopologyEnricher] atlas read degraded, continuing without cache:', err);
   }
+  return cachedByPath;
+}
 
+interface CachedProjection {
+  topology: MacroTopology;
+  reusableNodes: DiagramLlmNode[];
+  subtitleByNodeId: Map<string, string>;
+  hasStaleAny: boolean;
+  hasPersistableStaleDir: boolean;
+}
+
+function applyCachedAtlasCards(
+  topo: MacroTopology,
+  cachedByPath: Map<string, RepoAtlasNodeRecord>,
+  owner: string,
+): CachedProjection {
   const reusableNodes: DiagramLlmNode[] = [];
   const subtitleByNodeId = new Map<string, string>();
-  let needsLlmEnrichment = false;
+  let hasStaleAny = false;
+  let hasPersistableStaleDir = false;
 
   for (const node of topo.nodes) {
     const normPath = normalizeAtlasDirPath(node.path || node.name);
     const card = cachedByPath.get(normPath);
-    if (isAtlasNodeFresh(card, node.structHash)) {
-      const sub = card!.responsibility.trim();
-      if (sub) {
-        subtitleByNodeId.set(node.id, sub);
-        reusableNodes.push({
-          id: node.id,
-          title: node.name,
-          subtitle: sub,
-          layer: node.role || 'core',
-        });
+    const structHash = (node.structHash ?? '').trim();
+    const fresh = isAtlasNodeFresh(card, structHash);
+
+    if (!fresh) {
+      hasStaleAny = true;
+      if (owner && structHash) {
+        hasPersistableStaleDir = true;
       }
-    } else {
-      needsLlmEnrichment = true;
-      if (card && card.responsibility.trim()) {
-        subtitleByNodeId.set(node.id, card.responsibility);
-        reusableNodes.push({
-          id: node.id,
-          title: node.name,
-          subtitle: card.responsibility,
-          layer: node.role || 'core',
-        });
-      }
+    }
+
+    const sub = card?.responsibility?.trim() ?? '';
+    if (sub) {
+      subtitleByNodeId.set(node.id, sub);
+      reusableNodes.push({
+        id: node.id,
+        title: node.name,
+        subtitle: sub,
+        layer: node.role || 'core',
+      });
     }
   }
 
-  // Zero-LLM fast path when every topology directory card is already fresh by canonical dirStructHash.
-  if (!needsLlmEnrichment) {
-    return {
-      ...topo,
-      nodes: attachSubtitles(topo, subtitleByNodeId),
-      mermaid: reusableNodes.length > 0 ? assembleEnrichedMermaid(topo, { nodes: reusableNodes }) : topo.rawMermaid,
-    };
-  }
+  const topology: MacroTopology =
+    reusableNodes.length > 0
+      ? {
+          ...topo,
+          nodes: attachSubtitles(topo, subtitleByNodeId),
+          mermaid: assembleEnrichedMermaid(topo, { nodes: reusableNodes }),
+        }
+      : {
+          ...topo,
+          mermaid: topo.mermaid || topo.rawMermaid,
+        };
+
+  return {
+    topology,
+    reusableNodes,
+    subtitleByNodeId,
+    hasStaleAny,
+    hasPersistableStaleDir,
+  };
+}
+
+async function runLlmAtlasEnrichment(
+  topo: MacroTopology,
+  repoName: string,
+  userId: string | null | undefined,
+  targetLanguage: string,
+  options: MacroTopologyEnrichOptions | undefined,
+  cachedByPath: Map<string, RepoAtlasNodeRecord>,
+  cachedProjection: CachedProjection,
+  generateFn: NonNullable<MacroTopologyEnrichDeps['generate']>,
+  upsertAtlasFn: NonNullable<MacroTopologyEnrichDeps['upsertAtlas']>,
+  awaitUpsert: boolean,
+): Promise<MacroTopology> {
+  const owner = options?.owner?.trim() ?? '';
+  const verifiedSha = options?.verifiedSha?.trim() ?? '';
+  const subtitleByNodeId = new Map(cachedProjection.subtitleByNodeId);
 
   try {
     const res = await generateFn({
@@ -153,7 +186,7 @@ export async function enrichMacroTopologyWithLlm(
 
         // Decouple display stability from hash convergence: L2/L3 cards always keep their verified/curated
         // responsibility in the rendered topology (zero L3 override or L2->L1->L2 flicker), while still
-        // advancing dirStructHash asynchronously when drifted so the next request hits 0-LLM shortcut.
+        // advancing dirStructHash when drifted so the next request hits 0-LLM shortcut.
         if (card && card.confidence >= ATLAS_CONFIDENCE.VERIFIED && card.responsibility.trim()) {
           subtitleByNodeId.set(node.id, card.responsibility);
           mergedLlmNodes.push({
@@ -188,11 +221,13 @@ export async function enrichMacroTopologyWithLlm(
         }
       }
 
-      // Non-blocking fire-and-forget write-back so sidecar latency never stalls outline responses.
       if (owner && scoutWrites.length > 0) {
-        void upsertAtlasFn(owner, repoName, scoutWrites).catch((persistErr) => {
+        const persistPromise = upsertAtlasFn(owner, repoName, scoutWrites).catch((persistErr) => {
           console.warn('[MacroTopologyEnricher] atlas L1 persist degraded:', persistErr);
         });
+        if (awaitUpsert) {
+          await persistPromise;
+        }
       }
 
       const nodesWithSubtitles = attachSubtitles(topo, subtitleByNodeId);
@@ -207,23 +242,138 @@ export async function enrichMacroTopologyWithLlm(
         summary: llmOutput.summary || topo.summary,
       };
     }
-    if (!res.ok && (res.code === 'MISSING_API_KEY' || res.code === 'KEY_DECRYPT_FAILED')) {
-      console.warn(`[MacroTopologyEnricher] key-unavailable (${res.code}), keeping cached/raw skeleton`);
+    if (!res.ok) {
+      console.warn(
+        `[MacroTopologyEnricher] LLM enrichment degraded (${res.code}): ${res.message ?? 'no detail'}`,
+      );
     }
   } catch (err) {
     console.warn('[MacroTopologyEnricher] LLM enrichment error, falling back to cached/physical skeleton:', err);
   }
 
-  if (reusableNodes.length > 0) {
-    return {
-      ...topo,
-      nodes: attachSubtitles(topo, subtitleByNodeId),
-      mermaid: assembleEnrichedMermaid(topo, { nodes: reusableNodes }),
-    };
+  return cachedProjection.topology;
+}
+
+/**
+ * Pure read-side projection (<2ms, 0 LLM calls): overlays persisted RepoAtlasNode directory
+ * responsibilities onto a topology snapshot before ingest persistence.
+ */
+export async function projectMacroTopologyFromAtlas(
+  topo: MacroTopology,
+  owner: string,
+  repoName: string,
+  deps?: Pick<MacroTopologyEnrichDeps, 'loadAtlas'>,
+): Promise<MacroTopology> {
+  if (!topo || !Array.isArray(topo.nodes) || topo.nodes.length === 0) {
+    return topo;
+  }
+  const cleanOwner = owner.trim();
+  if (!cleanOwner) return topo;
+
+  const loadAtlasFn = deps?.loadAtlas ?? loadRepoAtlasNodes;
+  const cachedByPath = await loadAtlasCardMap(cleanOwner, repoName, loadAtlasFn);
+  if (cachedByPath.size === 0) return topo;
+
+  const projection = applyCachedAtlasCards(topo, cachedByPath, cleanOwner);
+  return projection.reusableNodes.length > 0 ? projection.topology : topo;
+}
+
+/**
+ * Interactive outline hot-path entry point:
+ * 1. Synchronously projects any persisted RepoAtlasNode cards (<2ms, 0ms LLM wait).
+ * 2. When persistable directories are missing or drifted, schedules a singleflight background
+ *    L1 seeding task in the batch lane so outline responses never block on diagram coloring.
+ */
+export async function projectAndScheduleAtlasSeed(
+  topo: MacroTopology,
+  repoName: string,
+  userId?: string | null,
+  targetLanguage: string = 'zh-CN',
+  options?: MacroTopologyEnrichOptions,
+  deps?: MacroTopologyEnrichDeps,
+): Promise<AtlasSeedProjectionResult> {
+  if (!topo || !Array.isArray(topo.nodes) || topo.nodes.length === 0) {
+    return { topology: topo, seedPromise: null };
   }
 
-  return {
-    ...topo,
-    mermaid: topo.rawMermaid,
-  };
+  const loadAtlasFn = deps?.loadAtlas ?? loadRepoAtlasNodes;
+  const generateFn = deps?.generate ?? runLlmGatewayGenerate;
+  const upsertAtlasFn = deps?.upsertAtlas ?? upsertScoutAtlasNodes;
+
+  const owner = options?.owner?.trim() ?? '';
+  const verifiedSha = options?.verifiedSha?.trim() ?? '';
+  const cachedByPath = await loadAtlasCardMap(owner, repoName, loadAtlasFn);
+  const projection = applyCachedAtlasCards(topo, cachedByPath, owner);
+
+  if (!projection.hasPersistableStaleDir || !owner) {
+    return { topology: projection.topology, seedPromise: null };
+  }
+
+  const seedKey = `${owner.toLowerCase()}/${repoName.toLowerCase()}@${verifiedSha || 'head'}`;
+  const existing = inFlightAtlasSeeds.get(seedKey);
+  if (existing) {
+    return { topology: projection.topology, seedPromise: existing };
+  }
+
+  const seedPromise = runLlmAtlasEnrichment(
+    topo,
+    repoName,
+    userId,
+    targetLanguage,
+    options,
+    cachedByPath,
+    projection,
+    generateFn,
+    upsertAtlasFn,
+    true,
+  )
+    .then(() => undefined)
+    .catch((err) => {
+      console.warn('[MacroTopologyEnricher] background L1 seed failed:', err);
+    })
+    .finally(() => {
+      inFlightAtlasSeeds.delete(seedKey);
+    });
+
+  inFlightAtlasSeeds.set(seedKey, seedPromise);
+  return { topology: projection.topology, seedPromise };
+}
+
+export async function enrichMacroTopologyWithLlm(
+  topo: MacroTopology,
+  repoName: string,
+  userId?: string | null,
+  targetLanguage: string = 'zh-CN',
+  options?: MacroTopologyEnrichOptions,
+  deps?: MacroTopologyEnrichDeps,
+): Promise<MacroTopology> {
+  if (!topo || !Array.isArray(topo.nodes) || topo.nodes.length === 0) {
+    return topo;
+  }
+
+  const loadAtlasFn = deps?.loadAtlas ?? loadRepoAtlasNodes;
+  const generateFn = deps?.generate ?? runLlmGatewayGenerate;
+  const upsertAtlasFn = deps?.upsertAtlas ?? upsertScoutAtlasNodes;
+
+  const owner = options?.owner?.trim() ?? '';
+  const cachedByPath = await loadAtlasCardMap(owner, repoName, loadAtlasFn);
+  const projection = applyCachedAtlasCards(topo, cachedByPath, owner);
+
+  // Zero-LLM fast path when every topology directory card is already fresh by canonical dirStructHash.
+  if (!projection.hasStaleAny) {
+    return projection.topology;
+  }
+
+  return runLlmAtlasEnrichment(
+    topo,
+    repoName,
+    userId,
+    targetLanguage,
+    options,
+    cachedByPath,
+    projection,
+    generateFn,
+    upsertAtlasFn,
+    false,
+  );
 }

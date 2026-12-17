@@ -63,9 +63,10 @@ func BuildMacroTopology(m *RepoMap, scope string, scale int, patterns cognitive.
 		buildMacroSystemTopology(m, topo, patterns)
 	}
 
-	// Attach canonical structHash ONLY to genuine directory nodes on unpruned/unscoped repository trees
-	// so synthetic layer nodes, common buckets, file nodes, or pruned views never create ghost atlas cards.
-	if m.Tree != nil && !m.IsScopedOrPruned && topo.Strategy == "directory" && len(topo.Nodes) > 0 {
+	// Attach canonical full-tree structHash to genuine directory nodes (never synthetic layer/common/file nodes).
+	// Safe under pruned/scoped views because DirStructHashes & RepoTreeNode.StructHash are frozen before pruning;
+	// orphan GC separately checks !m.IsScopedOrPruned so hidden directories are never deleted.
+	if m.Tree != nil && topo.Strategy == "directory" && len(topo.Nodes) > 0 {
 		hashes := m.DirStructHashes
 		if len(hashes) == 0 {
 			hashes = CollectDirStructHashes(m.Tree)

@@ -135,9 +135,10 @@ func scopeMapToPrefix(m *RepoMap, prefix string) *RepoMap {
 	}
 
 	scoped := &RepoMap{
-		RepoName: scopedName,
-		Files:    files,
-		Tree:     scopedTree,
+		RepoName:        scopedName,
+		Files:           files,
+		Tree:            scopedTree,
+		DirStructHashes: m.DirStructHashes,
 	}
 	codeCount := 0
 	for _, f := range files {

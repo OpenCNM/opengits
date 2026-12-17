@@ -93,12 +93,11 @@ export const WEBDOC_AND_DIAGRAM_PURPOSES: Record<string, LlmGatewayPurpose> = {
     },
     source: 'diagram-macro',
     keyOrigin: 'user',
-    priority: 'interactive',
+    // Runs asynchronously off the interactive outline path to seed RepoAtlasNode L1 cards.
+    priority: 'batch',
     temperature: 0.2,
     maxTokens: 4000,
     thinkingPolicy: { kind: 'fixed', level: 'off' },
-    // Coloring is non-critical; 3s cap prevents thinking models from stalling topology responses.
-    timeoutMs: 3_000,
   },
   webdoc_topology_scout: {
     kind: 'structured',

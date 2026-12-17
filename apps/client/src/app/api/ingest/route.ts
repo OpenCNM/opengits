@@ -15,6 +15,7 @@ import { assert } from '@/lib/api/server/api-guards';
 import { isEmergencyReadOnly } from '@/lib/gateway/policy';
 import { bookNarrativeBriefSchema } from '@/lib/llm-gateway/purposes-outline';
 import { normalizeBookBrief } from '@/lib/llm-gateway/normalizers';
+import { projectMacroTopologyFromAtlas } from '@/engine/macro-topology-enricher';
 
 export const dynamic = 'force-dynamic';
 
@@ -273,6 +274,11 @@ export const POST = defineRoute({
       degradations.push('bookBrief');
     }
 
+    const finalMacroTopology =
+      validatedMacroTopology && owner !== WEB_DOC_OWNER
+        ? await projectMacroTopologyFromAtlas(validatedMacroTopology, owner, repo)
+        : validatedMacroTopology;
+
     const { jobId, deduped } = await createImportJob(
       {
         userId,
@@ -311,7 +317,7 @@ export const POST = defineRoute({
           customExtensions,
           starCount,
           repoProfile: mergedProfile,
-          ...(validatedMacroTopology ? { macroTopology: validatedMacroTopology } : {}),
+          ...(finalMacroTopology ? { macroTopology: finalMacroTopology } : {}),
           ...(validatedBookBrief ? { bookBrief: validatedBookBrief } : {}),
           versions,
           gitSha: currentSha ?? undefined,

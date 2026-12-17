@@ -1,7 +1,7 @@
 -- name: LoadDocumentForPrepare :one
 SELECT d.id, d."repositoryId", d.path, COALESCE(d.title, '')::text as title, d.status,
        COALESCE(d.content, dc.content, '')::text as content, d."ownerUserId",
-       r.owner, r.repo, r.branch, r."gitSha",
+       r.owner, r.repo, r.branch, r.edition, r."gitSha",
        COALESCE(r."repoProfile"::text, '{}')::text as profile, COALESCE(r."navTree"::text, 'null')::text as nav_tree
 FROM "Document" d
 JOIN "Repository" r ON r.id = d."repositoryId"

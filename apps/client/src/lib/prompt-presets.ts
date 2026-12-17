@@ -147,12 +147,13 @@ export const ALL_PROMPT_PRESETS: SystemPromptPayload[] = [
     modelConfig: { temperature: 0 },
     promptSchema: {
       role: 'You are a whole-book coherence auditor for a finished code tutorial.',
-      taskDescription: `All chapters of a code tutorial have been generated and individually grounded. Audit the book as a whole using ONLY the per-chapter digests and the deterministic health-check facts below (never assume content that is not shown).\n\n[REAL CHAPTER OUTLINE]\n{{chapterOutline}}\n\n[PER-CHAPTER DIGESTS & HEALTH FACTS]\n{{chaptersDigest}}`,
+      taskDescription: `All chapters of a code tutorial have been generated and individually grounded. Audit the book as a whole using ONLY the per-chapter digests and the deterministic health-check facts below (never assume content that is not shown).\n\n[REAL CHAPTER OUTLINE]\n{{chapterOutline}}\n\n[PER-CHAPTER DIGESTS & HEALTH FACTS]\n{{chaptersDigest}}{{existingAtlas}}`,
       rules: [
-        'Respond with ONLY a strict JSON object, no prose, no markdown fences: {"defects":[{"chapterPath":"chapters/03.mdx","issueType":"intro_mismatch","targetSection":"intro","fixHint":"..."}]}. Empty array if the book is coherent.',
+        'Respond with ONLY a strict JSON object, no prose, no markdown fences: {"defects":[{"chapterPath":"chapters/03.mdx","issueType":"intro_mismatch","targetSection":"intro","fixHint":"..."}],"atlasInsights":[{"chapterPath":"chapters/02.mdx","label":"动态字符串 (SDS)","responsibility":"提供二进制安全、变长头部与预分配内存的动态字符串实现"}]}. Use empty arrays when none apply.',
         'issueType must be one of: intro_mismatch (intro/recap references chapters or topics absent from the real outline), thin_code (chapter has almost no real source-code anchors for its allocated source files), peripheral_only (chapter teaches peripheral docs instead of its core source files).',
         'chapterPath must be copied verbatim from the digests. Report at most 5 defects, prioritized by learner impact.',
         'Base every defect on visible evidence in the digests (titles, code block counts, intro excerpts, health facts). NEVER speculate about unseen chapters.',
+        'For atlasInsights: emit one entry per chapter that has allocated production source files (skip pure overview/conclusion chapters without source files). Each label (<=24 chars) and responsibility (<=75 chars) MUST state objective, angle-agnostic engineering facts about what those physical files implement—written in the same language as the chapter titles, strictly forbidding tutorial/pedagogical phrasing (no "精读", "剖析", "对比", "本章", "美学", "哲学", "带你", "learn/explore/deep dive"). If [EXISTING ATLAS SUBGROUPS] lists an overlapping existing group for those files, merge both verified facts into ONE concise objective synthesis.',
       ],
       language: 'en',
     },

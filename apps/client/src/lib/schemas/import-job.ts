@@ -49,11 +49,16 @@ export const MacroTopologyNodeSchema = z.object({
   id: z.string().min(1),
   path: z.string(),
   name: z.string(),
+  subtitle: z.string().optional(),
   role: z.string().optional(),
   fileCount: z.number().finite().nonnegative(),
   loc: z.number().finite().nonnegative(),
   hotness: z.number().finite().nonnegative(),
-  topExports: z.array(z.string()).nullable().optional(),
+  topExports: z
+    .array(z.string())
+    .nullable()
+    .transform((val) => val ?? undefined)
+    .optional(),
   primaryLang: z.string().optional(),
 });
 
@@ -61,7 +66,11 @@ export const MacroTopologyEdgeSchema = z.object({
   from: z.string().min(1),
   to: z.string().min(1),
   weight: z.number().finite().nonnegative(),
-  symbols: z.array(z.string()).nullable().optional(),
+  symbols: z
+    .array(z.string())
+    .nullable()
+    .transform((val) => val ?? undefined)
+    .optional(),
   label: z.string().optional(),
 });
 
@@ -89,6 +98,8 @@ export const MacroTopologySchema = z
     { message: 'macroTopology must include nodes or mermaid content' }
   );
 
+export type MacroTopologyNodeDTO = z.infer<typeof MacroTopologyNodeSchema>;
+export type MacroTopologyEdgeDTO = z.infer<typeof MacroTopologyEdgeSchema>;
 export type MacroTopologyDTO = z.infer<typeof MacroTopologySchema>;
 
 export function parseMacroTopologyInput(

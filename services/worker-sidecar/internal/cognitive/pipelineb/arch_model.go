@@ -785,14 +785,19 @@ func assembleMultiScaleMap(
 		if s.IsAuxiliary {
 			line += " | auxiliary"
 		}
-		if card, ok := lookupAtlasNodeForPrefix(m.AtlasNodes, s.Prefix); ok && card.Confidence >= atlas.ConfidenceScout && card.Responsibility != "" {
+		if card, ok := lookupAtlasNodeForPrefix(m.AtlasNodes, s.Prefix); ok && card.Confidence >= atlas.ConfidenceScout {
 			normPrefix := atlas.NormalizeDirPath(s.Prefix)
 			curHash := m.DirStructHashes[normPrefix]
 			isFresh := curHash == "" || atlas.IsFresh(card, curHash)
-			if isFresh {
-				line += " | " + atlas.TruncateRunes(card.Responsibility, 45)
-			} else if card.Confidence >= atlas.ConfidenceVerified {
-				line += " | " + atlas.TruncateRunes(card.Responsibility, 40) + " (stale)"
+			if card.Responsibility != "" {
+				if isFresh {
+					line += " | " + atlas.TruncateRunes(card.Responsibility, 45)
+				} else if card.Confidence >= atlas.ConfidenceVerified {
+					line += " | " + atlas.TruncateRunes(card.Responsibility, 40) + " (stale)"
+				}
+			}
+			if covTag := formatAtlasDirectoryCoverageTag(card, s.FileCount); covTag != "" {
+				line += " | " + covTag
 			}
 		}
 		sb.WriteString(line)
@@ -800,7 +805,7 @@ func assembleMultiScaleMap(
 	}
 
 	if subGroupLines := selectFocusedAtlasSubGroups(m, panoSubs, 8); len(subGroupLines) > 0 {
-		sb.WriteString("\n[目录已知功能分组]\n")
+		sb.WriteString("\n[目录已实读功能分组（仅覆盖部分已读区域，未列出的文件仍可按当前视角探索）]\n")
 		for _, gl := range subGroupLines {
 			sb.WriteString(gl)
 			sb.WriteByte('\n')

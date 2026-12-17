@@ -44,6 +44,7 @@ const DEFAULT_KEY_VARS: Record<string, Record<string, string>> = {
   outline_sampler_v1: { stylePresetRule: '' },
   chapter_pedagogy_compiler: { stylePresetSection: '' },
   outline_curriculum_compiler: { stylePresetSection: '' },
+  book_final_audit: { existingAtlas: '' },
 };
 
 // Code presets in prompt-presets.ts are the sole runtime SSOT (no DB override / drift).

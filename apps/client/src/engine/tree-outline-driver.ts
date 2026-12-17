@@ -1,4 +1,11 @@
 import { callSidecar, callSidecarStream } from '@/lib/sidecar-client';
+import type {
+  MacroTopology,
+  MacroTopologyEdge,
+  MacroTopologyNode,
+} from '@/lib/mermaid/macro-topology-assembler';
+
+export type { MacroTopology, MacroTopologyEdge, MacroTopologyNode };
 
 export interface CandidateOutlineFile {
   path: string;
@@ -23,37 +30,6 @@ export interface OutlineChapter {
   partTitle?: string;
   chapterRole?: string;
   thesisRole?: string;
-}
-
-export interface MacroTopologyNode {
-  id: string;
-  path: string;
-  name: string;
-  role?: string;
-  fileCount: number;
-  loc: number;
-  hotness: number;
-  topExports?: string[];
-  primaryLang?: string;
-}
-
-export interface MacroTopologyEdge {
-  from: string;
-  to: string;
-  weight: number;
-  symbols?: string[];
-  label?: string;
-}
-
-export interface MacroTopology {
-  scope: string;
-  scale: number;
-  strategy: string;
-  nodes: MacroTopologyNode[];
-  edges: MacroTopologyEdge[];
-  rawMermaid: string;
-  mermaid: string;
-  summary?: string;
 }
 
 interface TreeSubCourse {

@@ -39,6 +39,7 @@ export const repoAtlasSubGroupSchema = z.object({
   responsibility: z.string().default(''),
   files: z.array(z.string()).default([]),
   confidence: z.number().int().min(ATLAS_CONFIDENCE.STATIC).max(ATLAS_CONFIDENCE.CURATED).default(0),
+  editions: z.array(z.string()).optional().default([]),
 });
 
 export const curateRepoAtlasNodeSchema = z.object({
@@ -220,21 +221,76 @@ export async function deleteRepoAtlasNode(id: string): Promise<void> {
   );
 }
 
+/**
+ * Pure read-side derivation of unique physical files verified/observed across entryFiles & subGroups
+ * (Zero-Materialization: never persisted as a column).
+ */
+export function countAtlasObservedFiles(
+  node: Pick<RepoAtlasNodeRecord, 'entryFiles' | 'subGroups'>,
+): number {
+  const seen = new Set<string>();
+  for (const raw of node.entryFiles ?? []) {
+    const f = normalizeExactFile(raw);
+    if (f) seen.add(f);
+  }
+  for (const sg of node.subGroups ?? []) {
+    for (const raw of sg.files ?? []) {
+      const f = normalizeExactFile(raw);
+      if (f) seen.add(f);
+    }
+  }
+  return seen.size;
+}
+
 function normalizeExactFile(raw: string): string {
   return raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
 }
 
+function isHeaderLikeFile(p: string): boolean {
+  const lower = p.toLowerCase();
+  return (
+    lower.endsWith('.d.ts') ||
+    lower.endsWith('.h') ||
+    lower.endsWith('.hh') ||
+    lower.endsWith('.hpp') ||
+    lower.endsWith('.hxx') ||
+    lower.endsWith('.h++') ||
+    lower.endsWith('.inl')
+  );
+}
+
 function subGroupOverlap(a: string[], b: string[]): number {
   if (a.length === 0 || b.length === 0) return 0;
-  const setA = new Set(a);
+  const implA = a.filter((f) => !isHeaderLikeFile(f));
+  const implB = b.filter((f) => !isHeaderLikeFile(f));
+  const cmpA = implA.length > 0 && implB.length > 0 ? implA : a;
+  const cmpB = implA.length > 0 && implB.length > 0 ? implB : b;
+  const setA = new Set(cmpA);
   let inter = 0;
-  for (const f of b) {
+  for (const f of cmpB) {
     if (setA.has(f)) inter++;
   }
   if (inter === 0) return 0;
-  const overlapCoeff = inter / Math.min(a.length, b.length);
-  const jaccard = inter / (a.length + b.length - inter);
+  const overlapCoeff = inter / Math.min(cmpA.length, cmpB.length);
+  const jaccard = inter / (cmpA.length + cmpB.length - inter);
   return overlapCoeff >= 0.5 || jaccard >= 0.35 ? jaccard : 0;
+}
+
+function mergeTagSet(existing: string[] | undefined, incoming: string[] | undefined, limit: number): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (raw: string, enforceCap: boolean) => {
+    const t = raw.trim();
+    if (!t) return;
+    const k = t.toLowerCase();
+    if (seen.has(k)) return;
+    if (enforceCap && limit > 0 && out.length >= limit) return;
+    seen.add(k);
+    out.push(t);
+  };
+  for (const t of existing ?? []) add(t, false);
+  for (const t of incoming ?? []) add(t, true);
+  return out;
 }
 
 /**
@@ -248,14 +304,21 @@ export function mergeAtlasSubGroupsForSync(
   const work = existing
     .map((sg) => {
       const files = Array.from(new Set(sg.files.map(normalizeExactFile).filter(Boolean))).sort();
-      return { sg: { ...sg, files }, fullFiles: files };
+      return {
+        sg: { ...sg, files, editions: mergeTagSet(sg.editions, [], ATLAS_LIMITS.maxSourceEditions) },
+        fullFiles: files,
+      };
     })
     .filter((w) => w.fullFiles.length > 0);
 
   for (const raw of incoming) {
     const fullFiles = Array.from(new Set(raw.files.map(normalizeExactFile).filter(Boolean))).sort();
     if (fullFiles.length === 0) continue;
-    const inc: RepoAtlasSubGroup = { ...raw, files: fullFiles };
+    const inc: RepoAtlasSubGroup = {
+      ...raw,
+      files: fullFiles,
+      editions: mergeTagSet(raw.editions, [], ATLAS_LIMITS.maxSourceEditions),
+    };
 
     let bestIdx = -1;
     let bestScore = 0;
@@ -272,17 +335,26 @@ export function mergeAtlasSubGroupsForSync(
     }
 
     const cur = work[bestIdx];
+    const prevFileCount = cur.fullFiles.length;
     const unionFull = Array.from(new Set([...cur.fullFiles, ...fullFiles])).sort();
+    const mergedEditions = mergeTagSet(cur.sg.editions, inc.editions, ATLAS_LIMITS.maxSourceEditions);
     cur.fullFiles = unionFull;
     cur.sg.files = unionFull;
+    cur.sg.editions = mergedEditions;
     if (cur.sg.confidence < ATLAS_CONFIDENCE.CURATED) {
-      if (inc.confidence > cur.sg.confidence || (inc.confidence === cur.sg.confidence && !cur.sg.responsibility.trim() && inc.responsibility.trim())) {
+      const shouldUpgrade =
+        inc.confidence > cur.sg.confidence ||
+        (inc.confidence === cur.sg.confidence &&
+          Boolean(inc.responsibility.trim()) &&
+          (!cur.sg.responsibility.trim() || fullFiles.length > prevFileCount));
+      if (shouldUpgrade) {
         cur.sg = {
           ...cur.sg,
           label: inc.label || cur.sg.label,
           responsibility: inc.responsibility || cur.sg.responsibility,
           confidence: Math.max(cur.sg.confidence, inc.confidence),
           files: unionFull,
+          editions: mergedEditions,
         };
       }
     }

@@ -1,10 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
   enrichMacroTopologyWithLlm,
+  projectAndScheduleAtlasSeed,
+  projectMacroTopologyFromAtlas,
   type MacroTopology,
 } from '@/engine/macro-topology-enricher';
+import { parseMacroTopologyInput } from '@/lib/schemas/import-job';
 import {
   ATLAS_CONFIDENCE,
+  countAtlasObservedFiles,
+  mergeAtlasSubGroupsForSync,
   type RepoAtlasNodeRecord,
   type ScoutAtlasNodeInput,
 } from '@/lib/atlas/repo-atlas';
@@ -335,5 +340,159 @@ describe('enrichMacroTopologyWithLlm atlas invariants', () => {
     expect(res.nodes[1].subtitle).toBe('扩展模块目录');
     expect(written).toHaveLength(1);
     expect(written[0]).toMatchObject({ dirPath: 'modules', dirStructHash: 'h_mod' });
+  });
+
+  it('projectAndScheduleAtlasSeed returns immediately without blocking on LLM and deduplicates concurrent seeds via singleflight', async () => {
+    let llmCalls = 0;
+    let releaseLlm!: () => void;
+    const llmGate = new Promise<void>((resolve) => {
+      releaseLlm = resolve;
+    });
+    const written: ScoutAtlasNodeInput[] = [];
+    const topo = makeBaseTopology([
+      { id: 'sub_src', path: 'src', name: 'src', fileCount: 10, loc: 500, hotness: 5, structHash: 'h_async' },
+    ]);
+
+    const deps = {
+      loadAtlas: async () => [],
+      generate: async () => {
+        llmCalls++;
+        await llmGate;
+        return {
+          ok: true as const,
+          object: {
+            nodes: [{ id: 'sub_src', title: '核心引擎', subtitle: '异步 L1 职责', layer: 'core' }],
+            edges: [],
+          },
+        };
+      },
+      upsertAtlas: async (_o: string, _r: string, inputs: ScoutAtlasNodeInput[]) => {
+        written.push(...inputs);
+      },
+    };
+
+    const first = await projectAndScheduleAtlasSeed(
+      topo,
+      'redis',
+      'u1',
+      'zh-CN',
+      { owner: 'redis', verifiedSha: 'sha_async_1' },
+      deps,
+    );
+    const second = await projectAndScheduleAtlasSeed(
+      topo,
+      'redis',
+      'u1',
+      'zh-CN',
+      { owner: 'redis', verifiedSha: 'sha_async_1' },
+      deps,
+    );
+
+    // Hot path returned immediately with raw skeleton while LLM is still blocked behind llmGate.
+    expect(first.topology.mermaid).toBe(topo.rawMermaid);
+    expect(first.seedPromise).not.toBeNull();
+    expect(second.seedPromise).toBe(first.seedPromise);
+    expect(llmCalls).toBe(1);
+
+    releaseLlm();
+    await first.seedPromise;
+    expect(written).toHaveLength(1);
+    expect(written[0]).toMatchObject({
+      dirPath: 'src',
+      responsibility: '异步 L1 职责',
+      dirStructHash: 'h_async',
+    });
+  });
+
+  it('projectAndScheduleAtlasSeed schedules zero background LLM calls for synthetic nodes without structHash', async () => {
+    let llmCalls = 0;
+    const topo = makeBaseTopology([
+      { id: 'layer_core', path: 'common', name: 'common', fileCount: 3, loc: 120, hotness: 1 },
+    ]);
+
+    const res = await projectAndScheduleAtlasSeed(
+      topo,
+      'redis',
+      'u1',
+      'zh-CN',
+      { owner: 'redis', verifiedSha: 'sha_synth' },
+      {
+        loadAtlas: async () => [],
+        generate: async () => {
+          llmCalls++;
+          return { ok: true, object: { nodes: [] } };
+        },
+      },
+    );
+
+    expect(res.seedPromise).toBeNull();
+    expect(llmCalls).toBe(0);
+  });
+
+  it('parseMacroTopologyInput preserves subtitle, strips transient structHash, and projectMacroTopologyFromAtlas overlays persisted cards', async () => {
+    const parsed = parseMacroTopologyInput({
+      scope: '',
+      scale: 1,
+      strategy: 'directory',
+      nodes: [
+        {
+          id: 'sub_src',
+          path: 'src',
+          name: 'src',
+          subtitle: '初始职责',
+          structHash: 'transient_hash_only',
+          fileCount: 10,
+          loc: 500,
+          hotness: 5,
+        },
+      ],
+      edges: [],
+      rawMermaid: '```mermaid\nflowchart TD\n  sub_src["src"]\n```',
+      mermaid: '```mermaid\nflowchart TD\n  sub_src["src"]\n```',
+    });
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok || !parsed.data) throw new Error('expected parsed macroTopology');
+    expect(parsed.data.nodes[0].subtitle).toBe('初始职责');
+    expect('structHash' in parsed.data.nodes[0]).toBe(false);
+
+    const projected = await projectMacroTopologyFromAtlas(parsed.data, 'redis', 'redis', {
+      loadAtlas: async () => [
+        makeCard({
+          dirPath: 'src',
+          responsibility: '后台沉淀后的核心源码职责',
+          confidence: ATLAS_CONFIDENCE.SCOUT,
+        }),
+      ],
+    });
+
+    expect(projected.nodes[0].subtitle).toBe('后台沉淀后的核心源码职责');
+    expect(projected.mermaid).toContain('后台沉淀后的核心源码职责');
+  });
+
+  it('countAtlasObservedFiles deduplicates files and mergeAtlasSubGroupsForSync unions editions & upgrades on broader coverage', () => {
+    const count = countAtlasObservedFiles({
+      entryFiles: ['src/sds.c', 'src/server.c'],
+      subGroups: [
+        { key: 'sds', label: 'SDS', responsibility: '动态字符串', files: ['src/sds.c', 'src/sds.h'], confidence: 2, editions: ['ed_1'] },
+        { key: 'dict', label: 'Dict', responsibility: '哈希表', files: ['src/dict.c', 'src/dict.h'], confidence: 2, editions: ['ed_1'] },
+      ],
+    });
+    expect(count).toBe(5);
+
+    const merged = mergeAtlasSubGroupsForSync(
+      [{ key: 'dict', label: '旧字典', responsibility: '旧窄描述', files: ['src/dict.c', 'src/dict.h'], confidence: 2, editions: ['ed_1'] }],
+      [{ key: 'dict', label: '哈希表与分片', responsibility: '维护双表迁移与 kvstore 分片', files: ['src/dict.c', 'src/dict.h', 'src/kvstore.c'], confidence: 2, editions: ['ed_2'] }],
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].responsibility).toBe('维护双表迁移与 kvstore 分片');
+    expect(merged[0].editions).toEqual(['ed_1', 'ed_2']);
+
+    // Shared C companion headers must never cause unrelated impl modules (object.c vs aof.c) to collide.
+    const distinct = mergeAtlasSubGroupsForSync(
+      [{ key: 'object', label: 'redisObject', responsibility: '对象编码', files: ['src/object.c', 'src/cluster_asm.h', 'src/functions.h', 'src/zset_btree.h'], confidence: 2, editions: ['ed_1'] }],
+      [{ key: 'aof', label: 'AOF', responsibility: '命令追加落盘', files: ['src/aof.c', 'src/cluster_asm.h', 'src/functions.h', 'src/zset_btree.h'], confidence: 2, editions: ['ed_2'] }],
+    );
+    expect(distinct).toHaveLength(2);
   });
 });

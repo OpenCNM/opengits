@@ -4,7 +4,7 @@ import { defineRoute, ok } from '@/lib/api/server/define-route';
 import { ApiError } from '@/lib/api/server/api-error';
 import { executeSidecarTreeOutline, SidecarTreeOutlineResponse } from '@/engine/tree-outline-driver';
 import { resolveTargetSha } from '@/engine/repo-tarball';
-import { enrichMacroTopologyWithLlm } from '@/engine/macro-topology-enricher';
+import { projectAndScheduleAtlasSeed } from '@/engine/macro-topology-enricher';
 import { resolveGenerativeLanguage, TRANSLATION_LANGUAGES } from '@/lib/constants';
 import { resolveGithubToken } from '@/lib/github/token-resolver';
 import { ignoreBestEffort } from '@/lib/best-effort';
@@ -197,7 +197,7 @@ export const POST = defineRoute({
           let macroTopology = res.macroTopology ?? res.courseTree?.macroTopology ?? null;
           if (macroTopology) {
             try {
-              macroTopology = await enrichMacroTopologyWithLlm(
+              const projected = await projectAndScheduleAtlasSeed(
                 macroTopology,
                 body.repo,
                 userId,
@@ -207,6 +207,7 @@ export const POST = defineRoute({
                   verifiedSha: resolvedSha,
                 },
               );
+              macroTopology = projected.topology;
             } catch {
               ignoreBestEffort();
             }
@@ -400,7 +401,7 @@ export const POST = defineRoute({
 
     if (macroTopology) {
       try {
-        macroTopology = await enrichMacroTopologyWithLlm(
+        const projected = await projectAndScheduleAtlasSeed(
           macroTopology,
           body.repo,
           userId,
@@ -410,6 +411,7 @@ export const POST = defineRoute({
             verifiedSha: resolvedSha,
           },
         );
+        macroTopology = projected.topology;
       } catch {
         ignoreBestEffort();
       }

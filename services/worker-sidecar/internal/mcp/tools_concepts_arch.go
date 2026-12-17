@@ -213,10 +213,14 @@ func formatRepoAtlasSection(nodes []atlas.Node, filter string, currentSha string
 		if strings.TrimSpace(n.DirStructHash) == "" {
 			staleTag = " [stale]"
 		}
+		editionTag := ""
+		if len(n.SourceEditions) >= 2 {
+			editionTag = fmt.Sprintf(", %d editions", len(n.SourceEditions))
+		}
 		if n.Responsibility != "" {
-			fmt.Fprintf(&b, "- `%s` (L%d%s): %s\n", dirLabel, n.Confidence, staleTag, n.Responsibility)
+			fmt.Fprintf(&b, "- `%s` (L%d%s%s): %s\n", dirLabel, n.Confidence, editionTag, staleTag, n.Responsibility)
 		} else {
-			fmt.Fprintf(&b, "- `%s` (L%d%s)\n", dirLabel, n.Confidence, staleTag)
+			fmt.Fprintf(&b, "- `%s` (L%d%s%s)\n", dirLabel, n.Confidence, editionTag, staleTag)
 		}
 		if len(n.EntryFiles) > 0 {
 			ef := n.EntryFiles
@@ -235,7 +239,11 @@ func formatRepoAtlasSection(nodes []atlas.Node, filter string, currentSha string
 				if len(files) > 4 {
 					files = files[:4]
 				}
-				fmt.Fprintf(&b, "  - Group [%s]: %s (`%s`)\n", sg.Label, sg.Responsibility, strings.Join(files, "`, `"))
+				sgEdTag := ""
+				if len(sg.Editions) >= 2 {
+					sgEdTag = fmt.Sprintf(" [%d editions]", len(sg.Editions))
+				}
+				fmt.Fprintf(&b, "  - Group [%s]%s: %s (`%s`)\n", sg.Label, sgEdTag, sg.Responsibility, strings.Join(files, "`, `"))
 			}
 		}
 	}

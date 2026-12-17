@@ -10,14 +10,41 @@ import (
 )
 
 const (
-	// Ranking weights for focused subgroup projection (physical file match > topic keyword > base confidence).
+	// Ranking weights for focused subgroup projection (physical file match > topic keyword > base confidence > corroboration).
 	atlasScoreBasePerConfidence = 10
+	atlasScorePerExtraEdition   = 4
 	atlasScoreIntentFileMatch   = 80
 	atlasScoreIntentTopicMatch  = 50
 	// Hard character budget so giant repositories never inflate outline prompt tokens.
 	maxAtlasSubGroupSectionRunes = 900
 	maxAtlasSubGroupFilePathLen  = 48
 )
+
+// formatAtlasDirectoryCoverageTag derives a compact coverage & multi-edition corroboration badge
+// from persisted physical file anchors and live directory file counts (Zero-Materialization).
+func formatAtlasDirectoryCoverageTag(card atlas.Node, totalFiles int) string {
+	if card.Confidence < atlas.ConfidenceVerified {
+		return ""
+	}
+	observed := card.ObservedFileCount()
+	if totalFiles > 0 && observed > totalFiles {
+		observed = totalFiles
+	}
+	editions := len(card.SourceEditions)
+	var parts []string
+	parts = append(parts, fmt.Sprintf("L%d", card.Confidence))
+	if observed > 0 && totalFiles > 0 {
+		parts = append(parts, fmt.Sprintf("%d/%d files verified", observed, totalFiles))
+	} else if observed > 0 {
+		parts = append(parts, fmt.Sprintf("%d files verified", observed))
+	}
+	if editions >= 2 {
+		parts = append(parts, fmt.Sprintf("%d editions", editions))
+	} else if editions == 1 {
+		parts = append(parts, "1 edition")
+	}
+	return "[" + strings.Join(parts, " · ") + "]"
+}
 
 func lookupAtlasNodeForPrefix(nodes map[string]atlas.Node, prefix string) (atlas.Node, bool) {
 	if len(nodes) == 0 {
@@ -74,6 +101,9 @@ func selectFocusedAtlasSubGroups(m *RepoMap, panoSubs []SubsystemSpec, maxGroups
 				continue
 			}
 			sc := int(sg.Confidence)*atlasScoreBasePerConfidence + len(sg.Files)
+			if len(sg.Editions) > 1 {
+				sc += (len(sg.Editions) - 1) * atlasScorePerExtraEdition
+			}
 			for _, f := range sg.Files {
 				if intentFiles[atlas.NormalizeFilePath(f)] {
 					sc += atlasScoreIntentFileMatch
@@ -122,11 +152,15 @@ func selectFocusedAtlasSubGroups(m *RepoMap, panoSubs []SubsystemSpec, maxGroups
 			sampleFiles = append(sampleFiles, atlas.TruncateRunes(f, maxAtlasSubGroupFilePathLen))
 		}
 		resp := atlas.TruncateRunes(c.sg.Responsibility, 45)
+		corroboration := ""
+		if len(c.sg.Editions) >= 2 {
+			corroboration = fmt.Sprintf(" (%d版互证)", len(c.sg.Editions))
+		}
 		var line string
 		if resp != "" {
-			line = fmt.Sprintf("- %s [%s]: %s (%s)", dirLabel, c.sg.Label, resp, strings.Join(sampleFiles, ", "))
+			line = fmt.Sprintf("- %s [%s]%s: %s (%s)", dirLabel, c.sg.Label, corroboration, resp, strings.Join(sampleFiles, ", "))
 		} else {
-			line = fmt.Sprintf("- %s [%s]: (%s)", dirLabel, c.sg.Label, strings.Join(sampleFiles, ", "))
+			line = fmt.Sprintf("- %s [%s]%s: (%s)", dirLabel, c.sg.Label, corroboration, strings.Join(sampleFiles, ", "))
 		}
 		lineRunes := utf8.RuneCountInString(line) + 1
 		if len(lines) > 0 && usedRunes+lineRunes > maxAtlasSubGroupSectionRunes {

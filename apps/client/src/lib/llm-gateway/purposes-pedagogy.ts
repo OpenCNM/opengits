@@ -464,9 +464,11 @@ export const PEDAGOGY_AND_TRANSCRIPTION_PURPOSES: Record<string, LlmGatewayPurpo
     kind: 'text',
     compile: async (variables) => {
       const { sanitizePromptText } = await import('@/lib/prompt-safety');
+      const rawAtlas = String(variables.existingAtlas ?? '').trim();
       const compiled = await PromptRegistry.getCompiledPrompt('book_final_audit', {
         chapterOutline: sanitizePromptText(String(variables.chapterOutline ?? '')),
         chaptersDigest: String(variables.chaptersDigest ?? ''),
+        existingAtlas: rawAtlas ? `\n\n[EXISTING ATLAS SUBGROUPS (for overlapping files)]\n${rawAtlas}` : '',
       });
       return compiled.compiledPrompt;
     },

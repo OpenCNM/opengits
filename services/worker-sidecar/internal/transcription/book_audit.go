@@ -68,13 +68,21 @@ type bookAuditDefect struct {
 	forced        bool
 }
 
+type atlasChapterInsight struct {
+	ChapterPath    string `json:"chapterPath"`
+	Label          string `json:"label"`
+	Responsibility string `json:"responsibility"`
+}
+
 type bookAuditAIResponse struct {
-	Defects []bookAuditDefect `json:"defects"`
+	Defects       []bookAuditDefect     `json:"defects"`
+	AtlasInsights []atlasChapterInsight `json:"atlasInsights,omitempty"`
 }
 
 type bookAuditChapterDigest struct {
 	Path                 string
 	Title                string
+	Files                []string
 	CharCount            int
 	CodeBlocks           int
 	AnchoredCount        int
@@ -202,7 +210,7 @@ func runBookAuditOnce(ctx context.Context, cfg Config, deps BodyDeps, store Book
 	if !claimed {
 		return false, nil
 	}
-	finalStatus, err := runBookAudit(ctx, cfg, deps, store, prep, requestedBy)
+	finalStatus, atlasInsights, err := runBookAudit(ctx, cfg, deps, store, prep, requestedBy)
 	if err != nil {
 		return true, err
 	}
@@ -210,28 +218,28 @@ func runBookAuditOnce(ctx context.Context, cfg Config, deps BodyDeps, store Book
 		return true, fmt.Errorf("mark status %q: %w", finalStatus, err)
 	}
 	// Single-writer whole-book convergence tail: feed verified L2 directory responsibilities & subgroups back to RepoAtlasNode.
-	convergeRepoAtlasFromEdition(ctx, cfg, deps, store, prep)
+	convergeRepoAtlasFromEdition(ctx, cfg, deps, store, prep, atlasInsights)
 	return true, nil
 }
 
-func runBookAudit(ctx context.Context, cfg Config, deps BodyDeps, store BookAuditStore, prep *PrepareResult, requestedBy string) (string, error) {
+func runBookAudit(ctx context.Context, cfg Config, deps BodyDeps, store BookAuditStore, prep *PrepareResult, requestedBy string) (string, map[string]atlasChapterInsight, error) {
 	repoId := prep.Doc.RepositoryID
 	// Yields as retryable when LLM is absent so forced defects neither panic nor falsely mark done.
 	if deps.Llm == nil {
 		log.Printf("[book-audit] llm unavailable for repo %s, audit skipped", repoId)
-		return bookAuditStatusSkippedNoLLM, nil
+		return bookAuditStatusSkippedNoLLM, nil, nil
 	}
 	authorID := auditAuthorID(prep, requestedBy)
 	if authorID == "" {
 		log.Printf("[book-audit] no author available for repo %s (shared docs, empty requester), audit skipped", repoId)
-		return bookAuditStatusSkippedNoAuthor, nil
+		return bookAuditStatusSkippedNoAuthor, nil, nil
 	}
 	docs, err := store.ListProcessedChapters(ctx, bookAuditScopeOf(prep))
 	if err != nil {
-		return "", fmt.Errorf("list chapters: %w", err)
+		return "", nil, fmt.Errorf("list chapters: %w", err)
 	}
 	if len(docs) < 2 {
-		return bookAuditStatusDone, nil
+		return bookAuditStatusDone, nil, nil
 	}
 
 	var snapshots []cluster.ModuleSnapshot
@@ -256,11 +264,12 @@ func runBookAudit(ctx context.Context, cfg Config, deps BodyDeps, store BookAudi
 		}
 	}
 	if hasUngroundedSourceDefect(forced) {
-		return bookAuditStatusFailed, nil
+		return bookAuditStatusFailed, nil, nil
 	}
 
+	existingAtlasCtx := buildExistingAtlasContextForAudit(ctx, deps, prep, filesByPath)
 	defects := forced
-	aiDefects, err := bookAuditAIReview(ctx, deps.Llm, docs, digests, requestedBy)
+	aiDefects, atlasInsights, err := bookAuditAIReview(ctx, deps.Llm, docs, digests, existingAtlasCtx, requestedBy)
 	if err != nil {
 		log.Printf("[book-audit] AI review unavailable for repo %s (deterministic findings proceed): %v", repoId, err)
 	} else {
@@ -268,13 +277,14 @@ func runBookAudit(ctx context.Context, cfg Config, deps BodyDeps, store BookAudi
 	}
 	if len(defects) == 0 {
 		log.Printf("[book-audit] clean for repo %s (%d chapters)", repoId, len(docs))
-		return bookAuditStatusDone, nil
+		return bookAuditStatusDone, atlasInsights, nil
 	}
 	if len(defects) > bookAuditMaxRepairs {
 		defects = defects[:bookAuditMaxRepairs]
 	}
 
-	return repairBookAuditDefects(ctx, cfg, deps, store, prep, docs, digests, defects, requestedBy, authorID)
+	repairStatus, repairErr := repairBookAuditDefects(ctx, cfg, deps, store, prep, docs, digests, defects, requestedBy, authorID)
+	return repairStatus, atlasInsights, repairErr
 }
 
 func bookAuditHealthCheck(docs []BookAuditDoc, filesByPath map[string][]string, totalChapters int) ([]bookAuditChapterDigest, []bookAuditDefect, []bookAuditDefect) {
@@ -292,8 +302,9 @@ func bookAuditHealthCheckWithScope(docs []BookAuditDoc, filesByPath map[string][
 
 	for idx, doc := range docs {
 		allocFiles := filesByPath[doc.Path]
+		prodFiles := filterAuditProdFiles(allocFiles, pat)
 		d := bookAuditChapterDigest{
-			Path: doc.Path, Title: doc.Title, CharCount: len(doc.Content),
+			Path: doc.Path, Title: doc.Title, Files: prodFiles, CharCount: len(doc.Content),
 			HasSourceFiles: len(allocFiles) > 0,
 		}
 		blocks := armor.EnumerateFencedBlocks(doc.Content)

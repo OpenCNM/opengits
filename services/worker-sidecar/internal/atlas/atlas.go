@@ -34,6 +34,10 @@ type SubGroup struct {
 	Responsibility string   `json:"responsibility"`
 	Files          []string `json:"files"`
 	Confidence     int32    `json:"confidence"`
+	Editions       []string `json:"editions,omitempty"`
+	// Transient in-memory signal: true when Label/Responsibility were freshly synthesized
+	// with existing atlas context in a single-pass audit convergence (never persisted to JSON).
+	Synthesized bool `json:"-"`
 }
 
 // Node represents a single persisted repository directory responsibility card.
@@ -55,6 +59,25 @@ type Node struct {
 	PrevConfidence int32      `json:"prevConfidence"`
 	SourceEditions []string   `json:"sourceEditions"`
 	UpdatedAt      time.Time  `json:"updatedAt,omitempty"`
+}
+
+// ObservedFileCount derives the unique number of physical files verified or observed across
+// EntryFiles and SubGroups in microseconds (Zero-Materialization: never persisted as a column).
+func (n Node) ObservedFileCount() int {
+	seen := make(map[string]struct{}, len(n.EntryFiles)+len(n.SubGroups)*4)
+	for _, raw := range n.EntryFiles {
+		if f := NormalizeFilePath(raw); f != "" {
+			seen[f] = struct{}{}
+		}
+	}
+	for _, sg := range n.SubGroups {
+		for _, raw := range sg.Files {
+			if f := NormalizeFilePath(raw); f != "" {
+				seen[f] = struct{}{}
+			}
+		}
+	}
+	return len(seen)
 }
 
 // CuratePatch represents an Admin-initiated L3 curation edit or lock/unlock toggle.
@@ -181,6 +204,7 @@ func MergeNode(existing *Node, incoming Node) Node {
 	if out.DirPath == "" {
 		out.DirPath = in.DirPath
 	}
+	prevSourceEditions := append([]string(nil), existing.SourceEditions...)
 	out.ParentPath = ParentDirPath(out.DirPath)
 	out.SourceEditions = mergeTagListPreservingExisting(out.SourceEditions, in.SourceEditions, contracts.AtlasMaxSourceEditions)
 
@@ -214,7 +238,17 @@ func MergeNode(existing *Node, incoming Node) Node {
 
 	out.Capabilities = mergeTagListPreservingExisting(out.Capabilities, in.Capabilities, contracts.AtlasMaxCapabilities)
 	out.EntryFiles = mergeFileListExact(out.EntryFiles, in.EntryFiles, contracts.AtlasMaxEntryFiles)
-	out.SubGroups = MergeSubGroups(out.SubGroups, in.SubGroups)
+	// Backfill legacy single-edition subgroups written before SubGroup.Editions existed so corroboration stays accurate.
+	existingGroups := out.SubGroups
+	if len(prevSourceEditions) == 1 && len(existingGroups) > 0 {
+		existingGroups = append([]SubGroup(nil), existingGroups...)
+		for i := range existingGroups {
+			if len(existingGroups[i].Editions) == 0 && existingGroups[i].Confidence >= ConfidenceVerified {
+				existingGroups[i].Editions = []string{prevSourceEditions[0]}
+			}
+		}
+	}
+	out.SubGroups = MergeSubGroups(existingGroups, in.SubGroups)
 	return out
 }
 
@@ -260,15 +294,22 @@ func MergeSubGroups(existing, incoming []SubGroup) []SubGroup {
 		}
 
 		cur := work[bestIdx]
+		prevFileCount := len(cur.fullFiles)
 		unionFull := mergeFileSetExactFull(cur.fullFiles, fullFiles)
 		cur.fullFiles = unionFull
 		cur.sg.Files = unionFull
+		cur.sg.Editions = mergeTagListPreservingExisting(cur.sg.Editions, inc.Editions, contracts.AtlasMaxSourceEditions)
 		if cur.sg.Key == "" {
 			cur.sg.Key = deriveSubGroupKey(unionFull)
 		}
-		// Preserve L3 curated subgroup wording verbatim; otherwise upgrade strictly on higher confidence or empty slot.
+		// Preserve L3 curated subgroup wording verbatim. For automated subgroups at equal confidence,
+		// upgrade wording on empty slot, single-pass synthesized convergence, or strictly broader file coverage.
 		if cur.sg.Confidence < ConfidenceCurated {
-			if inc.Confidence > cur.sg.Confidence || (inc.Confidence == cur.sg.Confidence && strings.TrimSpace(cur.sg.Responsibility) == "" && inc.Responsibility != "") {
+			shouldUpgrade := inc.Confidence > cur.sg.Confidence ||
+				(inc.Confidence == cur.sg.Confidence && inc.Responsibility != "" && (strings.TrimSpace(cur.sg.Responsibility) == "" ||
+					inc.Synthesized ||
+					(!cur.sg.Synthesized && len(fullFiles) > prevFileCount)))
+			if shouldUpgrade {
 				if inc.Label != "" {
 					cur.sg.Label = inc.Label
 				}
@@ -276,6 +317,7 @@ func MergeSubGroups(existing, incoming []SubGroup) []SubGroup {
 					cur.sg.Responsibility = inc.Responsibility
 				}
 				cur.sg.Confidence = inc.Confidence
+				cur.sg.Synthesized = cur.sg.Synthesized || inc.Synthesized
 			}
 		}
 		work[bestIdx] = cur
@@ -309,16 +351,46 @@ func MergeSubGroups(existing, incoming []SubGroup) []SubGroup {
 	return out
 }
 
+func isHeaderLikeFile(p string) bool {
+	lower := strings.ToLower(p)
+	if strings.HasSuffix(lower, ".d.ts") {
+		return true
+	}
+	switch strings.ToLower(path.Ext(lower)) {
+	case ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl":
+		return true
+	default:
+		return false
+	}
+}
+
+func filterImplFiles(files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		if !isHeaderLikeFile(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func subGroupFileOverlap(a, b []string) (float64, bool) {
 	if len(a) == 0 || len(b) == 0 {
 		return 0, false
 	}
-	setA := make(map[string]struct{}, len(a))
-	for _, f := range a {
+	// Shared companion headers (e.g. C *.h files included across unrelated modules) must not hijack
+	// subgroup identity: when both clusters carry implementation files, compare implementation files only.
+	implA, implB := filterImplFiles(a), filterImplFiles(b)
+	cmpA, cmpB := a, b
+	if len(implA) > 0 && len(implB) > 0 {
+		cmpA, cmpB = implA, implB
+	}
+	setA := make(map[string]struct{}, len(cmpA))
+	for _, f := range cmpA {
 		setA[f] = struct{}{}
 	}
 	inter := 0
-	for _, f := range b {
+	for _, f := range cmpB {
 		if _, ok := setA[f]; ok {
 			inter++
 		}
@@ -326,11 +398,11 @@ func subGroupFileOverlap(a, b []string) (float64, bool) {
 	if inter == 0 {
 		return 0, false
 	}
-	minLen := len(a)
-	if len(b) < minLen {
-		minLen = len(b)
+	minLen := len(cmpA)
+	if len(cmpB) < minLen {
+		minLen = len(cmpB)
 	}
-	unionLen := len(a) + len(b) - inter
+	unionLen := len(cmpA) + len(cmpB) - inter
 	overlapCoeff := float64(inter) / float64(minLen)
 	jaccard := float64(inter) / float64(unionLen)
 	if overlapCoeff >= subGroupOverlapCoeffFloor || jaccard >= subGroupJaccardFloor {
@@ -343,12 +415,19 @@ func deriveSubGroupKey(sortedFiles []string) string {
 	if len(sortedFiles) == 0 {
 		return ""
 	}
-	base := path.Base(sortedFiles[0])
+	anchor := sortedFiles[0]
+	for _, f := range sortedFiles {
+		if !isHeaderLikeFile(f) {
+			anchor = f
+			break
+		}
+	}
+	base := path.Base(anchor)
 	ext := path.Ext(base)
 	stem := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(base, ext)))
 	if stem == "" {
 		h := fnv.New64a()
-		_, _ = h.Write([]byte(sortedFiles[0]))
+		_, _ = h.Write([]byte(anchor))
 		var b [8]byte
 		return "grp_" + hex.EncodeToString(h.Sum(b[:0]))[:8]
 	}
@@ -391,6 +470,8 @@ func sanitizeIncomingSubGroup(sg SubGroup) (SubGroup, []string, bool) {
 		Responsibility: resp,
 		Files:          fullFiles,
 		Confidence:     clampConfidence(sg.Confidence),
+		Editions:       normalizeTagList(sg.Editions, contracts.AtlasMaxSourceEditions),
+		Synthesized:    sg.Synthesized,
 	}, fullFiles, true
 }
 

@@ -16,7 +16,7 @@ import (
 	"github.com/opengits/worker-sidecar/internal/mdpat"
 )
 
-func bookAuditAIReview(ctx context.Context, llm LlmGatewayAPI, docs []BookAuditDoc, digests []bookAuditChapterDigest, uid string) ([]bookAuditDefect, error) {
+func bookAuditAIReview(ctx context.Context, llm LlmGatewayAPI, docs []BookAuditDoc, digests []bookAuditChapterDigest, existingAtlas, uid string) ([]bookAuditDefect, map[string]atlasChapterInsight, error) {
 	var outline []string
 	for i, d := range digests {
 		outline = append(outline, fmt.Sprintf("%d. %s (%s)", i+1, d.Title, d.Path))
@@ -24,6 +24,13 @@ func bookAuditAIReview(ctx context.Context, llm LlmGatewayAPI, docs []BookAuditD
 	var sb strings.Builder
 	for i, d := range digests {
 		fmt.Fprintf(&sb, "### Chapter %d: %s [%s]\n", i+1, d.Title, d.Path)
+		if len(d.Files) > 0 {
+			shown := d.Files
+			if len(shown) > 8 {
+				shown = shown[:8]
+			}
+			fmt.Fprintf(&sb, "- files: %s\n", strings.Join(shown, ", "))
+		}
 		fmt.Fprintf(&sb, "- chars: %d, code blocks: %d (mainline: %d, mainline anchored: %d, anchored: %d), deep-dive blocks: %d, mainline dense paras: %d, residual slots: %d, has allocated source files: %v\n",
 			d.CharCount, d.CodeBlocks, d.MainCodeBlocks, d.MainAnchored, d.AnchoredCount, d.DeepDives, d.MainDenseParas, d.Residuals, d.HasSourceFiles)
 		if d.Intro != "" {
@@ -40,18 +47,22 @@ func bookAuditAIReview(ctx context.Context, llm LlmGatewayAPI, docs []BookAuditD
 		}
 		sb.WriteString("\n")
 	}
+	vars := map[string]any{
+		"chapterOutline": strings.Join(outline, "\n"),
+		"chaptersDigest": sb.String(),
+	}
+	if trimmed := strings.TrimSpace(existingAtlas); trimmed != "" {
+		vars["existingAtlas"] = trimmed
+	}
 	res, err := withLlmRetry(ctx, func() (LlmTextResult, error) {
-		return llm.Complete(ctx, "book_final_audit", map[string]any{
-			"chapterOutline": strings.Join(outline, "\n"),
-			"chaptersDigest": sb.String(),
-		}, &uid)
+		return llm.Complete(ctx, "book_final_audit", vars, &uid)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var resp bookAuditAIResponse
 	if err := json.Unmarshal([]byte(normalizeSlotRepairJSON(res.Text)), &resp); err != nil {
-		return nil, fmt.Errorf("parse audit JSON: %w", err)
+		return nil, nil, fmt.Errorf("parse audit JSON: %w", err)
 	}
 	paths := make(map[string]bool, len(docs))
 	for _, d := range docs {
@@ -69,7 +80,21 @@ func bookAuditAIReview(ctx context.Context, llm LlmGatewayAPI, docs []BookAuditD
 		}
 		valid = append(valid, d)
 	}
-	return valid, nil
+	insights := make(map[string]atlasChapterInsight, len(resp.AtlasInsights))
+	for _, ins := range resp.AtlasInsights {
+		cp := strings.TrimSpace(ins.ChapterPath)
+		if !paths[cp] {
+			continue
+		}
+		ins.ChapterPath = cp
+		ins.Label = collapseWhitespace(ins.Label)
+		ins.Responsibility = collapseWhitespace(ins.Responsibility)
+		if ins.Responsibility == "" {
+			continue
+		}
+		insights[cp] = ins
+	}
+	return valid, insights, nil
 }
 
 func mergeBookAuditDefects(forced, aiDefects []bookAuditDefect) []bookAuditDefect {

@@ -72,6 +72,7 @@ type PrepareDoc struct {
 	RepoOwner    string
 	RepoName     string
 	Branch       string
+	Edition      string
 	GitSha       *string
 	RepoProfile  map[string]any
 	NavTree      json.RawMessage
@@ -126,10 +127,11 @@ type PrepareResult struct {
 		RepoProfile     map[string]any `json:"repoProfile,omitempty"`
 		SourceFiles     []string       `json:"sourceFiles,omitempty"`
 		Repository      struct {
-			Owner  string  `json:"owner"`
-			Repo   string  `json:"repo"`
-			Branch string  `json:"branch"`
-			GitSha *string `json:"gitSha"`
+			Owner   string  `json:"owner"`
+			Repo    string  `json:"repo"`
+			Branch  string  `json:"branch"`
+			Edition string  `json:"edition,omitempty"`
+			GitSha  *string `json:"gitSha"`
 		} `json:"repository"`
 	} `json:"doc"`
 	Chunker struct {

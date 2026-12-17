@@ -118,7 +118,7 @@ func TestRunBookAuditRepairsCommitOncePerChapter(t *testing.T) {
 	store.docs = auditBookFixture()
 	var refreshed []string
 
-	status, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{
+	status, _, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{
 		Llm: auditRepairLLM(t), OnIndexRefresh: func(repoID string) { refreshed = append(refreshed, repoID) },
 	}, store, prep, "user-1")
 
@@ -175,7 +175,7 @@ func TestRunBookAuditSwapOutcomes(t *testing.T) {
 			store.docs = auditBookFixture()
 			refreshed := 0
 
-			status, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{
+			status, _, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{
 				Llm: auditRepairLLM(t), OnIndexRefresh: func(string) { refreshed++ },
 			}, store, prep, "user-1")
 
@@ -200,7 +200,7 @@ func TestRunBookAuditSkipsWithoutCommitCapability(t *testing.T) {
 	store := &fakeBookAuditStore{docs: auditBookFixture()}
 	llm := auditRepairLLM(t)
 
-	status, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: llm}, store, prep, "user-1")
+	status, _, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: llm}, store, prep, "user-1")
 
 	require.NoError(t, err)
 	assert.Equal(t, bookAuditStatusSkippedNoCommitStore, status, "无写回能力不盖 done")
@@ -242,7 +242,7 @@ func TestRunBookAuditSkipsWithoutAuthor(t *testing.T) {
 		return LlmTextResult{}, nil
 	}}
 
-	status, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: llm}, store, prep, "")
+	status, _, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: llm}, store, prep, "")
 
 	require.NoError(t, err)
 	assert.Equal(t, bookAuditStatusSkippedNoAuthor, status)
@@ -259,7 +259,7 @@ func TestRunBookAuditAuthorFallsBackToOwner(t *testing.T) {
 	store := &fakeBookAuditCommitStore{swapOK: true}
 	store.docs = auditBookFixture()
 
-	status, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: auditRepairLLM(t)}, store, prep, "")
+	status, _, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: auditRepairLLM(t)}, store, prep, "")
 
 	require.NoError(t, err)
 	assert.Equal(t, bookAuditStatusDone, status)

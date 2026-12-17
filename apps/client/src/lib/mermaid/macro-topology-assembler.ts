@@ -1,37 +1,24 @@
+import type {
+  MacroTopologyDTO,
+  MacroTopologyEdgeDTO,
+  MacroTopologyNodeDTO,
+} from '@/lib/schemas/import-job';
 import { stripMermaidDangerousHtml } from './xss-guard';
 
-export interface MacroTopologyNode {
-  id: string;
-  path: string;
-  name: string;
-  subtitle?: string;
-  role?: string;
-  fileCount: number;
-  loc: number;
-  hotness: number;
+/**
+ * Runtime transport topology node derived from the persisted MacroTopologyNodeSchema SSOT.
+ * `structHash` is a transient freshness fingerprint from Go sidecar and intentionally excluded from persistence.
+ */
+export type MacroTopologyNode = MacroTopologyNodeDTO & {
   structHash?: string;
-  topExports?: string[];
-  primaryLang?: string;
-}
+};
 
-export interface MacroTopologyEdge {
-  from: string;
-  to: string;
-  weight: number;
-  symbols?: string[];
-  label?: string;
-}
+export type MacroTopologyEdge = MacroTopologyEdgeDTO;
 
-export interface MacroTopology {
-  scope: string;
-  scale: number;
-  strategy: string;
+export type MacroTopology = Omit<MacroTopologyDTO, 'nodes' | 'edges'> & {
   nodes: MacroTopologyNode[];
   edges: MacroTopologyEdge[];
-  rawMermaid: string;
-  mermaid: string;
-  summary?: string;
-}
+};
 
 export interface DiagramLlmNode {
   id: string;

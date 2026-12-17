@@ -1513,13 +1513,13 @@ describe('purpose 级 deadline（registry.timeoutMs 网关单点强制）', () =
         }) as never,
       };
       const resultPromise = runLlmGatewayGenerate(
-        { purpose: 'diagram_architecture_macro_v1', variables: { nodes: [], edges: [], rawMermaid: 'graph TD; a-->b' } },
+        { purpose: 'webdoc_topology_scout', variables: { entryUrl: 'https://example.com', siteTitle: 'Docs' } },
         deps,
       );
-      const result = await vi.advanceTimersByTimeAsync(3000).then(() => resultPromise);
+      const result = await vi.advanceTimersByTimeAsync(8000).then(() => resultPromise);
       expect(result.ok).toBe(false);
       expect(result.code).toBe('GENERATION_FAILED');
-      expect(result.message).toContain('timed out after 3000ms');
+      expect(result.message).toContain('timed out after 8000ms');
       // abort 级联契约：到期信号必须传导进 AI SDK 漏斗（弃赛且掐线）
       expect(seenSignals[0]).toBeInstanceOf(AbortSignal);
       expect(seenSignals[0]?.aborted).toBe(true);

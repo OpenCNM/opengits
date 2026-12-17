@@ -50,7 +50,7 @@ func TestBuildAtlasNodesFromEdition(t *testing.T) {
 			"modules/vector-sets": "hash_vset_v1",
 		}
 
-		nodes := BuildAtlasNodesFromEdition("Redis", "Redis", "3265c9f5", "ed_1d058268", docs, snaps, dirHashes)
+		nodes := BuildAtlasNodesFromEdition("Redis", "Redis", "3265c9f5", "ed_1d058268", docs, snaps, dirHashes, nil)
 		require.Len(t, nodes, 2)
 
 		byPath := map[string]atlas.Node{}
@@ -81,11 +81,56 @@ func TestBuildAtlasNodesFromEdition(t *testing.T) {
 		assert.Equal(t, []string{"ed_1d058268"}, vsetNode.SourceEditions)
 	})
 
+	t.Run("prefers objective book_final_audit atlasInsights and AST-resolved fence symbols over fallback snapshot wording", func(t *testing.T) {
+		docs := []BookAuditDoc{
+			{
+				Path:  "chapters/02.mdx",
+				Title: "第 2 章：少即是多：sds 的美学",
+				Content: "## 结构\n\n```c // src/sds.c#sdsnewlen\nsds sdsnewlen(const void *init, size_t initlen) { return NULL; }\n```\n",
+			},
+			{
+				Path:    "chapters/03.mdx",
+				Title:   "第 3 章：渐进式 Rehash 哲学",
+				Content: "```c // src/dict.c#dictRehash\nint dictRehash(dict *d, int n) { return 0; }\n```\n",
+			},
+		}
+		snaps := map[string]*cluster.ModuleSnapshot{
+			"chapters/02.mdx": {Summary: "精读 sds 对比冗余写法的教学腔", Files: []string{"src/sds.c", "src/sds.h"}},
+			"chapters/03.mdx": {Summary: "剖析 dict 双表迁移哲学", Files: []string{"src/dict.c", "src/dict.h"}},
+		}
+		insights := map[string]atlasChapterInsight{
+			"chapters/02.mdx": {
+				ChapterPath:    "chapters/02.mdx",
+				Label:          "动态字符串 (SDS)",
+				Responsibility: "提供二进制安全、分级头部与预分配内存的动态字符串实现",
+			},
+		}
+		nodes := BuildAtlasNodesFromEdition("redis", "redis", "sha2", "ed_2", docs, snaps, map[string]string{"src": "h_src"}, insights)
+		require.Len(t, nodes, 1)
+		src := nodes[0]
+		assert.Contains(t, src.Capabilities, "sdsnewlen", "AST-resolved fence anchor symbol must enter capabilities")
+		assert.Contains(t, src.Capabilities, "dictRehash")
+
+		byKey := map[string]atlas.SubGroup{}
+		for _, sg := range src.SubGroups {
+			byKey[sg.Key] = sg
+		}
+		assert.Equal(t, "动态字符串 (SDS)", byKey["sds"].Label)
+		assert.Equal(t, "提供二进制安全、分级头部与预分配内存的动态字符串实现", byKey["sds"].Responsibility)
+		assert.True(t, byKey["sds"].Synthesized)
+		assert.Equal(t, []string{"ed_2"}, byKey["sds"].Editions)
+		// Chapters without an insight cleanly fall back to ModuleSnapshot.Summary.
+		assert.Equal(t, "剖析 dict 双表迁移哲学", byKey["dict"].Responsibility)
+		assert.False(t, byKey["dict"].Synthesized)
+		assert.Equal(t, []string{"ed_2"}, byKey["dict"].Editions)
+	})
+
 	t.Run("skips web-docs pseudo repositories", func(t *testing.T) {
 		nodes := BuildAtlasNodesFromEdition(
 			"web-docs", "nextjs", "sha1", "ed1",
 			[]BookAuditDoc{{Path: "01.mdx", Title: "Intro", Content: "Body"}},
 			map[string]*cluster.ModuleSnapshot{"01.mdx": {Summary: "S", Files: []string{"docs/a.md"}}},
+			nil,
 			nil,
 		)
 		assert.Empty(t, nodes)

@@ -146,7 +146,7 @@ func TestBookAuditAIReviewHardValidation(t *testing.T) {
 	t.Helper()
 	docs := []BookAuditDoc{{ID: "d1", Path: "chapters/01.mdx", Title: "甲", Content: "x"}}
 	digests := []bookAuditChapterDigest{{
-		Path: "chapters/01.mdx", Title: "甲", CharCount: 10, CodeBlocks: 1,
+		Path: "chapters/01.mdx", Title: "甲", Files: []string{"src/sds.c", "src/sds.h"}, CharCount: 10, CodeBlocks: 1,
 		Candidates: []string{"[thin_code] only one code block"},
 	}}
 
@@ -155,18 +155,26 @@ func TestBookAuditAIReviewHardValidation(t *testing.T) {
 			assert.Equal(t, "book_final_audit", purpose)
 			digestStr, _ := vars["chaptersDigest"].(string)
 			assert.Contains(t, digestStr, "[thin_code] only one code block", "确定性候选信号必须进入 AI 摘要")
+			assert.Contains(t, digestStr, "- files: src/sds.c, src/sds.h", "生产源码文件清单必须进入 AI 摘要")
+			assert.Equal(t, "- src [SDS]: 旧描述 (src/sds.c)", vars["existingAtlas"])
 			return LlmTextResult{Text: "```json\n{\"defects\":[" +
 				"{\"chapterPath\":\"chapters/01.mdx\",\"issueType\":\"intro_mismatch\",\"fixHint\":\"h1\"}," +
 				"{\"chapterPath\":\"chapters/99.mdx\",\"issueType\":\"intro_mismatch\",\"fixHint\":\"幻觉路径\"}," +
 				"{\"chapterPath\":\"chapters/01.mdx\",\"issueType\":\"alien_type\",\"fixHint\":\"非法枚举\"}" +
+				"],\"atlasInsights\":[" +
+				"{\"chapterPath\":\"chapters/01.mdx\",\"label\":\"动态字符串 (SDS)\",\"responsibility\":\"提供二进制安全与变长头部字符串实现\"}," +
+				"{\"chapterPath\":\"chapters/99.mdx\",\"label\":\"幻觉\",\"responsibility\":\"应被白名单过滤\"}" +
 				"]}\n```", FinishReason: "stop"}, nil
 		},
 	}
 
-	defects, err := bookAuditAIReview(context.Background(), mockLlm, docs, digests, "u1")
+	defects, insights, err := bookAuditAIReview(context.Background(), mockLlm, docs, digests, "- src [SDS]: 旧描述 (src/sds.c)", "u1")
 	require.NoError(t, err)
 	require.Len(t, defects, 1)
 	assert.Equal(t, "chapters/01.mdx", defects[0].ChapterPath)
+	require.Len(t, insights, 1)
+	assert.Equal(t, "动态字符串 (SDS)", insights["chapters/01.mdx"].Label)
+	assert.Equal(t, "提供二进制安全与变长头部字符串实现", insights["chapters/01.mdx"].Responsibility)
 }
 
 func TestBookAuditHealthCheckChapterRefsAndDigest(t *testing.T) {
@@ -625,7 +633,7 @@ func TestBookAuditUngroundedSourceSelectionGate_TableDriven(t *testing.T) {
 				},
 			}
 
-			status, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: llm}, store, prep, "user-1")
+			status, _, err := runBookAudit(context.Background(), cfg, TranscriptionBodyDeps{Llm: llm}, store, prep, "user-1")
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantStatus, status)
 		})
