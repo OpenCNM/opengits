@@ -394,5 +394,9 @@ describe('edition-languages', () => {
       mainTitle: '单行完整章节标题',
       subtitle: null,
     });
+    expect(splitChapterHeading('以代码设计美学为主线精读核心源码：sds…')).toEqual({
+      mainTitle: '以代码设计美学为主线精读核心源码',
+      subtitle: null,
+    });
   });
 });

@@ -28,6 +28,12 @@ export function splitChapterHeading(cleanTitle: string): SplitChapterHeading {
     return { mainTitle: trimmed, subtitle: null };
   }
 
+  // Drop mangled truncated stumps like "sds..." or "sds…" produced by upstream fixed-length clipping.
+  const isTruncatedStump = /(?:…|\.{3})$/.test(subtitle) && subtitle.replace(/(?:…|\.{3})+$/, '').trim().length <= 6;
+  if (isTruncatedStump) {
+    return { mainTitle, subtitle: null };
+  }
+
   return { mainTitle, subtitle };
 }
 

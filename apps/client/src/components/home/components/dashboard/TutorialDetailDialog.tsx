@@ -590,7 +590,21 @@ export function TutorialDetailDialog(props: TutorialDetailDialogProps) {
                   const chipFee = chip.shelfFeeEstimate ?? 0;
 
                   const displayLabel = resolveEditionChipDisplayLabel(chip);
-                  const { mainTitle: editionMainTitle, subtitle: editionSubtitle } = splitChapterHeading(displayLabel);
+                  const chipProfileObj =
+                    chip.repoProfile && typeof chip.repoProfile === 'object'
+                      ? (chip.repoProfile as Record<string, unknown>)
+                      : null;
+                  const fullFocusSummary =
+                    typeof chipProfileObj?.focusSummary === 'string' ? chipProfileObj.focusSummary.trim() : '';
+                  const labelPrefix = displayLabel.replace(/(?:…|\.{3})+$/, '').trim();
+                  const resolvedEditionHeading =
+                    fullFocusSummary &&
+                    labelPrefix.length >= 6 &&
+                    /(?:…|\.{3})$/.test(displayLabel) &&
+                    fullFocusSummary.startsWith(labelPrefix)
+                      ? fullFocusSummary
+                      : displayLabel;
+                  const { mainTitle: editionMainTitle, subtitle: editionSubtitle } = splitChapterHeading(resolvedEditionHeading);
 
                   const chipMetaParts: string[] = [];
                   if (Array.isArray(chip.transcriptionModels) && chip.transcriptionModels.length > 0) {
