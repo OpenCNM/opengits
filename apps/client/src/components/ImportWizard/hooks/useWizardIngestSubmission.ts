@@ -3,6 +3,7 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { toastManager } from '@/components/ui/toast';
 import { STORAGE_KEYS, WEB_DOC_OWNER } from '@/lib/constants';
+import { resolveCanonicalStylePackId } from '@/lib/style-pack/presets';
 import { ENGINE_CONFIG } from '@/lib/config';
 import { cancelWizardTranslation } from './useWizardTranslation';
 import { subscribeImportJob, type ImportJobEventData, type ImportJobSubscription } from '@/lib/jobs/import-job-subscription';
@@ -69,6 +70,7 @@ export interface BuildGithubIngestPayloadInput {
   targetLanguage: string;
   customPrompt: string;
   transcriptionPreset: string;
+  stylePackId?: string;
   activeModel: string;
   effectiveCreateEdition: boolean;
   editionLabel: string;
@@ -93,6 +95,10 @@ export function buildGithubIngestPayload(input: BuildGithubIngestPayloadInput) {
     rawBookBrief && typeof rawBookBrief === 'object' && !Array.isArray(rawBookBrief)
       ? (rawBookBrief as Record<string, unknown>)
       : undefined;
+  const effectiveStylePackId = resolveCanonicalStylePackId(
+    input.stylePackId,
+    input.transcriptionPreset,
+  );
   return {
     owner: scoutData?.owner,
     repo: scoutData?.repo,
@@ -105,6 +111,7 @@ export function buildGithubIngestPayload(input: BuildGithubIngestPayloadInput) {
     targetLanguage: input.targetLanguage,
     customPrompt: input.customPrompt,
     transcriptionPreset: input.transcriptionPreset,
+    ...(effectiveStylePackId ? { stylePackId: effectiveStylePackId } : {}),
     model: input.activeModel || undefined,
     transcriptionModel: input.activeModel || undefined,
     createEdition: input.effectiveCreateEdition,
@@ -579,6 +586,7 @@ export function useWizardIngestSubmission(locale?: string) {
       targetLanguage,
       customPrompt,
       transcriptionPreset,
+      stylePackId,
       aiCondensation,
       teachingDepth,
       category,
@@ -619,6 +627,7 @@ export function useWizardIngestSubmission(locale?: string) {
             targetLanguage,
             customPrompt,
             transcriptionPreset,
+            stylePackId,
             aiCondensation,
             teachingDepth,
           })
@@ -707,6 +716,7 @@ export function useWizardIngestSubmission(locale?: string) {
         targetLanguage,
         customPrompt,
         transcriptionPreset,
+        stylePackId,
         activeModel,
         effectiveCreateEdition,
         editionLabel,

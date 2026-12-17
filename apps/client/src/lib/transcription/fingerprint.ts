@@ -1,4 +1,5 @@
 import { resolveTranscriptionPreset } from '@/lib/transcription-presets';
+import { isStylePackDisabledForPreset } from '@/lib/style-pack/presets';
 
 export type FingerprintDocContext = {
   repositoryId: string;
@@ -16,6 +17,7 @@ export function fingerprintInputsFor(
   options: {
     targetLanguage?: string;
     transcriptionPreset?: string;
+    stylePackId?: string;
     teachingDepth?: string;
     aiCondensation?: string;
     customPrompt?: string;
@@ -28,6 +30,13 @@ export function fingerprintInputsFor(
   };
   const transcriptionPreset = options.transcriptionPreset ?? profileStr('transcriptionPreset');
   const preset = resolveTranscriptionPreset(transcriptionPreset);
+  const rawStylePackId =
+    (typeof options.stylePackId === 'string' && options.stylePackId.trim() !== ''
+      ? options.stylePackId
+      : undefined) ?? profileStr('stylePackId');
+  const stylePackId = isStylePackDisabledForPreset(transcriptionPreset)
+    ? undefined
+    : rawStylePackId;
   return {
     repositoryId: doc.repositoryId,
     path: doc.path,
@@ -35,6 +44,7 @@ export function fingerprintInputsFor(
     lang: options.targetLanguage ?? profileStr('targetLanguage') ?? '',
     model,
     preset: transcriptionPreset,
+    ...(stylePackId ? { stylePackId } : {}),
     teachingDepth: options.teachingDepth ?? preset.defaults?.teachingDepth,
     aiCondensation: options.aiCondensation ?? preset.defaults?.aiCondensation,
     customPrompt: options.customPrompt ?? profileStr('transcriptionPrompt'),

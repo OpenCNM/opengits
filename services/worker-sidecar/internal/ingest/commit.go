@@ -306,6 +306,11 @@ func commitIngest(
 		"customPrompt":        o.CustomPrompt,
 		"aiCondensation":      o.AiCondensation,
 	}
+	if spID := strings.TrimSpace(o.StylePackId); spID != "" &&
+		!strings.EqualFold(strings.TrimSpace(o.TranscriptionPreset), "cheatsheet") &&
+		!strings.EqualFold(strings.TrimSpace(o.TranscriptionPreset), "faithful") {
+		transcriptionOptions["stylePackId"] = spID
+	}
 	overrideModel := strings.TrimSpace(o.TranscriptionModel)
 	if overrideModel == "" {
 		overrideModel = strings.TrimSpace(o.Model)

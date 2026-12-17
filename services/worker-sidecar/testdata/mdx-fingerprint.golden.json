@@ -307,6 +307,104 @@
         "aiCondensation": "tldr"
       },
       "expectedFingerprint": "cba0e8134cf7e910a566ffceb7c87da21ce14cef4c794ae5c976144278a20f82"
+    },
+    {
+      "name": "style-pack-from-profile",
+      "doc": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "repoProfile": {
+          "transcriptionPreset": "standard",
+          "stylePackId": "official:engineer-notes@v1"
+        }
+      },
+      "model": "m",
+      "options": {},
+      "expectedInputs": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "model": "m",
+        "preset": "standard",
+        "stylePackId": "official:engineer-notes@v1",
+        "teachingDepth": "standard",
+        "aiCondensation": "balanced"
+      },
+      "expectedFingerprint": "7c3f33507699fcbcbadbe9802c867e42a1b9c332690972ab73070cb17d0ccbcd"
+    },
+    {
+      "name": "style-pack-option-overrides-profile",
+      "doc": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "repoProfile": {
+          "transcriptionPreset": "deep",
+          "stylePackId": "official:engineer-notes@v1"
+        }
+      },
+      "model": "m",
+      "options": {
+        "stylePackId": "official:veteran-brief@v1"
+      },
+      "expectedInputs": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "model": "m",
+        "preset": "deep",
+        "stylePackId": "official:veteran-brief@v1",
+        "teachingDepth": "deep"
+      },
+      "expectedFingerprint": "b336673bc81b35eeeece1e1527f2cff1d1112357f0bdf905a43e70c7ff879655"
+    },
+    {
+      "name": "style-pack-ignored-on-cheatsheet",
+      "doc": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "repoProfile": {
+          "stylePackId": "official:engineer-notes@v1"
+        }
+      },
+      "model": "m",
+      "options": {
+        "transcriptionPreset": "cheatsheet"
+      },
+      "expectedInputs": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "model": "m",
+        "preset": "cheatsheet",
+        "aiCondensation": "tldr"
+      },
+      "expectedFingerprint": "02ddad2646d6c6e9b707581f616e9ad59c6d62f9f27121d14e54f22ecf21eb17"
+    },
+    {
+      "name": "style-pack-ignored-on-faithful",
+      "doc": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "repoProfile": {}
+      },
+      "model": "m",
+      "options": {
+        "transcriptionPreset": "faithful",
+        "stylePackId": "official:engineer-notes@v1"
+      },
+      "expectedInputs": {
+        "repositoryId": "repo-uuid-1",
+        "path": "docs/guide/getting-started.md",
+        "gitSha": "abc123def456",
+        "model": "m",
+        "preset": "faithful",
+        "aiCondensation": "faithful"
+      },
+      "expectedFingerprint": "86c940c6ac7297ac6115f3e826a1b9367607ed281af998b6f5c508cbe25ed589"
     }
   ]
 }

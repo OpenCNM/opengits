@@ -52,6 +52,7 @@ type FingerprintInput struct {
 	Lang           string
 	Model          string
 	Preset         string
+	StylePackId    string
 	TeachingDepth  string
 	AICondensation string
 	CustomPrompt   string
@@ -69,6 +70,7 @@ func computeRequestFingerprint(in FingerprintInput) string {
 		{"path", strings.TrimSpace(in.Path)},
 		{"preset", strings.TrimSpace(in.Preset)},
 		{"repositoryId", strings.TrimSpace(in.RepositoryId)},
+		{"stylePackId", strings.TrimSpace(in.StylePackId)},
 		{"teachingDepth", strings.TrimSpace(in.TeachingDepth)},
 	}
 	var filtered []kv
@@ -165,6 +167,13 @@ func fingerprintInputsFor(doc *PrepareDoc, model string, opts *PrepareOptions) F
 	if aiCondensation == "" {
 		aiCondensation = presetAiCondensation[resolved]
 	}
+	stylePackId := opts.StylePackId
+	if strings.TrimSpace(stylePackId) == "" {
+		stylePackId = profileStr(profile, "stylePackId")
+	}
+	if strings.EqualFold(strings.TrimSpace(preset), "cheatsheet") || strings.EqualFold(strings.TrimSpace(preset), "faithful") {
+		stylePackId = ""
+	}
 	return FingerprintInput{
 		RepositoryId:   doc.RepositoryID,
 		Path:           doc.Path,
@@ -172,6 +181,7 @@ func fingerprintInputsFor(doc *PrepareDoc, model string, opts *PrepareOptions) F
 		Lang:           lang,
 		Model:          model,
 		Preset:         preset,
+		StylePackId:    stylePackId,
 		TeachingDepth:  teachingDepth,
 		AICondensation: aiCondensation,
 		CustomPrompt:   customPrompt,
@@ -236,10 +246,20 @@ func PrepareDocumentBody(ctx context.Context, cfg Config, patterns Patterns, sto
 		return nil, fmt.Errorf("prepare load document: %w", err)
 	}
 
-	effective := struct{ tl, cp, tp, ac, td string }{
+	effective := struct{ tl, cp, tp, sp, ac, td string }{
 		tl: firstNonEmpty(opts.TargetLanguage, profileStr(doc.RepoProfile, "targetLanguage")),
 		cp: firstNonEmpty(opts.CustomPrompt, profileStr(doc.RepoProfile, "transcriptionPrompt")),
 		tp: firstNonEmpty(opts.TranscriptionPreset, profileStr(doc.RepoProfile, "transcriptionPreset")),
+		sp: func() string {
+			preset := firstNonEmpty(opts.TranscriptionPreset, profileStr(doc.RepoProfile, "transcriptionPreset"))
+			if strings.EqualFold(strings.TrimSpace(preset), "cheatsheet") || strings.EqualFold(strings.TrimSpace(preset), "faithful") {
+				return ""
+			}
+			if strings.TrimSpace(opts.StylePackId) != "" {
+				return strings.TrimSpace(opts.StylePackId)
+			}
+			return strings.TrimSpace(profileStr(doc.RepoProfile, "stylePackId"))
+		}(),
 		ac: func() string {
 			if opts.AICondensation != "" {
 				return opts.AICondensation
@@ -369,6 +389,7 @@ func PrepareDocumentBody(ctx context.Context, cfg Config, patterns Patterns, sto
 	res.Effective.TargetLanguage = strPtrOrNil(effective.tl)
 	res.Effective.CustomPrompt = strPtrOrNil(effective.cp)
 	res.Effective.TranscriptionPreset = strPtrOrNil(effective.tp)
+	res.Effective.StylePackId = strPtrOrNil(effective.sp)
 	res.Effective.AICondensation = strPtrOrNil(effective.ac)
 	res.Effective.TeachingDepth = strPtrOrNil(effective.td)
 	res.Effective.ForceEnhance = opts.ForceEnhance

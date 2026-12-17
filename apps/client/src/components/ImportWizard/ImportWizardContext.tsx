@@ -82,6 +82,8 @@ interface ImportWizardContextType {
   setTeachingDepth: (depth: 'overview' | 'standard' | 'deep') => void;
   transcriptionPreset: string;
   applyTranscriptionPreset: (presetId: string) => void;
+  stylePackId: string;
+  setStylePackId: (stylePackId: string) => void;
   createEdition: boolean;
   setCreateEdition: (create: boolean) => void;
   editionLabel: string;
@@ -158,7 +160,7 @@ export function ImportWizardProvider({ children }: { children: ReactNode }) {
     isOpen, step, subStep, importMode, webScoutPhase, url, loading, isReauthorizing, prefixLoading, isTranslatingOutline,
     hasAutoTranslated, translatingIndices, scoutData, userPrefs,
     recommendedPrefix, selectedPrefix, menuStyle, targetLanguage, customPrompt,
-    aiCondensation, teachingDepth, transcriptionPreset, createEdition, editionLabel, ackCost,
+    aiCondensation, teachingDepth, transcriptionPreset, stylePackId, createEdition, editionLabel, ackCost,
     versionLabel, customExtensions, isPublic, category, selectedTags, customTagInput,
     tagPool, customOutline, collapsedCategories, isOutlineDirty, outlineExcluded, showEmptyCategoryDialog, emptyCategoriesCount,
     showConfirmCloseDialog, showIngestAbortDialog, ingestFailed,
@@ -170,7 +172,7 @@ export function ImportWizardProvider({ children }: { children: ReactNode }) {
   const {
     setIsOpen, setStep, setSubStep, setWebScoutPhase, setUrl, setLoading, setIsReauthorizing, setPrefixLoading,
     setUserPrefs, setMenuStyle, setTargetLanguage,
-    setCustomPrompt, setAiCondensation, setTeachingDepth, setTranscriptionPreset,
+    setCustomPrompt, setAiCondensation, setTeachingDepth, setTranscriptionPreset, setStylePackId,
     setCreateEdition, setEditionLabel, setAckCost, setVersionLabel, setCustomExtensions, setIsPublic,
     setCategory, setSelectedTags, setCustomTagInput, setTagPool, setCustomOutline,
     setCollapsedCategories, setIsOutlineDirty,
@@ -325,6 +327,7 @@ return (
       selectedPrefix, setSelectedPrefix: handleSelectPrefix, menuStyle, setMenuStyle,
       targetLanguage, setTargetLanguage, customPrompt, setCustomPrompt,
       transcriptionPreset, applyTranscriptionPreset,
+      stylePackId, setStylePackId,
       createEdition, setCreateEdition, editionLabel, setEditionLabel,
       aiCondensation, setAiCondensation, teachingDepth, setTeachingDepth, ackCost, setAckCost,
       versionLabel, setVersionLabel, customExtensions, setCustomExtensions,

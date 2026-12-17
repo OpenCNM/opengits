@@ -470,6 +470,7 @@ func (c *TranscriptionCoordinator) runPrepare(ctx context.Context, documentId, r
 			TargetLanguage       string `json:"targetLanguage"`
 			CustomPrompt         string `json:"customPrompt"`
 			TranscriptionPreset  string `json:"transcriptionPreset"`
+			StylePackId          string `json:"stylePackId"`
 			AICondensation       string `json:"aiCondensation"`
 			TeachingDepth        string `json:"teachingDepth"`
 		}
@@ -483,6 +484,7 @@ func (c *TranscriptionCoordinator) runPrepare(ctx context.Context, documentId, r
 			prepareOpts.TargetLanguage = o.TargetLanguage
 			prepareOpts.CustomPrompt = o.CustomPrompt
 			prepareOpts.TranscriptionPreset = o.TranscriptionPreset
+			prepareOpts.StylePackId = o.StylePackId
 			prepareOpts.AICondensation = o.AICondensation
 			prepareOpts.TeachingDepth = o.TeachingDepth
 		}

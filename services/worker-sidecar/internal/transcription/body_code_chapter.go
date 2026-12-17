@@ -235,6 +235,16 @@ func runCodeChapterTranscription(ctx context.Context, cfg Config, deps BodyDeps,
 	isCheatsheet := strings.EqualFold(stylePreset, "cheatsheet")
 
 	stylePackSnapshot, stylePackID, allowedOpeningMoves := extractStylePackFromProfile(prep.Doc.RepoProfile, isFaithful || isCheatsheet)
+	if !isFaithful && !isCheatsheet && prep.Effective.StylePackId != nil && strings.TrimSpace(*prep.Effective.StylePackId) != "" {
+		overrideID := strings.TrimSpace(*prep.Effective.StylePackId)
+		if stylePackSnapshot != nil {
+			if snapID, ok := stylePackSnapshot["id"].(string); !ok || !strings.EqualFold(strings.TrimSpace(snapID), overrideID) {
+				stylePackSnapshot = nil
+				allowedOpeningMoves = nil
+			}
+		}
+		stylePackID = overrideID
+	}
 	hasStylePack := stylePackSnapshot != nil || stylePackID != ""
 
 	var bookBrief *cognitive.BookNarrativeBrief

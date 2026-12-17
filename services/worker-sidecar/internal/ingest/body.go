@@ -186,6 +186,8 @@ type EnvelopeOptions struct {
 	UseAi                bool               `json:"useAi"`
 	CustomPrompt         string             `json:"customPrompt"`
 	TranscriptionPreset  string             `json:"transcriptionPreset"`
+	StylePackId          string             `json:"stylePackId"`
+	StylePackSnapshot    json.RawMessage    `json:"stylePackSnapshot"`
 	EditionLabel         string             `json:"editionLabel"`
 	FocusSummary         string             `json:"focusSummary"`
 	IntentMode           string             `json:"intentMode"`

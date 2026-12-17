@@ -21,6 +21,7 @@ export interface RequestFingerprintInput {
   lang?: string;
   model: string;
   preset?: string | null;
+  stylePackId?: string | null;
   teachingDepth?: string | number | null;
   aiCondensation?: string | boolean | null;
   customPrompt?: string | null;

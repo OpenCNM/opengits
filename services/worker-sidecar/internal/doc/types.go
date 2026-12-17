@@ -85,6 +85,7 @@ type PrepareOptions struct {
 	TargetLanguage       string
 	CustomPrompt         string
 	TranscriptionPreset  string
+	StylePackId          string
 	AICondensation       string
 	TeachingDepth        string
 	UserID               string
@@ -109,6 +110,7 @@ type PrepareResult struct {
 		TargetLanguage      *string `json:"targetLanguage"`
 		CustomPrompt        *string `json:"customPrompt"`
 		TranscriptionPreset *string `json:"transcriptionPreset"`
+		StylePackId         *string `json:"stylePackId,omitempty"`
 		AICondensation      *string `json:"aiCondensation"`
 		TeachingDepth       *string `json:"teachingDepth,omitempty"`
 		ForceEnhance        bool    `json:"forceEnhance"`

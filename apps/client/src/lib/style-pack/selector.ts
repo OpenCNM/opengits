@@ -85,12 +85,23 @@ export function formatStylePackForCompiler(
   const moves = pack.moveGrammar.openingMoves.join(' | ');
   const transitions = pack.moveGrammar.sectionTransitions.join(' ; ');
   const q = pack.visualQuota;
+  const normalizedSuggested =
+    typeof suggestedOpeningMove === 'string' && suggestedOpeningMove.trim()
+      ? (suggestedOpeningMove.trim().toLowerCase().replace(/-/g, '_') as OpeningMove)
+      : undefined;
+  // Clamp out-of-pack recommendations (e.g. when Go sidecar only had a packId without snapshot)
+  // so Phase 1 never receives a recommended move outside Allowed Opening Moves.
+  const effectiveSuggested = normalizedSuggested
+    ? pack.moveGrammar.openingMoves.includes(normalizedSuggested)
+      ? normalizedSuggested
+      : pack.moveGrammar.openingMoves[0]
+    : undefined;
   const lines = [
     STYLE_PACK_COMPILER_HEADER,
     `- Active StylePack: ${pack.name} (${pack.id})`,
     `- Allowed Opening Moves: ${moves}`,
-    ...(suggestedOpeningMove
-      ? [`- Recommended Opening Move For This Chapter (chosen deterministically to vary pacing across parallel chapters): ${suggestedOpeningMove}`]
+    ...(effectiveSuggested
+      ? [`- Recommended Opening Move For This Chapter (chosen deterministically to vary pacing across parallel chapters): ${effectiveSuggested}`]
       : []),
     `- Preferred Section Transitions: ${transitions}`,
     `- Code Cadence: ${CODE_INTRO_LABELS[pack.codeCadence.introBeforeCode]}`,

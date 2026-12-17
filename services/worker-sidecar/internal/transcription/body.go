@@ -137,6 +137,9 @@ func finalizeOptions(prep *PrepareResult, userId string) map[string]any {
 	if v := prep.Effective.TranscriptionPreset; v != nil {
 		opts["transcriptionPreset"] = *v
 	}
+	if v := prep.Effective.StylePackId; v != nil {
+		opts["stylePackId"] = *v
+	}
 	if v := prep.Effective.AICondensation; v != nil {
 		opts["aiCondensation"] = *v
 	}

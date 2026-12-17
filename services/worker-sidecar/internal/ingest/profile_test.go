@@ -402,6 +402,68 @@ func TestApplyEnvelopeProfileExtras_BookBrief(t *testing.T) {
 	}
 }
 
+func TestApplyEnvelopeProfileExtras_StylePack(t *testing.T) {
+	const snapJSON = `{"version":1,"id":"official:engineer-notes@v1","name":"工程师手记"}`
+	tests := []struct {
+		name         string
+		preset       string
+		stylePackID  string
+		styleSnap    string
+		seedProfile  map[string]any
+		wantID       string
+		wantHasSnap  bool
+	}{
+		{
+			name:        "standard preset persists canonical stylePackId and frozen snapshot",
+			preset:      "standard",
+			stylePackID: "official:engineer-notes@v1",
+			styleSnap:   snapJSON,
+			wantID:      "official:engineer-notes@v1",
+			wantHasSnap: true,
+		},
+		{
+			name:        "cheatsheet preset strips stylePackId and stale snapshot",
+			preset:      "cheatsheet",
+			stylePackID: "official:engineer-notes@v1",
+			styleSnap:   snapJSON,
+			seedProfile: map[string]any{"stylePackId": "official:engineer-notes@v1", "stylePackSnapshot": map[string]any{"id": "x"}},
+			wantID:      "",
+			wantHasSnap: false,
+		},
+		{
+			name:        "faithful preset strips stylePackId and snapshot",
+			preset:      "faithful",
+			stylePackID: "official:veteran-brief@v1",
+			styleSnap:   snapJSON,
+			wantID:      "",
+			wantHasSnap: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := map[string]any{}
+			for k, v := range tt.seedProfile {
+				m[k] = v
+			}
+			applyEnvelopeProfileExtras(m, EnvelopeOptions{
+				TranscriptionPreset: tt.preset,
+				StylePackId:         tt.stylePackID,
+				StylePackSnapshot:   json.RawMessage(tt.styleSnap),
+			}, "", "")
+			if tt.wantID == "" {
+				assert.NotContains(t, m, "stylePackId")
+			} else {
+				assert.Equal(t, tt.wantID, m["stylePackId"])
+			}
+			if tt.wantHasSnap {
+				assert.Contains(t, m, "stylePackSnapshot")
+			} else {
+				assert.NotContains(t, m, "stylePackSnapshot")
+			}
+		})
+	}
+}
+
 func TestBuildSnapshotsFromCustomOutline_ChapterRoles(t *testing.T) {
 	tests := []struct {
 		name       string

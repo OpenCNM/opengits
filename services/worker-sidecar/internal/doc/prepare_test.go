@@ -70,6 +70,7 @@ type FixtureOptions struct {
 	TargetLanguage      *string `json:"targetLanguage"`
 	CustomPrompt        *string `json:"customPrompt"`
 	TranscriptionPreset *string `json:"transcriptionPreset"`
+	StylePackId         *string `json:"stylePackId"`
 	AICondensation      *string `json:"aiCondensation"`
 	TeachingDepth       *string `json:"teachingDepth"`
 }
@@ -92,6 +93,7 @@ func (o FixtureOptions) toPrepareOptions(t *testing.T) *PrepareOptions {
 		TargetLanguage:      derefStrPtr(o.TargetLanguage),
 		CustomPrompt:        derefStrPtr(o.CustomPrompt),
 		TranscriptionPreset: derefStrPtr(o.TranscriptionPreset),
+		StylePackId:         derefStrPtr(o.StylePackId),
 		AICondensation:      derefStrPtr(o.AICondensation),
 		TeachingDepth:       derefStrPtr(o.TeachingDepth),
 	}
@@ -107,6 +109,7 @@ func filteredFingerprintMap(in FingerprintInput) map[string]string {
 		"path":           in.Path,
 		"preset":         in.Preset,
 		"repositoryId":   in.RepositoryId,
+		"stylePackId":    in.StylePackId,
 		"teachingDepth":  in.TeachingDepth,
 	}
 	for k, v := range m {

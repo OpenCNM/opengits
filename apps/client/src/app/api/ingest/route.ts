@@ -15,6 +15,7 @@ import { assert } from '@/lib/api/server/api-guards';
 import { isEmergencyReadOnly } from '@/lib/gateway/policy';
 import { bookNarrativeBriefSchema } from '@/lib/llm-gateway/purposes-outline';
 import { normalizeBookBrief } from '@/lib/llm-gateway/normalizers';
+import { isStylePackDisabledForPreset, resolveStylePackForLesson } from '@/lib/style-pack';
 import { projectMacroTopologyFromAtlas } from '@/engine/macro-topology-enricher';
 
 export const dynamic = 'force-dynamic';
@@ -69,7 +70,7 @@ export const POST = defineRoute({
 
     const req = request as NextRequest;
     const body = await req.json();
-    let { owner, repo, branch, prefixFilter, prefix, useAi, menuStyle, targetLanguage, customPrompt, transcriptionPreset, editionLabel, focusSummary, intentMode, aiGranularity, aiCondensation, teachingDepth, category, tags, customOutline, outline, repoUrl, versionLabel, customExtensions, starCount, profile, versions, currentSha, draftOutline, macroTopology, bookBrief } = body;
+    let { owner, repo, branch, prefixFilter, prefix, useAi, menuStyle, targetLanguage, customPrompt, transcriptionPreset, stylePackId, editionLabel, focusSummary, intentMode, aiGranularity, aiCondensation, teachingDepth, category, tags, customOutline, outline, repoUrl, versionLabel, customExtensions, starCount, profile, versions, currentSha, draftOutline, macroTopology, bookBrief } = body;
 
     assert(body.isPublic === undefined || typeof body.isPublic === 'boolean', 'INVALID_PARAM');
     const parsedMacroTopology = parseMacroTopologyInput(macroTopology);
@@ -88,6 +89,13 @@ export const POST = defineRoute({
     const validatedBookBrief = parsedBookBrief?.success ? parsedBookBrief.data : undefined;
     if (hasRawBookBrief && !validatedBookBrief) {
       console.warn('[ingest] Stripped invalid bookBrief payload on ingest');
+    }
+    const rawStylePackId = typeof stylePackId === 'string' ? stylePackId.trim() : '';
+    const validatedStylePack = rawStylePackId
+      ? resolveStylePackForLesson(rawStylePackId, transcriptionPreset)
+      : null;
+    if (rawStylePackId && !validatedStylePack && !isStylePackDisabledForPreset(transcriptionPreset)) {
+      console.warn(`[ingest] Stripped unknown stylePackId "${rawStylePackId}" on ingest`);
     }
     const publishRequested = body.isPublic === true;
     // Force private on ingest so publication cannot bypass License Gate and security review.
@@ -246,8 +254,11 @@ export const POST = defineRoute({
       activeModelId;
 
     const sanitizedProfileBase = profileObj ? { ...profileObj } : {};
-    // Prevent stale or unvalidated profile.bookBrief from bypassing top-level bookBrief validation in Go profile_filter.
+    // Prevent stale or unvalidated profile.bookBrief / stylePack fields from bypassing top-level validation in Go profile_filter.
     delete sanitizedProfileBase.bookBrief;
+    delete sanitizedProfileBase.stylePack;
+    delete sanitizedProfileBase.stylePackId;
+    delete sanitizedProfileBase.stylePackSnapshot;
     const mergedProfile = {
       ...sanitizedProfileBase,
       ...(probedDescription && !profileObj?.description
@@ -303,6 +314,12 @@ export const POST = defineRoute({
           targetLanguage,
           customPrompt,
           transcriptionPreset,
+          ...(validatedStylePack
+            ? {
+                stylePackId: validatedStylePack.id,
+                stylePackSnapshot: validatedStylePack,
+              }
+            : {}),
           model: resolvedModel || undefined,
           transcriptionModel: resolvedModel || undefined,
           ...(typeof body.preferredProvider === 'string' && body.preferredProvider.trim()

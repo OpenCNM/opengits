@@ -178,7 +178,7 @@ export const OFFICIAL_STYLE_PACKS: readonly StylePackIR[] = [
     id: 'official:intuitive-dialogue@v1',
     name: '直觉对话',
     description: '适合跨领域读者：保留接地气的工程直觉桥接，同时严格禁掉 AI 客服腔与升华套话。',
-    compatiblePresets: ['standard', 'analogy'],
+    compatiblePresets: ['standard', 'deep', 'analogy'],
     moveGrammar: {
       openingMoves: ['problem_first', 'counterexample_first', 'trace_first'],
       sectionTransitions: [
@@ -274,10 +274,38 @@ export function lookupOfficialStylePack(idOrSlug: string): StylePackIR | null {
   return PACK_BY_ID.get(key) ?? null;
 }
 
-function isExcludedByTranscriptionPreset(stylePreset: unknown): boolean {
+export function isStylePackDisabledForPreset(stylePreset?: unknown): boolean {
   if (typeof stylePreset !== 'string') return false;
   const norm = stylePreset.trim().toLowerCase();
   return norm === 'cheatsheet' || norm === 'faithful';
+}
+
+export function isStylePackCompatibleWithPreset(
+  pack: StylePackIR,
+  stylePreset?: unknown,
+): boolean {
+  if (isStylePackDisabledForPreset(stylePreset)) return false;
+  const norm =
+    typeof stylePreset === 'string' && stylePreset.trim()
+      ? stylePreset.trim().toLowerCase()
+      : 'standard';
+  return pack.compatiblePresets.some((p) => p.toLowerCase() === norm);
+}
+
+export function resolveCanonicalStylePackId(
+  rawId?: unknown,
+  stylePreset?: unknown,
+): string | null {
+  if (isStylePackDisabledForPreset(stylePreset)) return null;
+  if (typeof rawId !== 'string' || !rawId.trim()) return null;
+  const pack = lookupOfficialStylePack(rawId);
+  return pack ? pack.id : null;
+}
+
+export function getOfficialStylePackPreview(packId: string): StylePackPreviewSample | null {
+  const pack = lookupOfficialStylePack(packId);
+  if (!pack) return null;
+  return OFFICIAL_STYLE_PACK_PREVIEWS.find((p) => p.packId === pack.id) ?? null;
 }
 
 // Resolves a StylePack from either a frozen snapshot object or an official pack ID/slug.
@@ -286,7 +314,7 @@ export function resolveStylePackForLesson(
   rawPackOrId: unknown,
   stylePreset?: unknown,
 ): StylePackIR | null {
-  if (isExcludedByTranscriptionPreset(stylePreset)) {
+  if (isStylePackDisabledForPreset(stylePreset)) {
     return null;
   }
   if (!rawPackOrId) return null;

@@ -22,6 +22,7 @@ export interface WorkbenchDraftData {
   customOutline: WorkbenchDraftOutlineCategory[];
   customPrompt?: string;
   transcriptionPreset?: string;
+  stylePackId?: string;
   targetLanguage?: string;
   bookBrief?: unknown;
 }
@@ -36,6 +37,7 @@ export function saveWorkbenchDraft(
     customOutline: WorkbenchDraftOutlineCategory[];
     customPrompt?: string;
     transcriptionPreset?: string;
+    stylePackId?: string;
     targetLanguage?: string;
     bookBrief?: unknown;
   }
@@ -53,6 +55,7 @@ export function saveWorkbenchDraft(
     customOutline: data.customOutline,
     customPrompt: data.customPrompt,
     transcriptionPreset: data.transcriptionPreset,
+    ...(data.stylePackId ? { stylePackId: data.stylePackId } : {}),
     targetLanguage: data.targetLanguage,
     ...(data.bookBrief !== undefined ? { bookBrief: data.bookBrief } : {}),
   };

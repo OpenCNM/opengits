@@ -19,6 +19,7 @@ export function useWorkbenchDraft() {
   const recoverableDraftUpdatedAt = useImportWizardStore((s) => s.recoverableDraftUpdatedAt);
   const customPrompt = useImportWizardStore((s) => s.customPrompt);
   const transcriptionPreset = useImportWizardStore((s) => s.transcriptionPreset);
+  const stylePackId = useImportWizardStore((s) => s.stylePackId);
   const targetLanguage = useImportWizardStore((s) => s.targetLanguage);
   const isOutlineDirty = useImportWizardStore((s) => s.isOutlineDirty);
   const step = useImportWizardStore((s) => s.step);
@@ -30,6 +31,7 @@ export function useWorkbenchDraft() {
     setRecoverableDraftUpdatedAt,
     setCustomPrompt,
     setTranscriptionPreset,
+    setStylePackId,
     setTargetLanguage,
     setIsOutlineDirty,
   } = wizardSetters;
@@ -74,6 +76,7 @@ export function useWorkbenchDraft() {
         customOutline,
         customPrompt,
         transcriptionPreset,
+        stylePackId,
         targetLanguage,
         bookBrief: scoutData?.bookBrief,
       });
@@ -87,7 +90,7 @@ export function useWorkbenchDraft() {
         clearTimeout(saveTimeoutRef.current);
       }
     };
-  }, [step, owner, repo, currentSha, customOutline, customPrompt, transcriptionPreset, targetLanguage, scoutData?.bookBrief, isOutlineDirty]);
+  }, [step, owner, repo, currentSha, customOutline, customPrompt, transcriptionPreset, stylePackId, targetLanguage, scoutData?.bookBrief, isOutlineDirty]);
 
   const handleRecoverDraft = useCallback(() => {
     if (!owner || !repo) return;
@@ -100,6 +103,7 @@ export function useWorkbenchDraft() {
     setCustomOutline(structuredClone(draft.customOutline));
     if (draft.customPrompt !== undefined) setCustomPrompt(draft.customPrompt);
     if (draft.transcriptionPreset !== undefined) setTranscriptionPreset(draft.transcriptionPreset);
+    if (draft.stylePackId !== undefined) setStylePackId(draft.stylePackId);
     if (draft.targetLanguage !== undefined) setTargetLanguage(draft.targetLanguage);
     useImportWizardStore.setState((s) => ({
       scoutData: s.scoutData ? { ...s.scoutData, bookBrief: draft.bookBrief } : s.scoutData,
@@ -112,7 +116,7 @@ export function useWorkbenchDraft() {
       title: m.import_draft_restored_title(),
       description: m.import_draft_restored_desc({ time: formatDraftTimeAgo(draft.updatedAt) }),
     });
-  }, [owner, repo, currentSha, setCustomOutline, setCustomPrompt, setTranscriptionPreset, setTargetLanguage, setIsOutlineDirty, setHasRecoverableDraft]);
+  }, [owner, repo, currentSha, setCustomOutline, setCustomPrompt, setTranscriptionPreset, setStylePackId, setTargetLanguage, setIsOutlineDirty, setHasRecoverableDraft]);
 
   const handleDiscardDraft = useCallback(() => {
     if (!owner || !repo) return;

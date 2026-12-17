@@ -352,6 +352,19 @@ func applyEnvelopeProfileExtras(m map[string]any, o EnvelopeOptions, scopePrefix
 	if o.TranscriptionPreset != "" {
 		m["transcriptionPreset"] = o.TranscriptionPreset
 	}
+	if strings.EqualFold(strings.TrimSpace(o.TranscriptionPreset), "cheatsheet") ||
+		strings.EqualFold(strings.TrimSpace(o.TranscriptionPreset), "faithful") {
+		delete(m, "stylePackId")
+		delete(m, "stylePackSnapshot")
+		delete(m, "stylePack")
+	} else {
+		if spID := strings.TrimSpace(o.StylePackId); spID != "" {
+			m["stylePackId"] = spID
+		}
+		if spSnap := unmarshalRawObject(o.StylePackSnapshot); len(spSnap) > 0 {
+			m["stylePackSnapshot"] = spSnap
+		}
+	}
 	if o.TeachingDepth != "" {
 		m["teachingDepth"] = o.TeachingDepth
 	}

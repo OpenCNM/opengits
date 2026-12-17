@@ -29,6 +29,10 @@ export {
   OFFICIAL_STYLE_PACKS,
   OFFICIAL_STYLE_PACK_PREVIEWS,
   lookupOfficialStylePack,
+  isStylePackDisabledForPreset,
+  isStylePackCompatibleWithPreset,
+  resolveCanonicalStylePackId,
+  getOfficialStylePackPreview,
   resolveStylePackForLesson,
   type StylePackPreviewSample,
 } from './presets';

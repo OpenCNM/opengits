@@ -6,6 +6,10 @@ import {
   STYLE_PACK_COMPILER_HEADER,
   STYLE_PACK_WRITER_HEADER,
   clampVisualBudgetToQuota,
+  formatStylePackForCompiler,
+  getOfficialStylePackPreview,
+  isStylePackDisabledForPreset,
+  resolveCanonicalStylePackId,
   resolveStylePackForLesson,
   selectContrastiveAtoms,
   stylePackIRSchema,
@@ -45,13 +49,27 @@ describe('StylePack IR & Meta-Compiler Craft Hooks', () => {
     expect(totalChars).toBeLessThanOrEqual(900);
   });
 
-  it('clamps Phase 1 visualBudget to StylePack visualQuota caps', () => {
+  it('clamps Phase 1 visualBudget to StylePack visualQuota caps and clamps out-of-pack suggestedOpeningMove', () => {
     const veteran = resolveStylePackForLesson('veteran-brief', 'deep')!;
     const clamped = clampVisualBudgetToQuota(
       { mermaidCount: 2, widgetCount: 2, calloutCount: 2 },
       veteran.visualQuota,
     );
     expect(clamped).toEqual({ mermaidCount: 1, widgetCount: 1, calloutCount: 0 });
+
+    // veteran-brief does not allow counterexample_first; Phase 1 prompt must clamp to pack allowlist.
+    const compilerBlock = formatStylePackForCompiler(veteran, 'counterexample_first');
+    expect(compilerBlock).toContain('Recommended Opening Move For This Chapter');
+    expect(compilerBlock).toContain(': data_layout_first');
+    expect(compilerBlock).not.toContain(': counterexample_first');
+
+    expect(resolveCanonicalStylePackId('veteran-brief', 'deep')).toBe('official:veteran-brief@v1');
+    expect(resolveCanonicalStylePackId('veteran-brief', 'cheatsheet')).toBeNull();
+    expect(resolveCanonicalStylePackId('unknown-pack', 'standard')).toBeNull();
+    expect(isStylePackDisabledForPreset('cheatsheet')).toBe(true);
+    expect(isStylePackDisabledForPreset('faithful')).toBe(true);
+    expect(isStylePackDisabledForPreset('deep')).toBe(false);
+    expect(getOfficialStylePackPreview('veteran-brief')?.packId).toBe('official:veteran-brief@v1');
   });
 
   it('normalizes optional craft fields on TeachingBrief without invalidating legacy briefs', () => {

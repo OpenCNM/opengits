@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { STORAGE_KEYS, SUPPORTED_LANGUAGES, TRANSLATION_LANGUAGES } from '@/lib/constants';
 import { DEFAULT_TRANSCRIPTION_PRESET_ID } from '@/lib/transcription-presets';
+import { DEFAULT_OFFICIAL_STYLE_PACK_ID } from '@/lib/style-pack/presets';
 import type { UpstreamErrorMeta } from '@/lib/llm-gateway/upstream-error';
 import type { DedupResult } from '@/lib/repo-dedup';
 import type { ScoutPipelineResult } from '@/lib/scout/pipeline/types';
@@ -117,6 +118,7 @@ export interface ImportWizardData {
   aiCondensation: string;
   teachingDepth: 'overview' | 'standard' | 'deep';
   transcriptionPreset: string;
+  stylePackId: string;
   createEdition: boolean;
   editionLabel: string;
   ackCost: boolean;
@@ -215,6 +217,7 @@ export function createInitialWizardData(locale?: string | null): ImportWizardDat
     aiCondensation: 'balanced',
     teachingDepth: 'standard',
     transcriptionPreset: DEFAULT_TRANSCRIPTION_PRESET_ID,
+    stylePackId: DEFAULT_OFFICIAL_STYLE_PACK_ID,
     createEdition: false,
     editionLabel: '',
     ackCost: false,
@@ -326,6 +329,7 @@ export function createWizardResetPatch(locale?: string | null): Partial<ImportWi
     aiCondensation: initial.aiCondensation,
     teachingDepth: initial.teachingDepth,
     transcriptionPreset: initial.transcriptionPreset,
+    stylePackId: initial.stylePackId,
     createEdition: initial.createEdition,
     editionLabel: initial.editionLabel,
     ackCost: initial.ackCost,
@@ -575,6 +579,7 @@ export const wizardSetters = {
   setAiCondensation: createWizardSetter('aiCondensation'),
   setTeachingDepth: createWizardSetter('teachingDepth'),
   setTranscriptionPreset: createWizardSetter('transcriptionPreset'),
+  setStylePackId: createWizardSetter('stylePackId'),
   setCreateEdition: createWizardSetter('createEdition'),
   setEditionLabel: createWizardSetter('editionLabel'),
   setAckCost: createWizardSetter('ackCost'),
