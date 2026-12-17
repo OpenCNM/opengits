@@ -3,6 +3,34 @@ export interface ParsedChapterTitle {
   cleanTitle: string;
 }
 
+export interface SplitChapterHeading {
+  mainTitle: string;
+  subtitle: string | null;
+}
+
+const EDITORIAL_COLON_SPLIT = /^(.+?)(?:：\s*|:\s+)(.+)$/;
+
+/**
+ * Splits a clean chapter title into an editorial main title and subtitle when separated by
+ * a full-width colon (`：`) or ASCII colon followed by whitespace (`: `), preserving code
+ * identifiers such as `std::vector` or `key:value`.
+ */
+export function splitChapterHeading(cleanTitle: string): SplitChapterHeading {
+  const trimmed = cleanTitle.trim();
+  if (!trimmed) return { mainTitle: '', subtitle: null };
+
+  const match = trimmed.match(EDITORIAL_COLON_SPLIT);
+  if (!match) return { mainTitle: trimmed, subtitle: null };
+
+  const mainTitle = match[1].trim();
+  const subtitle = match[2].trim();
+  if (mainTitle.length < 2 || !subtitle) {
+    return { mainTitle: trimmed, subtitle: null };
+  }
+
+  return { mainTitle, subtitle };
+}
+
 const ZH_CHAPTER_PREFIX = /^第\s*(\d{1,3})\s*(?:单元|模块|部分|[章节课讲])?\s*[-—–:：.、·\s]+\s*(.+)$/;
 const EN_CHAPTER_PREFIX = /^(?:chapter|ch|lesson|part|unit|module|section|chapitre|cap[ií]tulo|kapitel|глава)\.?\s*(\d{1,3})\s*[-—–:：.、·\s]+\s*(.+)$/iu;
 const KO_CHAPTER_PREFIX = /^제\s*(\d{1,3})\s*(?:장|부|편|절|강)\s*[-—–:：.、·\s]+\s*(.+)$/u;

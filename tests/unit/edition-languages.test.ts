@@ -17,7 +17,7 @@ import {
 } from '@/lib/stores/transcription-dock-store';
 import { parseTranslatedTitleBatch } from '@/lib/ai/salvage-structured';
 import { isMetadataTranslatedToTarget } from '@/lib/edition-metadata-translator';
-import { parseChapterTitle } from '@/lib/chapter-title';
+import { parseChapterTitle, splitChapterHeading } from '@/lib/chapter-title';
 
 describe('edition-languages', () => {
   it('inferEditionLanguage detects explicit metadata and falls back to Unicode script heuristics', () => {
@@ -377,5 +377,22 @@ describe('edition-languages', () => {
         cleanTitle: tc.cleanTitle,
       });
     }
+
+    expect(splitChapterHeading('ae 事件循环：多路复用后端与时间事件')).toEqual({
+      mainTitle: 'ae 事件循环',
+      subtitle: '多路复用后端与时间事件',
+    });
+    expect(splitChapterHeading('Event Loop: Multiplexing and Timers')).toEqual({
+      mainTitle: 'Event Loop',
+      subtitle: 'Multiplexing and Timers',
+    });
+    expect(splitChapterHeading('std::vector 内存布局')).toEqual({
+      mainTitle: 'std::vector 内存布局',
+      subtitle: null,
+    });
+    expect(splitChapterHeading('单行完整章节标题')).toEqual({
+      mainTitle: '单行完整章节标题',
+      subtitle: null,
+    });
   });
 });

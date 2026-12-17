@@ -15,7 +15,7 @@ import {
 import { docPathToSlug } from '@/lib/outline-reader';
 import { toastManager } from '@/components/ui/toast';
 import { DocumentStatus } from '@/lib/constants';
-import { parseChapterTitle } from '@/lib/chapter-title';
+import { parseChapterTitle, splitChapterHeading } from '@/lib/chapter-title';
 import { projectChapterLifecycleState } from '@/lib/state/curriculum-state-projector';
 import { isNativeWebDocMirror } from '@/lib/repository-origin';
 
@@ -135,6 +135,7 @@ export function SidebarProgressItem({ docPath, title, isHot, owner, repo, url, i
 
   const { index, cleanTitle } = parseChapterTitle(title);
   const fullDisplayTitle = cleanTitle;
+  const { mainTitle, subtitle } = useMemo(() => splitChapterHeading(cleanTitle), [cleanTitle]);
 
   const isPendingTranscription = Boolean(
     docItem &&
@@ -146,7 +147,11 @@ export function SidebarProgressItem({ docPath, title, isHot, owner, repo, url, i
   const isNativeMirror = isWebDoc
     ? !currentEdition.trim()
     : isNativeWebDocMirror({ owner, repo, edition: currentEdition });
+  const useEditorialLayout = !isNativeMirror;
   const showReadingScore = !isNativeMirror && displayScore > 0 && !isPendingTranscription;
+  const ringCircumference = 2 * Math.PI * 5.5;
+  const ringDashOffset = ringCircumference * (1 - Math.min(100, Math.max(0, displayScore)) / 100);
+  const isChapterCompleted = displayScore >= 95;
 
   const isActive = useMemo(
     () => checkIsItemActive(pathname, url, owner, repo, docPath),
@@ -187,20 +192,28 @@ export function SidebarProgressItem({ docPath, title, isHot, owner, repo, url, i
     <span
       ref={itemRef}
       data-chapter-active={isActive ? 'true' : undefined}
-      className={`relative flex items-center justify-between w-full min-w-0 pr-1 group/sidebar-item sidebar-chapter-item ${
+      className={`relative flex ${
+        useEditorialLayout ? 'items-start py-0.5' : 'items-center'
+      } justify-between w-full min-w-0 pr-0.5 group/sidebar-item sidebar-chapter-item ${
         isActive ? 'sidebar-chapter-active' : ''
       }`}
       title={title}
     >
-      <span className="flex items-center min-w-0 flex-1">
+      <span className={`flex ${useEditorialLayout ? 'items-start' : 'items-center'} min-w-0 flex-1`}>
         {mounted && docItem?.lifecycleState === 'RUNNING' && (
-          <span className="mr-1.5 shrink-0 inline-flex items-center" aria-label="Processing" title={m.status_processing()}>
+          <span
+            className={`mr-1.5 shrink-0 inline-flex items-center ${useEditorialLayout ? 'mt-[3px]' : ''}`}
+            aria-label="Processing"
+            title={m.status_processing()}
+          >
             <Loader2 size={12} className="animate-spin text-theme-primary" />
           </span>
         )}
         {mounted && docItem?.lifecycleState === 'PRIORITIZED' && (
           <span
-            className="mr-1.5 shrink-0 inline-flex items-center text-amber-500 font-bold text-xs"
+            className={`mr-1.5 shrink-0 inline-flex items-center text-amber-500 font-bold text-xs ${
+              useEditorialLayout ? 'mt-[3px]' : ''
+            }`}
             aria-label="Prioritized"
             title={m.sidebar_prioritized_badge()}
           >
@@ -213,7 +226,9 @@ export function SidebarProgressItem({ docPath, title, isHot, owner, repo, url, i
               m.ingest_capsule_next_label() +
               (docItem.queuePosition ? ` · ${m.ingest_queue_position_badge({ position: docItem.queuePosition })}` : '')
             }
-            className="mr-1.5 shrink-0 inline-flex items-center text-theme-primary"
+            className={`mr-1.5 shrink-0 inline-flex items-center text-theme-primary ${
+              useEditorialLayout ? 'mt-[3px]' : ''
+            }`}
             aria-label="Next"
           >
             <Clock size={11} className="animate-pulse" />
@@ -226,46 +241,123 @@ export function SidebarProgressItem({ docPath, title, isHot, owner, repo, url, i
                 ? `${m.status_queued()} · ${m.ingest_queue_position_badge({ position: docItem.queuePosition })}`
                 : m.status_queued()
             }
-            className="mr-1.5 shrink-0 inline-flex items-center text-theme-muted/50 group-hover/sidebar-item:text-theme-muted transition-colors"
+            className={`mr-1.5 shrink-0 inline-flex items-center text-theme-muted/50 group-hover/sidebar-item:text-theme-muted transition-colors ${
+              useEditorialLayout ? 'mt-[3px]' : ''
+            }`}
             aria-label="Queued"
           >
             <Clock size={11} />
           </span>
         )}
         {mounted && docItem?.lifecycleState === 'FAILED' && (
-          <span className="mr-1.5 shrink-0 inline-flex items-center text-theme-accent" aria-label="Error" title={m.status_failed()}>
+          <span
+            className={`mr-1.5 shrink-0 inline-flex items-center text-theme-accent ${
+              useEditorialLayout ? 'mt-[3px]' : ''
+            }`}
+            aria-label="Error"
+            title={m.status_failed()}
+          >
             <AlertTriangle size={11} />
           </span>
         )}
         {index && (
           <span
-            className={`sidebar-chapter-index font-mono text-xs select-none shrink-0 w-[18px] text-left transition-colors ${
+            className={`sidebar-chapter-index font-mono text-xs leading-snug select-none shrink-0 w-[18px] text-left transition-colors ${
+              useEditorialLayout ? 'mt-[1px]' : ''
+            } ${
               isActive
                 ? 'text-theme-primary font-bold'
-                : 'text-theme-muted/60 group-hover/sidebar-item:text-theme-foreground'
+                : 'text-theme-muted/55 group-hover/sidebar-item:text-theme-foreground'
             }`}
           >
             {index}
           </span>
         )}
-        <span
-          className={`sidebar-chapter-title truncate ${index ? 'ml-1.5' : ''} ${
-            isActive ? 'font-semibold text-theme-foreground' : ''
-          }`}
-        >
-          {fullDisplayTitle}
-        </span>
+        {useEditorialLayout ? (
+          <span className={`flex flex-col min-w-0 flex-1 ${index ? 'ml-1.5' : ''}`}>
+            <span
+              className={`sidebar-chapter-title text-sm leading-snug line-clamp-2 break-words transition-colors ${
+                isActive
+                  ? 'font-semibold text-theme-foreground'
+                  : 'font-medium text-theme-foreground/85 group-hover/sidebar-item:text-theme-foreground'
+              }`}
+            >
+              {mainTitle}
+            </span>
+            {subtitle && (
+              <span
+                className={`sidebar-chapter-subtitle mt-0.5 text-xs leading-snug font-normal line-clamp-2 break-words transition-colors ${
+                  isActive
+                    ? 'text-theme-muted'
+                    : 'text-theme-muted/65 group-hover/sidebar-item:text-theme-muted/90'
+                }`}
+              >
+                {subtitle}
+              </span>
+            )}
+          </span>
+        ) : (
+          <span
+            className={`sidebar-chapter-title truncate ${index ? 'ml-1.5' : ''} ${
+              isActive ? 'font-semibold text-theme-foreground' : ''
+            }`}
+          >
+            {fullDisplayTitle}
+          </span>
+        )}
       </span>
 
       {showReadingScore && (
         <span
-          className={`sidebar-chapter-score text-xs font-mono font-normal ml-2 shrink-0 select-none transition-all duration-300 ${
+          className={`sidebar-chapter-score ml-2 shrink-0 select-none inline-flex items-center justify-center transition-colors duration-200 ${
+            useEditorialLayout ? 'mt-[2px]' : ''
+          } ${
             isActive
-              ? 'text-theme-primary font-medium'
-              : 'text-theme-muted/60 group-hover/sidebar-item:text-theme-muted'
+              ? 'text-theme-primary'
+              : isChapterCompleted
+                ? 'text-theme-primary/70 group-hover/sidebar-item:text-theme-primary'
+                : 'text-theme-muted/60 group-hover/sidebar-item:text-theme-muted'
           }`}
+          title={`${displayScore}%`}
+          aria-label={`${displayScore}%`}
         >
-          {displayScore}%
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+            className="block"
+          >
+            <circle
+              cx="8"
+              cy="8"
+              r="5.5"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              className="opacity-20"
+            />
+            <circle
+              cx="8"
+              cy="8"
+              r="5.5"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeDasharray={ringCircumference}
+              strokeDashoffset={ringDashOffset}
+              transform="rotate(-90 8 8)"
+            />
+            {isChapterCompleted && (
+              <path
+                d="M5.75 8.15L7.3 9.7L10.35 6.45"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+          </svg>
         </span>
       )}
 

@@ -510,6 +510,13 @@ a:has([data-chapter-active="true"]) .sidebar-chapter-title,
   font-weight: 600 !important;
 }
 
+a[data-active="true"] .sidebar-chapter-subtitle,
+a:has([data-chapter-active="true"]) .sidebar-chapter-subtitle,
+.sidebar-chapter-active .sidebar-chapter-subtitle {
+  color: var(--color-theme-muted) !important;
+  font-weight: 400 !important;
+}
+
 a[data-active="true"] .sidebar-chapter-score,
 a:has([data-chapter-active="true"]) .sidebar-chapter-score,
 .sidebar-chapter-active .sidebar-chapter-score {
